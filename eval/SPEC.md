@@ -117,6 +117,40 @@ uv run python -m paoding_eval collect --out runs --into docs/m1/readings/<日期
 每条运行一个 `<运行目录名>.json`，外加 `summary.md`（按题目与模式汇总：解出数、平均耗时与成本、是否沙箱、
 运行器提交、清单摘要）。读数文档引用这张表；修正读数时写明前一版错在哪里。
 
+## 原形适配（`src/paoding_eval/yuanxing.py`；现行设计 6.3、6.4）
+
+把参照智能体的命令行程序当作原形臂来跑。它是量具：只起参照程序、读回它的产出与代理那本账，不改适配层，不碰引擎。
+
+- **隔离**用模型容器那一套（`paoding_adapter.contract.ContainerLauncher`）：每个题次一张内部网络并且隔离网关，网络上
+  只有端点中继，容器里只有任务令牌；挂进去的只有快照的一份副本、其中一个空的输出目录、一个全新的主目录。隔离网关
+  建不出来就拒跑。每个题次起参照程序之前先在同一张网络上跑连通探针（`yuanxing_probe.py`）：中继必须连得上，外部
+  地址与宿主地址必须都连不上，结果记进这个题次的记录。
+- **启动方式**：打印模式、流式的机器可读输出、模型钉在启动参数里、哪一层配置都不读、文件工具不出工作目录、不带
+  技能与命令、工具服务只认一份空的、工具白名单是读文件、两样检索、写文件。**不用程序的最小模式**：`HELP_VERSION`
+  这一版在最小模式下会把白名单削到只剩读文件，写不出回答。不用最小模式的后果是程序照它本来的样子读快照里的项目
+  说明文件，内置的插件名单也在；这属于「原形按它本来的样子运行」。程序在启动事件里自己报带了哪些工具、工具服务、
+  技能、命令，适配逐次读回（`surface`）：有白名单之外的工具、任何工具服务、技能或命令，或者读不到启动事件，
+  「从干净状态开始」那一条不打勾。
+- **模型与用量**只认代理那本账：这个题次有一次调用读回的模型标识不是登记的那个，记 `model_mismatch`；用量四个数从
+  这本账里加出来，程序自己导出的数只记下作对照。
+- **一个题次的结局**：`ok`、`no_answer`（跑完了没写回答）、`failed`、`model_mismatch`、`timeout`。条件不具备（隔离建
+  不出来、探针连得上不该连的地方、采样参数设不了）是拒跑，不产生记录。
+- **冒烟**跑两个题次，把 6.3 的六条逐条打勾，写出冒烟记录；`ready` 说它够不够格。登记批次的那一头
+  （`liangju/pici.py`）照同样的规矩另核一遍，两边由 `tests/integration/test_yuanxing_smoke_agree.py` 对齐。
+- **替身**（`--stand-in`，`yuanxing_standin.py`）不生成任何内容，只把这条链接通，测试与 CI 用；它的记录不算数。
+
+```bash
+docker build -t paoding-cli --build-arg CLAUDE_CODE_VERSION=<版本> eval/images/cli     # 装有参照程序与 python3 的镜像
+python -m paoding_eval.yuanxing version                                               # 这一版适配的标识
+python -m paoding_eval.yuanxing smoke --image paoding-cli --model <模型> --readback <应读回的模型标识> \
+    --snapshot <快照目录> --question-file <一道开发题的题面> --upstream <上游地址> --key-env <放密钥的环境变量名> \
+    --out <冒烟记录>
+python -m paoding_eval.yuanxing smoke --stand-in --image python:3.12-slim --model m --snapshot <目录> \
+    --question-file <文件> --out <记录>                                                # 没有真模型时把链接通
+```
+
+真程序的冒烟要真模型与装有参照程序的镜像，由 cz 在自己的机器上跑；仓库里的测试用替身在真容器里跑通整条链。
+
 ## 用法
 
 ```
