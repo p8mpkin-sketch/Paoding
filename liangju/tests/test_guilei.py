@@ -4,6 +4,7 @@ import argparse
 import itertools
 import json
 import re
+import threading
 
 import pytest
 from lj_rig import JUDGE, attempt, make_batch, simple
@@ -73,11 +74,6 @@ class Lumper(Oracle):  # 什么都是同一个问题
         return True
 
 
-class OrderBound(Oracle):  # 只看这一遍里谁先露面：挨着露面的三句算同一个问题，换个顺序就是另一种划分
-    def answer(self, a, b):
-        return self.arrived[a] // 3 == self.arrived[b] // 3
-
-
 class BaseOnly(Oracle):
     """测试用的那个顺序上全对，换一个顺序就把同机制的句子拆开（只认哈希是偶数的那一半）。"""
 
@@ -141,7 +137,7 @@ def test_a_pair_is_asked_the_same_way_whichever_came_first_and_only_once():
     assert "【甲】" in fake.calls[0] and "登记簿" not in fake.calls[0]  # 送去的只有这两句话
 
 
-def test_the_answer_is_only_same_or_not_and_anything_else_is_retried_once_then_fails():
+def test_the_answer_is_only_same_or_not_and_anything_else_is_retried_once_then_left_undecided():
     class Scripted:
         def __init__(self, *replies):
             self.replies = list(replies)
@@ -155,9 +151,9 @@ def test_the_answer_is_only_same_or_not_and_anything_else_is_retried_once_then_f
             text, stop = r if isinstance(r, tuple) else (r, "stop")
             return Turn(text, [], {"input": 1, "cached_input": 0, "output": 1}, "m", stop)
 
-    def ask(*replies):
+    def ask(*replies, reg=None):
         fake, ledger = Scripted(*replies), Ledger(None)
-        return guilei.verdicts({"pairs": {}}, "甲句", ["乙句"], fake, ledger)[0], fake, ledger
+        return guilei.verdicts({"pairs": {}} if reg is None else reg, "甲句", ["乙句"], fake, ledger)[0], fake, ledger
 
     assert ask('{"fix_a": "一", "fix_b": "二", "same": false}')[0] is False
     assert ask('好的：{"fix_a": "一", "fix_b": "一", "same": true}')[0] is True
@@ -165,13 +161,24 @@ def test_the_answer_is_only_same_or_not_and_anything_else_is_retried_once_then_f
     assert got is True and "上一次的输出不合要求" in retry.users[1] and len(ledger.rows) == 2  # 两次调用都记流水
     assert [(r["attempt"], r.get("invalid")) for r in ledger.rows] == [(1, "same_not_bool"), (2, None)]
     assert "上一次的输出不合要求：是。只输出一个 JSON 对象" in retry.users[1]  # 重问时附的那句话照旧
-    for bad in (('{"same": 1}', "不知道"), ('{"相同": true}', '{"same": "合并"}')):
-        with pytest.raises(guilei.ClassifyFailed):
-            ask(*bad)
+    # 两次都不合规：这一对「没判成」，不抛错；记下两次各是哪一种，当作不是同一个问题，这本登记簿里不再问
+    key = guilei.pair_key("甲句", "乙句")
+    for bad, kinds in (
+        (('{"same": 1}', "不知道"), ["same_not_bool", "no_object"]),
+        (('{"相同": true}', '{"same": "合并"}'), ["bad_shape", "same_not_bool"]),
+    ):
+        reg = {"pairs": {}}
+        got, fake, ledger = ask(*bad, reg=reg)
+        assert got is False and reg == {"pairs": {}, "undecided": {key: kinds}} and len(ledger.rows) == 2
+        assert ask(reg=reg)[0] is False  # 一次也不再问：脚本是空的，问了就会出错
     # 端点调不通：一对再试 RETRIES 次，还不通才算没做成
     assert ask(ModelError("断了"), ModelError("又断了"), '{"same": false}')[0] is False
-    with pytest.raises(guilei.ClassifyFailed):
+    with pytest.raises(guilei.ClassifyFailed, match=key[:20]):
         ask(*[ModelError("断了")] * (guilei.RETRIES + 1))
+    # 端点的客户端自己已经重试到头的（final），这里不再重试一轮
+    done = ModelError("断了", network=True, tries=4, final=True)
+    with pytest.raises(guilei.ClassifyFailed):
+        ask(done, '{"same": false}')
 
 
 def test_a_noncompliant_output_is_recorded_by_kind_and_can_be_looked_up_afterwards(tmp_path):
@@ -205,13 +212,14 @@ def test_a_noncompliant_output_is_recorded_by_kind_and_can_be_looked_up_afterwar
     # 第一次被截断，重问后合规
     fake = Scripted(('{"fix_a": "写了很长', "max_tokens"), ('{"same": true}',))
     assert guilei.verdicts({"pairs": {}}, "甲句", ["乙句"], fake, ledger) == [True]
-    # 两次都不合规：报错里写明两次各是哪一种与这一对的键；这两次作答照样在流水里
-    fake = Scripted(('{"fix_a": "写了很长', "max_tokens"), ("我认为是同一个问题。",))
-    with pytest.raises(guilei.ClassifyFailed, match=f"第 1 次到输出上限、第 2 次没有对象.*{key}"):
-        guilei.verdicts({"pairs": {}}, "甲句", ["乙句"], fake, ledger)
-    fake = Scripted(('{"same": 1}',), ('{"same": "是"}',))
-    with pytest.raises(guilei.ClassifyFailed, match="第 1 次 same 不是 true 或 false、第 2 次 same 不是"):
-        guilei.verdicts({"pairs": {}}, "甲句", ["乙句"], fake, Ledger(None))
+    # 两次都不合规：这一对没判成，写明两次各是哪一种与这一对的键；这两次作答照样在流水里
+    fake, reg = Scripted(('{"fix_a": "写了很长', "max_tokens"), ("我认为是同一个问题。",)), {"pairs": {}}
+    assert guilei.verdicts(reg, "甲句", ["乙句"], fake, ledger) == [False]
+    ((full, lost),) = reg["undecided"].items()
+    assert lost == ["max_tokens", "no_object"] and not reg["pairs"]
+    assert re.search(f"第 1 次到输出上限、第 2 次没有对象.*{key}", guilei.undecided_text(full, lost))
+    said = guilei.undecided_text(full, ["same_not_bool", "same_not_bool"])
+    assert "第 1 次 same 不是 true 或 false、第 2 次 same 不是" in said
     rows = [json.loads(x) for x in (tmp_path / "calls.jsonl").read_text(encoding="utf-8").splitlines()]
     assert [(r["blind"], r["attempt"], r.get("invalid"), r["stop"]) for r in rows] == [
         (key, 1, "max_tokens", "max_tokens"),
@@ -498,9 +506,111 @@ def test_an_evaluation_record_from_before_the_cross_batch_reading_still_counts(t
     assert "没有读" in got["分三批归与一批归完的一致率（只数至少有一遍同类的对；几种分法里最低的一次）"]
 
 
-def test_order_stability_has_no_pairs_to_count_when_nothing_is_ever_put_together():
-    doc = guilei.evaluate(Splitter(), Ledger(None))
-    assert doc["order_agreement"] == 1.0 and not doc["ok"]  # 什么都不并：这一项无对可数，由拆多了那一项拦
+def test_once_the_outcome_is_settled_the_remaining_passes_are_not_run():
+    """已经判定不合格就不再问：基准那一遍不到线，后面四遍不跑；两遍划分不同，打乱的几遍不跑；
+    某一次打乱不到线，剩下的打乱不跑。记录照样留下，写明停在哪里；没跑的读数是 None。"""
+    fake = Splitter()
+    doc = guilei.evaluate(fake, Ledger(None))
+    assert fake.passes == 1 and doc["calls"] == len(fake.calls) and not doc["ok"]
+    assert "基准那一遍" in doc["stopped_early"] and doc["split_error"] == 1.0
+    assert doc["repeat_identical"] is None and doc["order_agreement"] is None and doc["shuffles"] == []
+    assert doc["cross_batch"]["agreement"] is not None  # 跨批的读数不另问模型，照样有
+
+    fake = Moody()
+    doc = guilei.evaluate(fake, Ledger(None))
+    assert fake.passes == 2 and doc["repeat_identical"] is False and not doc["ok"]
+    assert "两遍划分不同" in doc["stopped_early"] and doc["order_agreement"] is None
+
+    fake = BaseOnly()
+    doc = guilei.evaluate(fake, Ledger(None))
+    assert fake.passes == 3 and len(doc["shuffles"]) == 1 and not doc["ok"]
+    assert "第 1 次打乱" in doc["stopped_early"] and doc["order_agreement"] < guilei.LINE
+
+    assert guilei.evaluate(Oracle(), Ledger(None))["stopped_early"] is None
+
+
+class Mute(Oracle):
+    """照机制判，只有一对怎么问都不给合规的输出（`when` 说在哪几遍里这样）。"""
+
+    def __init__(self, a, b, when=lambda n: True):
+        super().__init__()
+        self.mute, self.when = guilei.pair_key(a, b), when
+
+    def chat(self, system, messages, tools=None):
+        user = messages[0]["text"]
+        bad = Turn("我说不好。", [], {"input": 9, "cached_input": 0, "output": 1}, "m")
+        if "上一次的输出不合要求" in user:  # 重问只会落在那一对上；不交给上面，免得它当成新的一遍
+            self.calls.append(user)
+            return bad
+        turn = super().chat(system, messages)
+        return bad if guilei.pair_key(*pair(user)) == self.mute and self.when(self.passes) else turn
+
+
+def test_one_undecided_pair_does_not_void_the_test_and_the_record_says_which(tmp_path, monkeypatch, capsys):
+    """一对两次都不合规：记成没判成，整套接着做完、记录留下；有没判成的对就不合格。"""
+    a, b = (guilei.tidy(s) for s in SET["groups"][0]["sentences"][:2])
+    fake = Mute(a, b, when=lambda n: n == 3)  # 只在第一次打乱那一遍里
+    _, ev, code = setup(tmp_path, monkeypatch, fake)
+    doc = read_json(ev)
+    assert code == 1 and not doc["ok"] and fake.passes == 2 + guilei.SHUFFLES  # 五遍都跑完了
+    assert doc["split_error"] == doc["merged_error"] == 0 and doc["repeat_identical"] and doc["stopped_early"] is None
+    key = guilei.pair_key(a, b)[:20]
+    assert doc["undecided"] == [{"pass": "shuffle0", "pair": key, "kinds": ["no_object", "no_object"]}]
+    assert doc["invalid"]["no_object"] == 2 and doc["calls"] == len(fake.calls)
+    said = capsys.readouterr().out
+    assert "没判成的对（shuffle0 那一遍）：两次都没有给出合规的输出（第 1 次没有对象、第 2 次没有对象；" in said
+    assert f"这一对在流水里记作 {key}）" in said
+    rows = read_jsonl(ev.with_name("guilei_eval_calls.jsonl"))
+    assert len(rows) == doc["calls"] and [r["attempt"] for r in rows if r.get("invalid")] == [1, 2]
+    # 这样的记录过不了整批归类的门
+    one, _ = judged_batch(tmp_path / "一", "S0-1", {("B", "q1"): BAD})
+    with pytest.raises(Refused):
+        classify(tmp_path, tmp_path / "model.json", ev, one)
+
+
+def test_a_dead_endpoint_voids_the_test_and_nothing_queued_is_sent(tmp_path, monkeypatch):
+    """端点调不通：测试作废，排着队还没发出去的调用不再发；并行时也一样。"""
+    monkeypatch.setattr(guilei, "WORKERS", 4)
+    monkeypatch.setattr(guilei, "RETRIES", 0)
+
+    class Dies:
+        def __init__(self):
+            self.lock, self.calls = threading.Lock(), 0
+
+        def chat(self, system, messages, tools=None):
+            with self.lock:
+                self.calls += 1
+                n = self.calls
+            if n >= 3:
+                raise ModelError("端点断了", network=True, tries=4, final=True)
+            return Turn('{"same": false}', [], {"input": 1, "cached_input": 0, "output": 1}, "m")
+
+    fake = Dies()
+    others = [f"第 {i} 句" for i in range(200)]
+    with pytest.raises(guilei.ClassifyFailed):
+        guilei.verdicts({"pairs": {}}, "头一句", others, fake, Ledger(None))
+    assert fake.calls <= 3 + guilei.WORKERS  # 正在路上的几个收尾，排着队的一个也没发
+
+    monkeypatch.setenv("LIANGJU_TEST_KEY", "k")
+    write_json(tmp_path / "model.json", JUDGE)
+    ev, fake = tmp_path / "guilei_eval.json", Dies()
+    with pytest.raises(Refused, match="测试作废"):
+        guilei.run_evaluate(argparse.Namespace(model=str(tmp_path / "model.json"), out=str(ev)), fake)
+    assert not ev.exists() and fake.calls <= 3 + guilei.WORKERS
+    assert len(read_jsonl(ev.with_name("guilei_eval_calls.jsonl"))) == 2  # 问过的在流水里
+
+
+def test_classify_with_an_undecided_pair_writes_nothing_and_names_the_pair(tmp_path, monkeypatch):
+    model, ev, _ = setup(tmp_path, monkeypatch)
+    one, _ = judged_batch(tmp_path / "一", "S0-1", {("B", "q1"): BAD, ("B", "q2"): BAD})
+    rewrite(one, {("B", "q1"): "头一个机制", ("B", "q2"): "另一个机制"})
+    with pytest.raises(Refused) as e:
+        classify(tmp_path, model, ev, one, fake=Mute("头一个机制", "另一个机制"))
+    key = guilei.pair_key("头一个机制", "另一个机制")[:20]
+    assert "有 1 对没判成" in str(e.value) and key in str(e.value) and "登记簿没有动" in str(e.value)
+    assert not (tmp_path / "registry.json").exists() and not (one / "classes.json").exists()
+    assert classify(tmp_path, model, ev, one) == 0  # 换一个答得出来的再来：照常
+    assert "undecided" not in read_json(tmp_path / "registry.json")
 
 
 def test_the_set_has_sentences_shaped_like_real_records():
@@ -523,7 +633,7 @@ def test_the_set_has_sentences_shaped_like_real_records():
     [
         (Splitter, "split_error"),  # 换题重现：同机制的对没落进同一类
         (Lumper, "merged_error"),  # 换题重现：不同机制的对落进了同一类
-        (OrderBound, "order_agreement"),  # 顺序稳定
+        (BaseOnly, "order_agreement"),  # 顺序稳定
         (Moody, "repeat_identical"),  # 重复稳定
     ],
 )
