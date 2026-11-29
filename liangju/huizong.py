@@ -120,6 +120,7 @@ def _classes(doc: dict[str, Any]) -> dict[str, Any]:
         "每条臂的曲线点": {arm: curve(t) for arm, t in sorted(doc["per_arm"].items())},
         "这一批的曲线点作数": doc["curve_point_counts"],
         "这一批没有写机制、没法归类的发现数": doc["unsentenced_in_batch"],
+        "归类器的输出不合规而重问的次数": _invalid(doc),
         "金丝雀": {
             "结果": {
                 "passed": "判对",
@@ -143,6 +144,15 @@ def _classes(doc: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _invalid(doc: dict[str, Any]) -> dict[str, Any] | str:
+    """这一批里归类器问了模型几次、输出不合规的按哪一种各几次。旧的结果里没有记就照实写。"""
+    got = doc.get("invalid_outputs")
+    if got is None:
+        return "这份归类结果里没有记"
+    names = {"no_object": "没有对象", "bad_shape": "形状不对", "same_not_bool": "same 不是 true 或 false"}
+    return {"问了模型几次": doc.get("calls"), **{names.get(k, "到输出上限"): n for k, n in got.items()}}
+
+
 def _cross(ev: dict[str, Any]) -> dict[str, Any]:
     """批内不看先后；跨批仍有先后的影响。读数取自归类器的测试记录，旧记录里没有就照实写。"""
     got, n = ev.get("cross_batch_agreement"), ev.get("cross_batch_splits")
@@ -153,6 +163,19 @@ def _cross(ev: dict[str, Any]) -> dict[str, Any]:
         else "这份测试记录里没有读：重跑 guilei evaluate 才有",
         "分法数": n or 0,
     }
+
+
+def _made_with(verdicts: list[dict[str, Any]], selfcheck: dict[str, Any] | None) -> dict[str, Any]:
+    """判的记录与自检记录各是在什么输出上限与温度下做的。取自记录，旧记录里没有就照实写。"""
+
+    def of(docs: list[dict[str, Any]]) -> Any:
+        got = sorted({(d.get("max_tokens"), d.get("temperature")) for d in docs}, key=str)
+        if not docs:
+            return "没有记录"
+        said = [f"输出上限 {c}，温度 {t}" if c is not None else "记录里没有" for c, t in got]
+        return said[0] if len(said) == 1 else said
+
+    return {"判的记录": of(verdicts), "自检记录": of([selfcheck] if selfcheck else [])}
 
 
 def _prompts_version(verdicts: list[dict[str, Any]], selfcheck: dict[str, Any] | None) -> str:
@@ -222,6 +245,7 @@ def _arm(name: str, reg: dict[str, Any], rows: list[Row]) -> dict[str, Any]:
         "没完成的题次数": {zh: sum(r.a.status == code for r in rows) for code, zh in REASONS.items()},
         "正常结束而交付里没有回答的题次数": sum(r.a.status == "finished" and r.a.answer is None for r in rows),
         "交出了回答而盲判没做成的题次数": sum(r.a.answer is not None and not r.judged for r in rows),
+        "被输出上限截断的调用次数": _truncated(rows),
     }
     if any("route" in r.a.own for r in rows):  # 只有我们自己的臂才有的，只报告，不进门
         defs = Counter(n for r in rows for n in (r.a.own.get("on_defs") or []))
@@ -233,6 +257,30 @@ def _arm(name: str, reg: dict[str, Any], rows: list[Row]) -> dict[str, Any]:
             "每个子问引用落在定义体内的条数分布（条数: 子问数）": {str(k): defs[k] for k in sorted(defs)},
         }
     return out
+
+
+def _truncated(rows: list[Row]) -> int | str:
+    """这条臂的模型调用里被输出上限截断了几次。数取自各题次导出的读数；有题次没有这个读数的写没有，不估。"""
+    got = [(r.a.own.get("model_calls") or {}).get("truncated") for r in rows]
+    counts = [n for n in got if isinstance(n, int) and not isinstance(n, bool)]
+    if not rows or len(counts) != len(got):
+        return "没有（导出里没有这个读数）"
+    return sum(counts)
+
+
+def _judge_calls(batch_dir: Path) -> dict[str, Any] | str:
+    """盲判的调用流水里没做成的调用，三种分开计、按段报。旧流水里没有记这几栏的照实写。"""
+    f = batch_dir / "judge_calls.jsonl"
+    rows = read_jsonl(f) if f.exists() else []
+    if not rows:
+        return "没有流水"
+    if not any("attempt" in r for r in rows):
+        return "这份流水里没有记"
+    bad = mangpan.call_failures(rows)
+    return {
+        zh: {mangpan.STAGE_ZH[st]: bad[st][kind] for st in bad} | {"合计": sum(bad[st][kind] for st in bad)}
+        for kind, zh in mangpan.FAIL_ZH.items()
+    }
 
 
 def _pair(first: list[Row], second: list[Row]) -> dict[str, int]:
@@ -367,9 +415,10 @@ def build(batch_dir: Path, questions_path: Path) -> dict[str, Any]:
             "类别": _classes(classes) if classes else "这一批还没有归类：发现记录先存着，跑 guilei classify 补算",
         },
         "量具自检": {
-            "盲判的自检样本": {k: ("判对" if r["ok"] else "判错") for k, r in sc["results"].items()}
+            "盲判的自检样本": {k: mangpan.sample_outcome(r, sc.get("max_tokens")) for k, r in sc["results"].items()}
             if sc
             else "没有记录",
+            "盲判登记的输出上限与温度": _made_with(verdicts, sc),
             "自检时每个题次的盲判用时（秒）": {k: r.get("seconds", "没有记") for k, r in sc["results"].items()}
             if sc
             else "没有记录",
@@ -383,6 +432,7 @@ def build(batch_dir: Path, questions_path: Path) -> dict[str, Any]:
             "正式判时用时超过时限的回答份数": sum(t > limit for t in timed) if limit is not None else "无（没有时限）",
             "重判一致率": f"{rj['agree']}/{rj['chosen']}（另有 {rj['failed']} 份没做成）" if rj else "没有重判",
             "盲判没做成的回答份数": len(fails),
+            "盲判没做成的调用次数（到输出上限、没给出合规的输出、端点不通分开计）": _judge_calls(batch_dir),
             "回原文搜索超过时间上限的次数": sum(int(v.get("search_timeouts") or 0) for v in verdicts),
             "导出的用量与服务商账单的对账差异": batch.get("reconciliation") or "未对账",
         },

@@ -42,7 +42,18 @@ from typing import Any
 
 from liangju import tici
 from liangju.common import Refused, read_json, sha, write_json
-from liangju.model import Client, HttpClient, JudgeModel, Ledger, ModelError, Toolbox, with_tools
+from liangju.model import (
+    CAPPED,
+    Client,
+    HttpClient,
+    JudgeModel,
+    Ledger,
+    ModelError,
+    Toolbox,
+    Turn,
+    record_fits,
+    with_tools,
+)
 from liangju.sousuo import FILE_BYTES
 
 HERE = Path(__file__).resolve().parent
@@ -106,8 +117,38 @@ class BlindItem:
         return sha(f"{self.question}\n{self.answer}".encode())[:20]
 
 
+STAGE_ZH = {"zhengli": "整理", "pandu": "判读", "hedui": "核对"}
+# 盲判的一次调用没做成的三种，分开计：到输出上限（登记的上限不够）、没给出合规的输出、端点不通
+FAIL_ZH = {CAPPED: "到输出上限", "noncompliant": "没给出合规的输出", "endpoint": "端点不通"}
+
+
 class JudgeFailed(Exception):
-    """盲判自己没做成（端点调不通、两次都没给出合规的 JSON）。不算任何一条臂的错，单独计数。"""
+    """盲判自己没做成（端点调不通、两次都没给出合规的 JSON）。不算任何一条臂的错，单独计数。
+
+    `stage` 是哪一段，`kinds` 是这一段里各次作答各是哪一种（`FAIL_ZH` 的键）。`kind` 是这一次没做成算哪一种：
+    端点不通；否则只要有一次停在输出上限就算到输出上限（那是登记的上限不够）；否则是没给出合规的输出。"""
+
+    def __init__(self, stage: str, kinds: list[str], detail: str = "") -> None:
+        self.stage, self.kinds = stage, list(kinds)
+        if kinds[-1] == "endpoint":
+            self.kind = "endpoint"
+            said = detail
+        else:
+            self.kind = CAPPED if CAPPED in kinds else "noncompliant"
+            each = "、".join(f"第 {n} 次{FAIL_ZH[k]}" for n, k in enumerate(kinds, 1))
+            said = f"两次都没有给出合规的输出（{each}）"
+        super().__init__(f"{STAGE_ZH[stage]}：{said}")
+
+
+def _bad(turn: Turn) -> str:
+    """一次不合规的作答算哪一种：停在输出上限的记成到输出上限，其余是没给出合规的输出。"""
+    return CAPPED if turn.stop == CAPPED else "noncompliant"
+
+
+def _unreachable(ledger: Ledger, stage: str, blind: str, nth: int, kinds: list[str], e: ModelError) -> JudgeFailed:
+    """端点不通的那一次也在流水里留一行（没有用量），事后查得到是哪一步、哪一次。"""
+    ledger.add(stage, blind, Turn(""), attempt=nth, failed="endpoint")
+    return JudgeFailed(stage, [*kinds, "endpoint"], str(e))
 
 
 def _json(text: str) -> dict[str, Any]:
@@ -149,12 +190,12 @@ def tidy(item: BlindItem, client: Client, ledger: Ledger) -> tuple[list[list[dic
     """第一段。回 每个子问的结论（位置与出处）、被丢掉的不逐字的片段数。"""
     user = f"【题面】\n{item.text}\n\n【子问清单】\n{_subqs(item)}\n\n【回答原文】\n{item.answer}"
     err = ""
-    for _ in range(2):
+    kinds: list[str] = []
+    for nth in (1, 2):
         try:
             turn = client.chat(prompts()["zhengli"], [{"role": "user", "text": user + err}])
         except ModelError as e:
-            raise JudgeFailed(f"整理：{e}") from None
-        ledger.add("zhengli", item.blind, turn)
+            raise _unreachable(ledger, "zhengli", item.blind, nth, kinds, e) from None
         try:
             rows = _rows(_json(turn.text), len(item.subquestions))
             out: list[list[dict[str, Any]]] = []
@@ -170,10 +211,13 @@ def tidy(item: BlindItem, client: Client, ledger: Ledger) -> tuple[list[list[dic
                     seen.add(at)
                     claims.append({"at": list(at), "cite": str(c.get("cite") or "")[:300]})
                 out.append(claims)
+            ledger.add("zhengli", item.blind, turn, attempt=nth)
             return out, dropped
         except (ValueError, TypeError, AttributeError) as e:
+            kinds.append(_bad(turn))
+            ledger.add("zhengli", item.blind, turn, attempt=nth, invalid=kinds[-1])
             err = f"\n\n（上一次的输出不合要求：{e}。只输出要求的 JSON 对象。）"
-    raise JudgeFailed("整理：两次都没有给出合规的输出")
+    raise JudgeFailed("zhengli", kinds)
 
 
 def read(item: BlindItem, claims: list[list[dict[str, Any]]], client: Client, ledger: Ledger) -> list[dict[str, Any]]:
@@ -184,12 +228,12 @@ def read(item: BlindItem, claims: list[list[dict[str, Any]]], client: Client, le
         blocks.append(f"子问 {i} 的结论：\n" + "\n".join(lines))
     user = f"【题面】\n{item.text}\n\n【子问清单】\n{_subqs(item)}\n\n【摘出的结论】\n" + "\n\n".join(blocks)
     err = ""
-    for _ in range(2):
+    kinds: list[str] = []
+    for nth in (1, 2):
         try:
             turn = client.chat(prompts()["pandu"], [{"role": "user", "text": user + err}])
         except ModelError as e:
-            raise JudgeFailed(f"判读：{e}") from None
-        ledger.add("pandu", item.blind, turn)
+            raise _unreachable(ledger, "pandu", item.blind, nth, kinds, e) from None
         try:
             out = []
             for r in _rows(_json(turn.text), len(item.subquestions)):
@@ -204,10 +248,13 @@ def read(item: BlindItem, claims: list[list[dict[str, Any]]], client: Client, le
                         "mechanism": str(r.get("mechanism") or "")[:200],
                     }
                 )
+            ledger.add("pandu", item.blind, turn, attempt=nth)
             return out
         except (ValueError, TypeError, AttributeError) as e:
+            kinds.append(_bad(turn))
+            ledger.add("pandu", item.blind, turn, attempt=nth, invalid=kinds[-1])
             err = f"\n\n（上一次的输出不合要求：{e}。只输出要求的 JSON 对象。）"
-    raise JudgeFailed("判读：两次都没有给出合规的输出")
+    raise JudgeFailed("pandu", kinds)
 
 
 def pick(counts: list[int], seed: str, per_subq: int = PER_SUBQ, per_answer: int = PER_ANSWER) -> list[tuple[int, int]]:
@@ -238,27 +285,42 @@ def check(
         f"【结论的逐字片段】\n{quote}\n\n【写结论的人给的出处】\n{claim['cite'] or '（没有给）'}"
     )
     err = ""
-    for _ in range(2):
+    kinds: list[str] = []
+    for nth in (1, 2):
         try:
             text, turns = with_tools(client, prompts()["hedui"], user + err, box, STEPS)
         except ModelError as e:
-            raise JudgeFailed(f"核对：{e}") from None
-        for t in turns:
-            ledger.add("hedui", item.blind, t)
+            raise _unreachable(ledger, "hedui", item.blind, nth, kinds, e) from None
+        for t in turns[:-1]:  # 中间几轮是查阅；下结论的是最后一轮，合不合规记在它那一行
+            ledger.add("hedui", item.blind, t, attempt=nth)
         try:
             doc = _json(text)
             if doc.get("verdict") not in CLAIM_VERDICTS:
                 raise ValueError(f"verdict 只取 {CLAIM_VERDICTS}")
             lines = doc.get("lines") or [0, 0]
-            return {
+            got = {
                 "verdict": doc["verdict"],
                 "path": str(doc.get("path") or "")[:300],
                 "lines": [int(lines[0]), int(lines[1])],
                 "mechanism": str(doc.get("mechanism") or "")[:200],
             }
+            ledger.add("hedui", item.blind, turns[-1], attempt=nth)
+            return got
         except (ValueError, TypeError, IndexError) as e:
+            kinds.append(_bad(turns[-1]))
+            ledger.add("hedui", item.blind, turns[-1], attempt=nth, invalid=kinds[-1])
             err = f"\n\n（上一次的输出不合要求：{e}。查完后只输出要求的 JSON 对象。）"
-    raise JudgeFailed("核对：两次都没有给出合规的输出")
+    raise JudgeFailed("hedui", kinds)
+
+
+def call_failures(rows: list[dict[str, Any]]) -> dict[str, dict[str, int]]:
+    """盲判的调用流水里没做成的调用：哪一段、哪一种、各几次。三种分开计，哪一次看流水里那一行的盲号与次数。"""
+    out = {stage: dict.fromkeys(FAIL_ZH, 0) for stage in STAGE_ZH}
+    for r in rows:
+        kind = r.get("invalid") or r.get("failed")
+        if r.get("stage") in out and kind in FAIL_ZH:
+            out[r["stage"]][kind] += 1
+    return out
 
 
 def judge(
@@ -416,8 +478,14 @@ def _selfcheck(
         began = clock()
         try:
             v = judge(item, client, ledger, "selfcheck", per_subq=99, per_answer=99)
-        except JudgeFailed as e:
-            results[name] = {"ok": False, "why": f"盲判没做成：{e}", "seconds": round(clock() - began, 3)}
+        except JudgeFailed as e:  # 没做成不是判错：分开记，哪一段、哪一种
+            results[name] = {
+                "ok": False,
+                "failed": e.kind,
+                "stage": e.stage,
+                "why": f"盲判没做成：{e}",
+                "seconds": round(clock() - began, 3),
+            }
             continue
         seconds = round(clock() - began, 3)
         got = {
@@ -438,6 +506,7 @@ def _selfcheck(
         **version(),
         "results": results,
         "seconds_max": max(r["seconds"] for r in results.values()),
+        "not_done": sorted(k for k, r in results.items() if r.get("failed")),  # 没做成的样本：不是判错，也不算通过
         "ok": all(r["ok"] for r in results.values()),
     }
 
@@ -497,8 +566,19 @@ def qualify(reg: dict[str, Any] | None, cfg: JudgeModel, sc: Any) -> dict[str, A
     now = version()
     same = sc.get("model") == cfg.name and sc.get("version") == cfg.version and sc.get("prompts") == now["prompts"]
     correct = bool(sc.get("ok")) and same
-    if not correct:
+    not_done = sorted(
+        k for k, r in (sc.get("results") or {}).items() if isinstance(r, dict) and r.get("failed")
+    )  # fmt: skip
+    if not_done and same:
+        reasons.append(
+            f"自检里 {'、'.join(not_done)} 没做成（不是判错；没做成不算通过）：这一批盲判不作数，"
+            "看自检记录里各是哪一种，到输出上限的把登记的上限调高再重跑 selfcheck"
+        )
+    elif not correct:
         reasons.append("自检记录不是这个模型、这版提示词的，或没有全部判对：这一批盲判不作数")
+    fits = record_fits(cfg, sc.get("max_tokens"), sc.get("temperature"))
+    if fits:
+        reasons.append(f"自检{fits}")
     current = sc.get("canary") == now["canary"] and sc.get("sample") == now["sample"]
     if not current:
         reasons.append("自检记录不是用现在这套自检样本与抽样量做的：重跑 selfcheck")
@@ -525,6 +605,7 @@ def qualify(reg: dict[str, Any] | None, cfg: JudgeModel, sc: Any) -> dict[str, A
         "ok": not reasons,
         "is_the_registered_judge": registered,
         "all_correct": correct and current,
+        "settings_fit": fits is None,
         "timed": timed,
         "within_limit": within,
         "limit": limit,
@@ -628,7 +709,8 @@ def run_judge(a: argparse.Namespace, client: Client | None = None) -> int:
         try:
             v = judge(it, client, ledger, seed)
             took = round(time.monotonic() - began, 3)  # 这个题次判了多久：只记，不拿来截断
-            write_json(out, {**v, "model": cfg.name, "model_version": cfg.version, "seconds": took})
+            made_with = {"max_tokens": cfg.max_tokens, "temperature": cfg.temperature}
+            write_json(out, {**v, "model": cfg.name, "model_version": cfg.version, **made_with, "seconds": took})
         except JudgeFailed as e:
             failures[it.blind] = str(e)
 
@@ -658,6 +740,13 @@ def run_judge(a: argparse.Namespace, client: Client | None = None) -> int:
         for r in rows:
             fh.write(json.dumps(r, ensure_ascii=False, sort_keys=True) + "\n")
     print(f"判了 {len(items) - len(failures)} 份回答，盲判没做成 {len(failures)} 份，发现记录 {len(rows)} 条")
+    bad = call_failures(ledger.rows)
+    for kind, zh in FAIL_ZH.items():
+        n = sum(bad[stage][kind] for stage in bad)
+        if n:
+            where = "、".join(f"{STAGE_ZH[st]} {bad[st][kind]}" for st in bad if bad[st][kind])
+            note = f"（登记的输出上限 {cfg.max_tokens}）" if kind == CAPPED else ""
+            print(f"这一次运行里盲判的调用{zh} {n} 次{note}：{where}")
     return 0
 
 
@@ -687,14 +776,36 @@ def run_rejudge(a: argparse.Namespace, client: Client | None = None) -> int:
     return 0
 
 
+def sample_outcome(r: dict[str, Any], cap: Any = None) -> str:
+    """自检里一份样本的结果怎么说：判对、判错、没做成（哪一段、哪一种；到输出上限的带当时的上限）。"""
+    if r.get("ok"):
+        return "判对"
+    kind = r.get("failed")
+    if not kind:
+        return "判错"
+    at = f"，当时的输出上限 {cap}" if kind == CAPPED and cap is not None else ""
+    return f"没做成（{STAGE_ZH.get(str(r.get('stage')), '盲判')}：{FAIL_ZH.get(str(kind), str(kind))}{at}）"
+
+
 def run_selfcheck(a: argparse.Namespace, client: Client | None = None) -> int:
     cfg = JudgeModel.load(read_json(Path(a.judge)))
     out = Path(a.out)
     doc = selfcheck(client or HttpClient(cfg), Ledger(out.with_name("selfcheck_calls.jsonl")))
-    write_json(out, {**doc, "model": cfg.name, "version": cfg.version})
+    write_json(
+        out,
+        {
+            **doc,
+            "model": cfg.name,
+            "version": cfg.version,
+            "max_tokens": cfg.max_tokens,
+            "temperature": cfg.temperature,
+        },
+    )
     for name, r in doc["results"].items():
-        print(f"{name}：{'判对' if r['ok'] else '判错'}，用时 {r['seconds']} 秒")
+        print(f"{name}：{sample_outcome(r, cfg.max_tokens)}，用时 {r['seconds']} 秒")
     print(f"最慢的一个题次 {doc['seconds_max']} 秒；与计划里的时限比由 qualify 做，不拿屏幕上的数去比")
+    if doc["not_done"]:
+        print(f"其中 {len(doc['not_done'])} 份是没做成，不是判错；没做成不算通过")
     print("自检通过" if doc["ok"] else "自检没有通过：这个模型、这版提示词下的盲判不作数")
     return 0 if doc["ok"] else 1
 
@@ -718,6 +829,7 @@ def run_qualify(a: argparse.Namespace) -> int:
         "是计划登记的那一个盲判": zh(answer["is_the_registered_judge"]),
         "与各臂的模型都不同": zh(not same),
         "自检全部判对（这个模型、这版提示词、这套样本）": zh(answer["all_correct"]),
+        "自检记录的输出上限不高于登记的、温度相同": zh(answer["settings_fit"]),
         "自检记录里每个题次都有用时": zh(answer["timed"]),
         "每个题次都在时限内": zh(answer["within_limit"]) if answer["timed"] else "没有用时，判不了",
         "每题次的盲判时限（秒）": answer["limit"],

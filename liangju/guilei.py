@@ -58,7 +58,7 @@ from typing import Any
 
 from liangju import mangpan, tici
 from liangju.common import Refused, read_json, read_jsonl, sha, write_json
-from liangju.model import Client, HttpClient, JudgeModel, Ledger, ModelError, Turn
+from liangju.model import CAPPED, Client, HttpClient, JudgeModel, Ledger, ModelError, Turn, record_fits
 
 HERE = Path(__file__).resolve().parent
 LINE = 0.90  # 合格线（P3）：换题重现集上两项比例与顺序稳定的一致率的下限
@@ -114,6 +114,7 @@ def new_registry(cfg: JudgeModel) -> dict[str, Any]:
         "classifier": version(),
         "model": cfg.name,
         "model_version": cfg.version,
+        "model_max_tokens": cfg.max_tokens,  # 开这本登记簿时登记的输出上限：只记下来
         "classes": [],
         "texts": {},  # 那句话 → 类别编号
         "pairs": {},  # 判过的对（两句话排好之后的哈希）→ 是不是同一个问题
@@ -137,13 +138,44 @@ def pair_key(a: str, b: str) -> str:
     return sha("\n".join(_ordered(a, b)).encode("utf-8"))
 
 
-def _judge(a: str, b: str, client: Client) -> tuple[bool, list[Turn]]:
-    """判一对的那一次模型调用。回（是不是同一个问题，用掉的各次调用）。输出不合规再问一次；端点调不通重试几次。"""
+# 模型的输出不合规的几种，各是各的记录。到输出上限的单列：那是登记的上限不够，不是模型答的形状不对。
+INVALID = {
+    "no_object": "没有对象",
+    "bad_shape": "形状不对",
+    "same_not_bool": "same 不是 true 或 false",
+    "max_tokens": "到输出上限",
+}
+
+
+def read_answer(turn: Turn) -> tuple[bool | None, str, str]:
+    """读一次作答。回（结论，不合规的是哪一种，重问时讲给模型的那句毛病）；合规时后两样是空的。
+
+    合规只看输出本身：里面有一个 JSON 对象，`same` 是 true 或 false。不合规而停止原因是到输出上限的，记成到输出
+    上限，不再细分（被截断的输出长成什么样说明不了什么）。"""
+    m = re.search(r"\{.*\}", turn.text, re.S)
+    kind = "no_object"
+    try:
+        got = json.loads(m.group(0))["same"] if m else "没有 JSON 对象"
+    except (ValueError, KeyError, TypeError):
+        got, kind = "不是要求的 JSON 对象", "bad_shape"
+    if isinstance(got, bool):
+        return got, "", ""
+    if m and kind == "no_object":
+        kind = "same_not_bool"
+    return None, CAPPED if turn.stop == CAPPED else kind, str(got)
+
+
+def _judge(a: str, b: str, client: Client, ledger: Ledger) -> bool:
+    """判一对的那一次模型调用。输出不合规再问一次；端点调不通重试几次。
+
+    每一次作答当场记进流水：这一对的键、第几次作答、不合规的话是哪一种；不合规的输出原文另外留下
+    （`Ledger.reject`）。所以哪一次、哪一类，事后都查得到，两次都不合规而停下来的那一对也一样。"""
     first, second = _ordered(a, b)
+    key = pair_key(a, b)
     user = f"【甲】\n{first}\n\n【乙】\n{second}"
-    turns: list[Turn] = []
+    kinds: list[str] = []
     err = ""
-    for _ in range(2):
+    for nth in (1, 2):
         for attempt in range(RETRIES + 1):
             try:
                 turn = client.chat(prompt(), [{"role": "user", "text": user + err}])
@@ -152,19 +184,23 @@ def _judge(a: str, b: str, client: Client) -> tuple[bool, list[Turn]]:
                 if attempt == RETRIES:
                     raise ClassifyFailed(str(e)) from None
                 time.sleep(PAUSE * (attempt + 1))
-        turns.append(turn)
-        m = re.search(r"\{.*\}", turn.text, re.S)
-        try:
-            got = json.loads(m.group(0))["same"] if m else "没有 JSON 对象"
-        except (ValueError, KeyError, TypeError):
-            got = "不是要求的 JSON 对象"
-        if isinstance(got, bool):
-            return got, turns
+        same, kind, got = read_answer(turn)
+        ledger.add(STAGE, key[:20], turn, attempt=nth, **({"invalid": kind} if kind else {}))
+        if same is not None:
+            return same
+        ledger.reject(STAGE, key[:20], turn.text, attempt=nth, invalid=kind, stop=turn.stop)
+        kinds.append(kind)
         err = (
             f"\n\n（上一次的输出不合要求：{got}。只输出一个 JSON 对象，"
             '形如 {"fix_a": "…", "fix_b": "…", "same": true}，same 只取 true 或 false。）'
         )
-    raise ClassifyFailed("两次都没有给出合规的输出")
+    said = "、".join(f"第 {n} 次{' ' * INVALID[k][:1].isascii()}{INVALID[k]}" for n, k in enumerate(kinds, 1))
+    raise ClassifyFailed(f"两次都没有给出合规的输出（{said}；这一对在流水里记作 {key[:20]}）")
+
+
+def invalid_counts(rows: list[dict[str, Any]]) -> dict[str, int]:
+    """流水里不合规的输出，按哪一种各数一数（四种都列，没有的是 0）。"""
+    return {k: sum(1 for r in rows if r.get("invalid") == k) for k in INVALID}
 
 
 def verdicts(reg: dict[str, Any], text: str, others: list[str], client: Client, ledger: Ledger) -> list[bool]:
@@ -173,14 +209,11 @@ def verdicts(reg: dict[str, Any], text: str, others: list[str], client: Client, 
     todo = list(dict.fromkeys(o for o in others if o != text and pair_key(text, o) not in known))
     if WORKERS > 1 and len(todo) > 1:
         with ThreadPoolExecutor(max_workers=WORKERS) as pool:
-            got = list(pool.map(lambda o: _judge(text, o, client), todo))
+            got = list(pool.map(lambda o: _judge(text, o, client, ledger), todo))
     else:
-        got = [_judge(text, o, client) for o in todo]
-    for o, (same, turns) in zip(todo, got, strict=True):
-        key = pair_key(text, o)
-        known[key] = same
-        for turn in turns:
-            ledger.add(STAGE, key[:20], turn)
+        got = [_judge(text, o, client, ledger) for o in todo]
+    for o, same in zip(todo, got, strict=True):
+        known[pair_key(text, o)] = same
     return [o == text or known[pair_key(text, o)] for o in others]
 
 
@@ -414,6 +447,7 @@ def evaluate(client: Client, ledger: Ledger) -> dict[str, Any]:
         },
         "classes": len(set(base)),
         "calls": len(ledger.rows) - start,  # 五遍一共问了模型几次（每一遍都重新问）
+        "invalid": invalid_counts(ledger.rows[start:]),  # 其中输出不合规的，按哪一种各几次（都重问过）
         "ok": all(r >= LINE for r in rates.values()) and worst["agreement"] >= LINE and base == again,
     }
 
@@ -445,6 +479,9 @@ def _gate(cfg: JudgeModel, eval_path: Path, reg: dict[str, Any] | None) -> dict[
     mine = (ev.get("model"), ev.get("model_version"), ev.get("classifier")) == (cfg.name, cfg.version, version())
     if not (ev.get("ok") and mine):
         raise Refused("归类器的测试记录不是这个模型、这个版本的，或四项没有全部合格：不启用")
+    why = record_fits(cfg, ev.get("model_max_tokens"), ev.get("model_temperature"))
+    if why:
+        raise Refused(f"归类器的测试{why}：不启用")
     if reg is not None:
         same = (reg.get("model"), reg.get("model_version"), reg.get("classifier")) == (
             cfg.name,
@@ -481,7 +518,7 @@ def classify_batch(
     bid, code = str(batch.get("id")), str((batch.get("question_set") or {}).get("code"))
     if bid in reg["batches"]:
         raise Refused(f"批次 {bid} 已经归过类：一批只归一次")
-    before = len(reg["classes"])
+    before, start = len(reg["classes"]), len(ledger.rows)
     seen_here: dict[int, dict[str, set[str]]] = {}
     unsentenced = 0
     placed: list[str] = []
@@ -536,6 +573,9 @@ def classify_batch(
         "unsentenced_in_batch": unsentenced,
         "canary": check,
         "curve_point_counts": check["state"] != "wrong",  # 金丝雀判错：这一批的曲线点不作数
+        # 这一批里问了模型几次，其中输出不合规而重问的按哪一种各几次（哪一次见流水，原文见流水旁边的 _rejected）
+        "calls": len(ledger.rows) - start,
+        "invalid_outputs": invalid_counts(ledger.rows[start:]),
         "evaluation": {
             **{k: ev[k] for k in ("split_error", "merged_error", "order_agreement", "repeat_identical")},
             "shuffles": len(ev["shuffles"]),
@@ -550,8 +590,11 @@ def run_evaluate(a: argparse.Namespace, client: Client | None = None) -> int:
     cfg = JudgeModel.load(read_json(Path(a.model)))
     out = Path(a.out)
     doc = evaluate(client or HttpClient(cfg), Ledger(out.with_name("guilei_eval_calls.jsonl")))
-    write_json(out, {**doc, "model": cfg.name, "model_version": cfg.version})
+    made_with = {"model_max_tokens": cfg.max_tokens, "model_temperature": cfg.temperature}
+    write_json(out, {**doc, "model": cfg.name, "model_version": cfg.version, **made_with})
     print(f"模型 {cfg.name}（{cfg.version}），归类器 {doc['classifier_id']}（{METHOD}），问了模型 {doc['calls']} 次")
+    bad = "，".join(f"{INVALID[k]} {n} 次" for k, n in doc["invalid"].items() if n)
+    print(f"输出上限 {cfg.max_tokens}；输出不合规而重问的：{bad or '没有'}")
     print(
         f"同机制的对落进同一类 {doc['pairs']['same'][0]}/{doc['pairs']['same'][1]}，"
         f"不同机制的对分开 {doc['pairs']['different'][0]}/{doc['pairs']['different'][1]}，"

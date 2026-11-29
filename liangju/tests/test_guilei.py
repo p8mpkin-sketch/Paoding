@@ -152,7 +152,8 @@ def test_the_answer_is_only_same_or_not_and_anything_else_is_retried_once_then_f
             r = self.replies.pop(0)
             if isinstance(r, Exception):
                 raise r
-            return Turn(r, [], {"input": 1, "cached_input": 0, "output": 1}, "m")
+            text, stop = r if isinstance(r, tuple) else (r, "stop")
+            return Turn(text, [], {"input": 1, "cached_input": 0, "output": 1}, "m", stop)
 
     def ask(*replies):
         fake, ledger = Scripted(*replies), Ledger(None)
@@ -162,6 +163,8 @@ def test_the_answer_is_only_same_or_not_and_anything_else_is_retried_once_then_f
     assert ask('好的：{"fix_a": "一", "fix_b": "一", "same": true}')[0] is True
     got, retry, ledger = ask('{"same": "是"}', '{"same": true}')  # same 只取 true 或 false
     assert got is True and "上一次的输出不合要求" in retry.users[1] and len(ledger.rows) == 2  # 两次调用都记流水
+    assert [(r["attempt"], r.get("invalid")) for r in ledger.rows] == [(1, "same_not_bool"), (2, None)]
+    assert "上一次的输出不合要求：是。只输出一个 JSON 对象" in retry.users[1]  # 重问时附的那句话照旧
     for bad in (('{"same": 1}', "不知道"), ('{"相同": true}', '{"same": "合并"}')):
         with pytest.raises(guilei.ClassifyFailed):
             ask(*bad)
@@ -169,6 +172,61 @@ def test_the_answer_is_only_same_or_not_and_anything_else_is_retried_once_then_f
     assert ask(ModelError("断了"), ModelError("又断了"), '{"same": false}')[0] is False
     with pytest.raises(guilei.ClassifyFailed):
         ask(*[ModelError("断了")] * (guilei.RETRIES + 1))
+
+
+def test_a_noncompliant_output_is_recorded_by_kind_and_can_be_looked_up_afterwards(tmp_path):
+    def turn(text, stop="stop"):
+        return Turn(text, [], {"input": 1, "cached_input": 0, "output": 1}, "m", stop)
+
+    kinds = {
+        "好的，我来判断。": "no_object",
+        "[true]": "no_object",
+        '{"same": tru': "no_object",  # 没有收尾的对象
+        '{"fix_a": "一" "same": true}': "bad_shape",
+        '{"相同": true}': "bad_shape",
+        '{"same": "true"}': "same_not_bool",
+        '{"same": null}': "same_not_bool",
+    }
+    for text, kind in kinds.items():
+        assert guilei.read_answer(turn(text))[:2] == (None, kind), text
+        assert guilei.read_answer(turn(text, "max_tokens"))[1] == "max_tokens"  # 不合规又到了上限：记成到上限
+    assert guilei.read_answer(turn('{"same": false}', "max_tokens")) == (False, "", "")  # 合规就是合规
+    assert set(kinds.values()) | {"max_tokens"} == set(guilei.INVALID)
+
+    class Scripted:
+        def __init__(self, *replies):
+            self.replies = list(replies)
+
+        def chat(self, system, messages, tools=None):
+            return turn(*self.replies.pop(0))
+
+    ledger = Ledger(tmp_path / "calls.jsonl")
+    key = guilei.pair_key("甲句", "乙句")[:20]
+    # 第一次被截断，重问后合规
+    fake = Scripted(('{"fix_a": "写了很长', "max_tokens"), ('{"same": true}',))
+    assert guilei.verdicts({"pairs": {}}, "甲句", ["乙句"], fake, ledger) == [True]
+    # 两次都不合规：报错里写明两次各是哪一种与这一对的键；这两次作答照样在流水里
+    fake = Scripted(('{"fix_a": "写了很长', "max_tokens"), ("我认为是同一个问题。",))
+    with pytest.raises(guilei.ClassifyFailed, match=f"第 1 次到输出上限、第 2 次没有对象.*{key}"):
+        guilei.verdicts({"pairs": {}}, "甲句", ["乙句"], fake, ledger)
+    fake = Scripted(('{"same": 1}',), ('{"same": "是"}',))
+    with pytest.raises(guilei.ClassifyFailed, match="第 1 次 same 不是 true 或 false、第 2 次 same 不是"):
+        guilei.verdicts({"pairs": {}}, "甲句", ["乙句"], fake, Ledger(None))
+    rows = [json.loads(x) for x in (tmp_path / "calls.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert [(r["blind"], r["attempt"], r.get("invalid"), r["stop"]) for r in rows] == [
+        (key, 1, "max_tokens", "max_tokens"),
+        (key, 2, None, "stop"),
+        (key, 1, "max_tokens", "max_tokens"),
+        (key, 2, "no_object", "stop"),
+    ]
+    assert guilei.invalid_counts(rows) == {"no_object": 1, "bad_shape": 0, "same_not_bool": 0, "max_tokens": 2}
+    kept = [json.loads(x) for x in (tmp_path / "calls_rejected.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert [(r["blind"], r["attempt"], r["invalid"], r["text"]) for r in kept] == [  # 原文留着，对得上哪一次
+        (key, 1, "max_tokens", '{"fix_a": "写了很长'),
+        (key, 1, "max_tokens", '{"fix_a": "写了很长'),
+        (key, 2, "no_object", "我认为是同一个问题。"),
+    ]
+    assert all("text" not in r for r in rows)  # 流水本身不带输出
 
 
 def test_asking_in_parallel_gives_the_same_partition_as_asking_one_at_a_time(monkeypatch):
@@ -371,10 +429,33 @@ def test_every_pass_asks_the_model_afresh_and_the_record_names_the_model_and_the
     assert code == 0 and fake.passes == 2 + guilei.SHUFFLES  # 基准、重复、三次打乱：五遍各问各的
     assert doc["calls"] == len(fake.calls) and doc["calls"] % fake.passes == 0
     assert (doc["model"], doc["model_version"]) == (JUDGE["name"], JUDGE["version"])
+    assert doc["model_max_tokens"] == JUDGE["max_tokens"] and set(doc["invalid"].values()) == {0}
     assert doc["classifier"] == guilei.version() and doc["classifier_id"] == guilei.version_id()
     assert guilei.METHOD in doc["classifier"]["method"]
     said = capsys.readouterr().out
     assert JUDGE["name"] in said and JUDGE["version"] in said and guilei.version_id() in said
+    assert f"输出上限 {JUDGE['max_tokens']}；输出不合规而重问的：没有" in said
+
+
+def test_capped_answers_that_come_right_on_the_second_try_are_counted_in_the_record(tmp_path, monkeypatch, capsys):
+    class Capped(Oracle):  # 每一遍的头两问先被截断一次，重问就合规
+        def chat(self, system, messages, tools=None):
+            user = messages[0]["text"]
+            if "上一次的输出不合要求" in user:
+                return super().chat(system, [{"role": "user", "text": user.split("\n\n（上一次")[0]}])
+            if GROUP.get(pair(user)[0]) == "g1" and GROUP.get(pair(user)[1]) == "g1":
+                return Turn(
+                    '{"fix_a": "写个没完', [], {"input": 9, "cached_input": 0, "output": 4096}, "m", "max_tokens"
+                )
+            return super().chat(system, messages)
+
+    _, ev, code = setup(tmp_path, monkeypatch, Capped())
+    doc = read_json(ev)
+    n = doc["invalid"]["max_tokens"]
+    assert code == 0 and doc["ok"] and n > 0 and sum(doc["invalid"].values()) == n
+    assert f"到输出上限 {n} 次" in capsys.readouterr().out
+    kept = [json.loads(x) for x in (ev.with_name("guilei_eval_calls_rejected.jsonl")).read_text("utf-8").splitlines()]
+    assert len(kept) == n and {r["invalid"] for r in kept} == {"max_tokens"}
 
 
 class Hesitant(Oracle):
@@ -609,7 +690,9 @@ def test_the_same_problem_on_another_question_lands_in_the_existing_class(tmp_pa
         "cross_batch_agreement": 1.0,
         "cross_batch_splits": guilei.SPLITS,
     }
+    assert second["calls"] > 0 and second["invalid_outputs"] == dict.fromkeys(guilei.INVALID, 0)
     reg = read_json(tmp_path / "registry.json")
+    assert reg["model_max_tokens"] == JUDGE["max_tokens"]
     assert reg["batches"] == ["S0-1", "S0-2"] and len(reg["assigned"]) == 5 and len(reg["classes"]) == 3
     assert not any(
         k.startswith("c-") for k in map(GROUP.get, (c["rep"] for c in reg["classes"])) if k
@@ -655,6 +738,37 @@ def test_classify_refuses_without_a_passing_evaluation_for_this_model_and_versio
     assert "不是这个模型" in refused(model="另一个模型")
     assert "不是这个模型" in refused(model_version="8")
     assert "不是这个模型" in refused(classifier={**good["classifier"], "prompt": "旧的一版"})
+    # 记录里的输出上限高于登记的：不认，要重测。登记是 4096（JUDGE）
+    assert good["model_max_tokens"] == JUDGE["max_tokens"] == 4096 and good["model_temperature"] == 0.0
+    assert "高于现在登记的 4096" in refused(model_max_tokens=16384)
+    assert "温度不同" in refused(model_temperature=0.7)
+
+
+@pytest.mark.parametrize(
+    ("registered", "recorded", "ok"), [(256, 16384, False), (4096, 16384, False), (16384, 4096, True)]
+)
+def test_a_record_made_under_a_higher_output_cap_than_the_registered_one_is_not_accepted(
+    tmp_path, monkeypatch, registered, recorded, ok
+):
+    """调高上限不会让一份合格的记录变坏；调低以后截断会多出来，旧记录说明不了它。"""
+    model, ev, _ = setup(tmp_path, monkeypatch)
+    one, _ = judged_batch(tmp_path / "一", "S0-1", {("B", "q1"): BAD})
+    write_json(ev, {**read_json(ev), "model_max_tokens": recorded})
+    write_json(model, {**JUDGE, "max_tokens": registered})
+    if ok:
+        assert classify(tmp_path, model, ev, one) == 0
+        return
+    with pytest.raises(Refused, match=f"输出上限 {recorded} 下做的，高于现在登记的 {registered}"):
+        classify(tmp_path, model, ev, one)
+    assert not (tmp_path / "registry.json").exists()
+
+
+def test_a_record_from_before_the_cap_was_written_down_still_counts(tmp_path, monkeypatch):
+    model, ev, _ = setup(tmp_path, monkeypatch)
+    one, _ = judged_batch(tmp_path / "一", "S0-1", {("B", "q1"): BAD})
+    old = {k: v for k, v in read_json(ev).items() if k not in ("model_max_tokens", "model_temperature", "invalid")}
+    write_json(ev, old)
+    assert classify(tmp_path, model, ev, one) == 0
     ev.unlink()
     with pytest.raises(Refused) as e:
         classify(tmp_path, model, ev, one)
@@ -789,5 +903,9 @@ def test_the_summary_carries_class_numbers_and_counts_and_never_the_sentences(tm
         },
     }
     assert got["金丝雀"]["结果"] == "判对"
+    bad = got["归类器的输出不合规而重问的次数"]
+    assert bad["问了模型几次"] > 0 and {k: bad[k] for k in guilei.INVALID.values()} == dict.fromkeys(
+        guilei.INVALID.values(), 0
+    )
     blob = json.dumps(after, ensure_ascii=False)
     assert WHY[0] not in blob and WHY[1] not in blob and "独一份" not in blob

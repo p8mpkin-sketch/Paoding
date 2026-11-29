@@ -1,7 +1,12 @@
 """盲判自己的模型调用：直接连人指定的端点，不经过引擎，也不经过引擎的端点代理与预算账。
 
 两种线格式都说（`anthropic`：Messages；`openai`：Chat Completions），因为盲判的模型要与各臂不同，可能在另一家。
-密钥只从环境变量取，不进任何文件。每次调用的用量记进盲判自己的流水（`judge_calls.jsonl`），与各臂的花费分开。
+密钥只从环境变量取，不进任何文件。每次调用的用量与停止原因记进盲判自己的流水（`judge_calls.jsonl`），与各臂的
+花费分开。
+
+输出上限（`max_tokens`）是登记里必填的一项，没有缺省：它决定一次回答会不会被截断，要由登记的人写明，并跟着写进
+用这个模型做出来的记录。回答到了上限被截断时，`Turn.stop` 是 `max_tokens`（端点报了这个停止原因，或者端点没报、
+用掉的输出 token 到了登记的上限）。
 
 还有一套只读工具（`Toolbox`），给回原文抽样核对用：列目录、读文件的一段、按正则搜。它只看得到定版快照那个目录。
 """
@@ -36,7 +41,7 @@ class JudgeModel:
     wire: str  # anthropic | openai
     url: str  # 端点根地址，例如 https://api.anthropic.com 或 https://…/v1
     key_env: str  # 放密钥的环境变量名
-    max_tokens: int = 4096
+    max_tokens: int  # 一次回答的输出上限（token）：必填，没有缺省
     temperature: float = 0.0
 
     @classmethod
@@ -46,6 +51,11 @@ class JudgeModel:
             raise Refused(f"盲判的模型没有登记全，缺 {missing}：盲判不启动")
         if doc["wire"] not in ("anthropic", "openai"):
             raise Refused(f"wire 只取 anthropic 或 openai，不是 {doc['wire']!r}")
+        cap = doc.get("max_tokens")
+        if isinstance(cap, bool) or not isinstance(cap, int) or cap <= 0:
+            raise Refused(
+                f"模型没有登记输出上限（max_tokens 要是一个正整数，现在是 {cap!r}）：量具不替人取一个缺省的数，不启动"
+            )
         keys = ("name", "version", "wire", "url", "key_env", "max_tokens", "temperature")
         return cls(**{k: doc[k] for k in keys if k in doc})
 
@@ -63,6 +73,37 @@ class Turn:
     calls: list[ToolCall] = field(default_factory=list)
     usage: dict[str, int] = field(default_factory=lambda: {"input": 0, "cached_input": 0, "output": 0})
     model: str = ""
+    stop: str = ""  # 停止原因。`CAPPED`（max_tokens）= 到输出上限被截断；端点没报就是空
+
+
+CAPPED = "max_tokens"
+
+
+def stop_reason(reported: Any, output: int, cap: int) -> str:
+    """把端点报的停止原因归成一个词。到输出上限：端点这样报了（两种线格式各有各的说法），或用掉的输出到了登记的上限。"""
+    said = str(reported or "")
+    return CAPPED if said in (CAPPED, "length") or output >= cap else said
+
+
+def record_fits(cfg: JudgeModel, cap: Any, temperature: Any) -> str | None:
+    """一份合格记录（归类器的测试记录、盲判的自检记录）是在某个输出上限与温度下做的，现在的登记认不认它。
+    回不认的原因，认就回 None。归类器与盲判用的是这同一条。
+
+    记录里的上限高于登记里的上限：不认，要重测。上限调低以后截断会多出来，在更高的上限下合格说明不了它。
+    低于或等于就认：调高上限不会让一份合格的记录变坏。温度不同：不认。记录里没有记这两样的（加这条规则之前
+    做的记录）照旧认。"""
+    if cap is not None and (isinstance(cap, bool) or not isinstance(cap, int) or cap > cfg.max_tokens):
+        return (
+            f"记录是在输出上限 {cap} 下做的，高于现在登记的 {cfg.max_tokens}："
+            "上限调低以后截断会多出来，这份记录说明不了它，要重测"
+        )
+    if temperature is not None and (
+        isinstance(temperature, bool)
+        or not isinstance(temperature, int | float)
+        or float(temperature) != float(cfg.temperature)
+    ):
+        return f"记录是在温度 {temperature} 下做的，现在登记的是 {cfg.temperature}：温度不同，要重测"
+    return None
 
 
 class Client(Protocol):
@@ -145,6 +186,7 @@ class HttpClient:
                 "output": int(u.get("output_tokens", 0)),
             },
             model=str(doc.get("model", "")),
+            stop=stop_reason(doc.get("stop_reason"), int(u.get("output_tokens", 0)), self.cfg.max_tokens),
         )
 
     def _openai(self, system: str, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None) -> Turn:
@@ -182,7 +224,8 @@ class HttpClient:
             ]
         doc = self._post("/chat/completions", body, {"authorization": f"Bearer {self._key}"})
         try:
-            msg = doc["choices"][0]["message"]
+            choice = doc["choices"][0]
+            msg = choice["message"]
         except (KeyError, IndexError, TypeError):
             raise ModelError("端点的回答里没有 choices[0].message") from None
         calls = []
@@ -207,23 +250,41 @@ class HttpClient:
                 "output": int(u.get("completion_tokens", 0)),
             },
             model=str(doc.get("model", "")),
+            stop=stop_reason(choice.get("finish_reason"), int(u.get("completion_tokens", 0)), self.cfg.max_tokens),
         )
 
 
 class Ledger:
-    """盲判自己的调用流水：哪一段、哪份（盲号）、用量、端点报回的模型标识。不带提示词，不带模型的输出。"""
+    """盲判自己的调用流水：哪一段、哪份（盲号）、用量、停止原因、端点报回的模型标识。不带提示词，不带模型的输出。
+
+    调用的人可以另外带几栏（`note`），例如这是第几次作答、输出不合规的是哪一种。"""
+
+    # 留不合规输出原文的文件名后缀。仓库的 .gitignore 按它挡着，这类文件进不了仓库（有测试）
+    REJECTED = "_rejected.jsonl"
 
     def __init__(self, path: Path | None) -> None:
         self.path, self._lock = path, threading.Lock()
         self.rows: list[dict[str, Any]] = []
+        self.rejected: list[dict[str, Any]] = []
 
-    def add(self, stage: str, blind: str, turn: Turn) -> None:
-        row = {"stage": stage, "blind": blind, "model": turn.model, **turn.usage}
+    def add(self, stage: str, blind: str, turn: Turn, **note: Any) -> None:
+        row = {"stage": stage, "blind": blind, "model": turn.model, "stop": turn.stop, **turn.usage, **note}
         with self._lock:
             self.rows.append(row)
             if self.path is not None:
                 self.path.parent.mkdir(parents=True, exist_ok=True)
                 with self.path.open("a", encoding="utf-8") as f:
+                    f.write(json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n")
+
+    def reject(self, stage: str, blind: str, text: str, **note: Any) -> None:
+        """留下一次不合规的输出的原文，事后查得出它为什么不合规。不进流水：另放一个文件（流水的文件名后面接
+        `_rejected`），与流水一样留在跑的那台机器上。"""
+        row = {"stage": stage, "blind": blind, **note, "text": text}
+        with self._lock:
+            self.rejected.append(row)
+            if self.path is not None:
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                with self.path.with_name(self.path.stem + self.REJECTED).open("a", encoding="utf-8") as f:
                     f.write(json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n")
 
 

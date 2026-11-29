@@ -25,3 +25,5 @@ eval/runs/
 eval/problems.d/*.yaml
 !eval/problems.d/TEMPLATE.yaml
 pytest.xml
+# 量具留下的不合规输出原文（liangju Ledger.reject）：可能带着题目或回答的内容，永远不入库
+*_rejected.jsonl
