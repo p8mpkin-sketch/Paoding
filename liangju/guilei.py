@@ -51,6 +51,7 @@ import itertools
 import json
 import re
 import sys
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -102,7 +103,11 @@ def version_id() -> str:
 
 
 class ClassifyFailed(Exception):
-    """归类器自己没做成（端点调不通、两次都没给出合规的输出）。"""
+    """归类器自己没做成（端点调不通）。这一次作废：没问的不再问。"""
+
+
+class Stopped(Exception):
+    """别处已经作废了，这一对不再问。"""
 
 
 def tidy(text: Any) -> str:
@@ -166,8 +171,11 @@ def read_answer(turn: Turn) -> tuple[bool | None, str, str]:
     return None, CAPPED if turn.stop == CAPPED else kind, str(got)
 
 
-def _judge(a: str, b: str, client: Client, ledger: Ledger) -> bool:
-    """判一对的那一次模型调用。输出不合规再问一次；端点调不通重试几次。
+def _judge(a: str, b: str, client: Client, ledger: Ledger, halt: threading.Event | None = None) -> bool | list[str]:
+    """判一对的那一次模型调用。输出不合规再问一次；端点调不通重试几次（端点的客户端自己重试过的不再重试）。
+
+    回结论；两次都不合规时回这两次各是哪一种（这一对「没判成」），不抛错：一对没判成不让整套作废。
+    端点调不通才抛 `ClassifyFailed`。`halt` 已经被别处置位（那边作废了）就不再发调用。
 
     每一次作答当场记进流水：这一对的键、第几次作答、不合规的话是哪一种；不合规的输出原文另外留下
     （`Ledger.reject`）。所以哪一次、哪一类，事后都查得到，两次都不合规而停下来的那一对也一样。"""
@@ -178,12 +186,16 @@ def _judge(a: str, b: str, client: Client, ledger: Ledger) -> bool:
     err = ""
     for nth in (1, 2):
         for attempt in range(RETRIES + 1):
+            if halt is not None and halt.is_set():
+                raise Stopped
             try:
                 turn = client.chat(prompt(), [{"role": "user", "text": user + err}])
                 break
             except ModelError as e:
-                if attempt == RETRIES:
-                    raise ClassifyFailed(str(e)) from None
+                if attempt == RETRIES or e.final:
+                    if halt is not None:
+                        halt.set()
+                    raise ClassifyFailed(f"{e}（这一对在流水里记作 {key[:20]}）") from None
                 time.sleep(PAUSE * (attempt + 1))
         same, kind, got = read_answer(turn)
         ledger.add(STAGE, key[:20], turn, attempt=nth, **({"invalid": kind} if kind else {}))
@@ -195,8 +207,13 @@ def _judge(a: str, b: str, client: Client, ledger: Ledger) -> bool:
             f"\n\n（上一次的输出不合要求：{got}。只输出一个 JSON 对象，"
             '形如 {"fix_a": "…", "fix_b": "…", "same": true}，same 只取 true 或 false。）'
         )
+    return kinds
+
+
+def undecided_text(key: str, kinds: list[str]) -> str:
+    """一对没判成怎么说：两次各是哪一种，与这一对在流水里的键。"""
     said = "、".join(f"第 {n} 次{' ' * INVALID[k][:1].isascii()}{INVALID[k]}" for n, k in enumerate(kinds, 1))
-    raise ClassifyFailed(f"两次都没有给出合规的输出（{said}；这一对在流水里记作 {key[:20]}）")
+    return f"两次都没有给出合规的输出（{said}；这一对在流水里记作 {key[:20]}）"
 
 
 def invalid_counts(rows: list[dict[str, Any]]) -> dict[str, int]:
@@ -205,17 +222,30 @@ def invalid_counts(rows: list[dict[str, Any]]) -> dict[str, int]:
 
 
 def verdicts(reg: dict[str, Any], text: str, others: list[str], client: Client, ledger: Ledger) -> list[bool]:
-    """一句话与另外几句各是不是同一个问题。判过的对从登记簿里取；没判过的并行地问，问完记进登记簿。"""
+    """一句话与另外几句各是不是同一个问题。判过的对从登记簿里取；没判过的并行地问，问完记进登记簿。
+
+    两次都不合规的那一对记成「没判成」（`reg["undecided"]`：这一对的键 → 两次各是哪一种），连类时当作不是同一个
+    问题，这本登记簿里不再问它；别的对照常问完。端点调不通是另一回事：整个作废，排着队还没发出去的调用不再发。"""
     known: dict[str, bool] = reg["pairs"]
+    lost: dict[str, list[str]] = reg.setdefault("undecided", {})
     todo = list(dict.fromkeys(o for o in others if o != text and pair_key(text, o) not in known))
+    todo = [o for o in todo if pair_key(text, o) not in lost]
+    halt = threading.Event()
     if WORKERS > 1 and len(todo) > 1:
         with ThreadPoolExecutor(max_workers=WORKERS) as pool:
-            got = list(pool.map(lambda o: _judge(text, o, client, ledger), todo))
+            futures = [pool.submit(_judge, text, o, client, ledger, halt) for o in todo]
+            failed = next((f.exception() for f in futures if isinstance(f.exception(), ClassifyFailed)), None)
+            if failed is not None:
+                raise failed
+            got = [f.result() for f in futures]
     else:
-        got = [_judge(text, o, client, ledger) for o in todo]
+        got = [_judge(text, o, client, ledger, halt) for o in todo]
     for o, same in zip(todo, got, strict=True):
-        known[pair_key(text, o)] = same
-    return [o == text or known[pair_key(text, o)] for o in others]
+        if isinstance(same, bool):
+            known[pair_key(text, o)] = same
+        else:
+            lost[pair_key(text, o)] = same
+    return [o == text or known.get(pair_key(text, o), False) for o in others]
 
 
 # ---------------------------------------------------------------- 一批一起归
@@ -279,7 +309,7 @@ def settle(reg: dict[str, Any], texts: list[str], client: Client, ledger: Ledger
     def same(a: str, b: str) -> bool:
         if a in home and b in home:
             return home[a] is home[b]  # 已有类别的句子之间不问：同一类的算同一个问题，不同类的不算
-        return a == b or known[pair_key(a, b)]
+        return a == b or known.get(pair_key(a, b), False)  # 没判成的对当作不是同一个问题
 
     nodes = [*fresh, *shown]
     circle = {t: {u for u in nodes if same(t, u)} for t in nodes}
@@ -354,9 +384,17 @@ def partition(texts: list[str], client: Client, ledger: Ledger) -> list[int]:
     return [got[t] for t in texts]
 
 
-def in_batches(batches: list[list[str]], pairs: dict[str, bool], client: Client, ledger: Ledger) -> dict[str, int]:
-    """同样的句子分几批、一批接一批地归进同一本登记簿（正式路径就是这样分批的）。回 那句话 → 类别编号。"""
+def in_batches(
+    batches: list[list[str]],
+    pairs: dict[str, bool],
+    client: Client,
+    ledger: Ledger,
+    undecided: dict[str, list[str]] | None = None,
+) -> dict[str, int]:
+    """同样的句子分几批、一批接一批地归进同一本登记簿（正式路径就是这样分批的）。回 那句话 → 类别编号。
+    没判成的对记进 `undecided`（这一对的键 → 两次各是哪一种）。"""
     reg: dict[str, Any] = {"classes": [], "texts": {}, "pairs": pairs}
+    reg["undecided"] = {} if undecided is None else undecided
     for batch in batches:
         for t in batch:
             if mangpan.run_state(t) is not None:
@@ -377,24 +415,47 @@ def evaluate(client: Client, ledger: Ledger) -> dict[str, Any]:
 
     顺序稳定怎么算：把处理顺序打乱 `SHUFFLES` 次（每次的顺序由句子的哈希定，固定），各自从空登记簿重算。一致率只数
     「至少有一遍被放进同一类」的对：两遍都同类的对数，除以至少一遍同类的对数。两遍都不同类的对不算进去，它们占
-    绝大多数、本来就会一致，算进去会把一致率垫高。几次打乱里最低的那一次不低于合格线才算合格。"""
+    绝大多数、本来就会一致，算进去会把一致率垫高。几次打乱里最低的那一次不低于合格线才算合格。
+
+    **一对没判成不让整套作废。** 某一对两次都没给出合规的输出，记成「没判成」（哪一遍、哪一对、两次各是哪一种），
+    这一遍里把它当作不是同一个问题，测试接着做完、记录留下；最后只要有没判成的对就不合格。
+
+    **已经判定不合格就不再问。** 某一项已经掉到合格线以下（基准那一遍的两个比例、两遍划分不同、某一次打乱的
+    一致率），结局已定，后面的几遍不再跑，记录里写明停在哪里（`stopped_early`），没跑的读数是 None。"""
     items = sorted(
         ((g["id"], tidy(s)) for g in test_set()["groups"] for s in g["sentences"]), key=lambda x: sha(x[1].encode())
     )
     texts = [t for _, t in items]
     start = len(ledger.rows)
+    lost: list[dict[str, Any]] = []  # 没判成的对
+
+    def one_pass(name: str, order: list[str], pairs: dict[str, bool], und: dict[str, list[str]]) -> list[int]:
+        got = in_batches([order], pairs, client, ledger, und)
+        lost.extend({"pass": name, "pair": k[:20], "kinds": v} for k, v in sorted(und.items()))
+        return [got[t] for t in order]
+
     judged: dict[str, bool] = {}  # 基准那一遍判过的对：跨批的读数用它，不另问模型
-    home = in_batches([texts], judged, client, ledger)
-    base = [home[t] for t in texts]
-    again = partition(texts, client, ledger)  # 重复稳定：同样的输入算两遍
+    base_lost: dict[str, list[str]] = {}
+    base = one_pass("base", texts, judged, base_lost)
     pairs = list(itertools.combinations(range(len(texts)), 2))
     truth = {(i, j) for i, j in pairs if items[i][0] == items[j][0]}
     first = _together(base)
     same_ok, diff_ok = len(truth & first), len(pairs) - len(truth) - len(first - truth)
-    shuffles = []
+    rates = {"same": same_ok / len(truth), "different": diff_ok / (len(pairs) - len(truth))}
+    stopped: str | None = None
+    if min(rates.values()) < LINE:
+        stopped = "基准那一遍的两个比例里有不到合格线的：后面的几遍没有跑"
+    repeat: bool | None = None
+    if stopped is None:
+        repeat = base == one_pass("repeat", texts, {}, {})  # 重复稳定：同样的输入算两遍
+        if not repeat:
+            stopped = "两遍划分不同：打乱顺序的几遍没有跑"
+    shuffles: list[dict[str, Any]] = []
     for k in range(SHUFFLES):
+        if stopped is not None:
+            break
         order = sorted(range(len(texts)), key=lambda i, k=k: sha(f"shuffle{k}|{texts[i]}".encode()))
-        moved = partition([texts[i] for i in order], client, ledger)
+        moved = one_pass(f"shuffle{k}", [texts[i] for i in order], {}, {})
         back = [0] * len(texts)
         for pos, i in enumerate(order):
             back[i] = moved[pos]
@@ -409,13 +470,15 @@ def evaluate(client: Client, ledger: Ledger) -> dict[str, Any]:
                 "classes": len(set(back)),
             }
         )
-    worst = min(shuffles, key=lambda x: x["agreement"])
+        if shuffles[-1]["agreement"] < LINE and k + 1 < SHUFFLES:
+            stopped = f"第 {k + 1} 次打乱的一致率不到合格线：剩下的 {SHUFFLES - k - 1} 次没有跑"
+    worst = min((x["agreement"] for x in shuffles), default=None)
     splits = []
-    for k in range(SPLITS):  # 同样的判法分三批归，与一批归完的划分比（不进门）
+    for k in range(SPLITS):  # 同样的判法分三批归，与一批归完的划分比（不进门，不另问模型）
         batches: list[list[str]] = [[] for _ in range(BATCHES)]
         for t in texts:
             batches[int(sha(f"batch{k}|{t}".encode())[:8], 16) % BATCHES].append(t)
-        got = in_batches(batches, dict(judged), client, ledger)
+        got = in_batches(batches, dict(judged), client, ledger, dict(base_lost))
         other = _together([got[t] for t in texts])
         either = first | other
         splits.append(
@@ -427,7 +490,7 @@ def evaluate(client: Client, ledger: Ledger) -> dict[str, Any]:
                 "classes": len(set(got.values())),
             }
         )
-    rates = {"same": same_ok / len(truth), "different": diff_ok / (len(pairs) - len(truth))}
+    complete = len(shuffles) == SHUFFLES and repeat is True
     return {
         "v": 3,
         "classifier": version(),
@@ -437,9 +500,9 @@ def evaluate(client: Client, ledger: Ledger) -> dict[str, Any]:
         "pairs": {"same": [same_ok, len(truth)], "different": [diff_ok, len(pairs) - len(truth)]},
         "split_error": round(1 - rates["same"], 4),  # 拆多了：同机制的对没落进同一类
         "merged_error": round(1 - rates["different"], 4),  # 并多了：不同机制的对落进了同一类
-        "order_agreement": worst["agreement"],  # 几次打乱里最低的一次；只数至少有一遍同类的对
+        "order_agreement": worst,  # 几次打乱里最低的一次；只数至少有一遍同类的对；一次都没跑是 None
         "shuffles": shuffles,
-        "repeat_identical": base == again,
+        "repeat_identical": repeat,
         # 跨批的读数，不进门：分三批归与一批归完的一致率，几种分法里最低的一次；只数至少有一遍同类的对
         "cross_batch": {
             "agreement": min(x["agreement"] for x in splits),
@@ -447,9 +510,11 @@ def evaluate(client: Client, ledger: Ledger) -> dict[str, Any]:
             "splits": splits,
         },
         "classes": len(set(base)),
-        "calls": len(ledger.rows) - start,  # 五遍一共问了模型几次（每一遍都重新问）
-        "invalid": invalid_counts(ledger.rows[start:]),  # 其中输出不合规的，按哪一种各几次（都重问过）
-        "ok": all(r >= LINE for r in rates.values()) and worst["agreement"] >= LINE and base == again,
+        "calls": len(ledger.rows) - start,  # 各遍一共问了模型几次（每一遍都重新问）
+        "invalid": invalid_counts(ledger.rows[start:]),  # 其中输出不合规的，按哪一种各几次
+        "undecided": lost,  # 没判成的对：哪一遍、哪一对（流水里的键）、两次各是哪一种。有就不合格
+        "stopped_early": stopped,  # 已经判定不合格而没有跑完时，停在哪里
+        "ok": complete and min(rates.values()) >= LINE and worst is not None and worst >= LINE and not lost,
     }
 
 
@@ -464,6 +529,8 @@ def canary(reg: dict[str, Any], client: Client, ledger: Ledger) -> dict[str, Any
     home, _ = assign(scratch, c["seed"], client, ledger)
     para, para_new = assign(scratch, c["paraphrase"], client, ledger)
     where, novel_new = assign(scratch, c["novel"], client, ledger)
+    for key, kinds in (scratch.get("undecided") or {}).items():
+        reg.setdefault("undecided", {}).setdefault(key, kinds)  # 金丝雀里没判成的对也算这一批的
     kept = para == home and not para_new
     novel = "added" if novel_new else ("merged_with_seed" if where == home else "class_exists")
     state = "wrong" if not kept or novel == "merged_with_seed" else ("passed" if novel == "added" else "untestable")
@@ -590,20 +657,30 @@ def classify_batch(
 def run_evaluate(a: argparse.Namespace, client: Client | None = None) -> int:
     cfg = JudgeModel.load(read_json(Path(a.model)))
     out = Path(a.out)
-    doc = evaluate(
-        client or HttpClient(cfg), Ledger(out.with_name("guilei_eval_calls.jsonl"), Pricing(jiage.load(), cfg.name))
-    )
+    client = client or HttpClient(cfg)
+    try:
+        doc = evaluate(client, Ledger(out.with_name("guilei_eval_calls.jsonl"), Pricing(jiage.load(), cfg.name)))
+    except ClassifyFailed as e:
+        raise Refused(f"测试作废：端点调不通（{e}）。排着队的调用没有再发；已经问过的在流水里") from None
     made_with = {"model_max_tokens": cfg.max_tokens, "model_temperature": cfg.temperature}
-    write_json(out, {**doc, "model": cfg.name, "model_version": cfg.version, **made_with})
+    retried = getattr(client, "network_retries", None)  # 因网络层的错误重试了几次（假模型没有这个数）
+    write_json(out, {**doc, "model": cfg.name, "model_version": cfg.version, **made_with, "network_retries": retried})
     print(f"模型 {cfg.name}（{cfg.version}），归类器 {doc['classifier_id']}（{METHOD}），问了模型 {doc['calls']} 次")
     bad = "，".join(f"{INVALID[k]} {n} 次" for k, n in doc["invalid"].items() if n)
     print(f"输出上限 {cfg.max_tokens}；输出不合规而重问的：{bad or '没有'}")
+    again = {True: "相同", False: "不同", None: "没有比（没有跑）"}[doc["repeat_identical"]]
     print(
         f"同机制的对落进同一类 {doc['pairs']['same'][0]}/{doc['pairs']['same'][1]}，"
         f"不同机制的对分开 {doc['pairs']['different'][0]}/{doc['pairs']['different'][1]}，"
         f"打乱 {len(doc['shuffles'])} 次里最低的一致率 {doc['order_agreement']}（只数至少有一遍同类的对），"
-        f"两遍划分{'相同' if doc['repeat_identical'] else '不同'}"
+        f"两遍划分{again}"
     )
+    if doc["stopped_early"]:
+        print(f"已经判定不合格，没有跑完：{doc['stopped_early']}")
+    for u in doc["undecided"]:
+        print(f"没判成的对（{u['pass']} 那一遍）：{undecided_text(u['pair'], u['kinds'])}")
+    if retried:
+        print(f"因网络层的错误重试了 {retried} 次")
     cross = doc["cross_batch"]
     print(
         f"另报（不进门）：分 {cross['batches']} 批归与一批归完的一致率，{len(cross['splits'])} 种分法里最低 "
@@ -627,6 +704,10 @@ def run_classify(a: argparse.Namespace, client: Client | None = None) -> int:
             results.append((Path(b), classify_batch(reg, Path(b), client, ledger, ev)))
     except ClassifyFailed as e:
         raise Refused(f"归类没做成（{e}）：登记簿没有动，这几批都没有落") from None
+    lost = reg.pop("undecided", None) or {}
+    if lost:  # 有一对没判成，这一批的划分就靠不住：不落盘，但别的对都问完了、流水留着，查得到是哪几对
+        each = "；".join(undecided_text(k, v) for k, v in sorted(lost.items()))
+        raise Refused(f"归类没做成：有 {len(lost)} 对没判成（{each}）。登记簿没有动，这几批都没有落") from None
     for bdir, doc in results:  # 全部做成了才落盘：登记簿与各批的结果要么都写，要么都不写
         write_json(bdir / "classes.json", doc)
     write_json(path, reg)

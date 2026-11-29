@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import re
@@ -114,38 +115,193 @@ class Client(Protocol):
     def chat(self, system: str, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None = None) -> Turn: ...
 
 
+IDLE = 60.0  # 等网络的上限（秒）：连上端点、等到应答头、两次收到字节之间，各自至多等这么久
+TOTAL = 600.0  # 整次调用的上限（秒）：模型慢慢写也算在内，到了就断开
+RETRIES = 3  # 网络层的错误再试几次（之间等 PAUSE、2×PAUSE……秒）
+PAUSE = 2.0
+RETRY_STATUS = frozenset({408, 425, 429, 500, 502, 503, 504, 529})  # 这些状态码算网络层的错误，重试
+
+
 class ModelError(Exception):
-    """端点没给出能用的回答（盲判没做成，不算任何一条臂的错）。"""
+    """端点没给出能用的回答（盲判没做成，不算任何一条臂的错）。
+
+    `network`：是不是网络层的错误（连不上、断开、等网络超时、限流与服务端错误的状态码、回答收到一半）。
+    `HttpClient` 自己会重试这一类；`tries` 是一共试了几次。`final`：该重试的已经重试过了（`HttpClient` 抛出来的
+    都是），调用的人不要再包一层重试。"""
+
+    def __init__(self, message: str, *, network: bool = False, tries: int = 1, final: bool = False) -> None:
+        super().__init__(message)
+        self.network, self.tries, self.final = network, tries, final
 
 
 # 内部的消息形状：{"role": "user", "text": …}、{"role": "assistant", "text": …, "calls": [ToolCall]}、
 # {"role": "tool", "id": …, "text": …}。两种线格式各自转换。
 
 
+def _from_anthropic_events(events: list[dict[str, Any]]) -> dict[str, Any]:
+    """Anthropic 格式的流式事件拼回一次应答的形状（与不流式时端点回的那个对象相同）。没有收到结束事件就是只收到
+    一半：算网络层的错误。"""
+    doc: dict[str, Any] = {"model": "", "usage": {}, "content": [], "stop_reason": None}
+    blocks: dict[int, dict[str, Any]] = {}
+    partial: dict[int, str] = {}
+    done = False
+    for e in events:
+        kind = e.get("type")
+        if kind == "error":
+            err = e.get("error") or {}
+            busy = str(err.get("type")) in ("overloaded_error", "api_error", "rate_limit_error", "timeout_error")
+            raise ModelError(f"端点在流里报错：{err.get('type')}: {err.get('message')}", network=busy)
+        if kind == "message_start":
+            msg = e.get("message") or {}
+            doc["model"] = str(msg.get("model", ""))
+            doc["usage"].update(msg.get("usage") or {})
+        elif kind == "content_block_start":
+            blocks[int(e.get("index", 0))] = dict(e.get("content_block") or {})
+        elif kind == "content_block_delta":
+            i, d = int(e.get("index", 0)), e.get("delta") or {}
+            b = blocks.setdefault(i, {"type": "text", "text": ""})
+            if d.get("type") == "text_delta":
+                b["text"] = str(b.get("text", "")) + str(d.get("text", ""))
+            elif d.get("type") == "input_json_delta":
+                partial[i] = partial.get(i, "") + str(d.get("partial_json", ""))
+        elif kind == "message_delta":
+            doc["stop_reason"] = (e.get("delta") or {}).get("stop_reason") or doc["stop_reason"]
+            doc["usage"].update({k: v for k, v in (e.get("usage") or {}).items() if v is not None})
+        elif kind == "message_stop":
+            done = True
+    if not done:
+        raise ModelError("回答只收到一半：流没有收到结束事件就断了", network=True)
+    for i, b in sorted(blocks.items()):
+        if b.get("type") == "tool_use":
+            try:
+                got = json.loads(partial[i]) if partial.get(i) else b.get("input") or {}
+            except ValueError:
+                got = {}
+            b["input"] = got if isinstance(got, dict) else {}
+        doc["content"].append(b)
+    return doc
+
+
+def _from_openai_chunks(chunks: list[dict[str, Any]], finished: bool) -> dict[str, Any]:
+    """Chat Completions 格式的流式分片拼回一次应答的形状。没有收到结束标记也没有停止原因，就是只收到一半。"""
+    text: list[str] = []
+    calls: dict[int, dict[str, Any]] = {}
+    doc: dict[str, Any] = {"model": "", "usage": {}}
+    finish = None
+    for c in chunks:
+        if isinstance(c.get("error"), dict):
+            raise ModelError(f"端点在流里报错：{c['error'].get('message')}", network=True)
+        doc["model"] = str(c.get("model") or doc["model"])
+        if isinstance(c.get("usage"), dict):
+            doc["usage"] = c["usage"]
+        for choice in c.get("choices") or []:
+            if int(choice.get("index", 0)) != 0:
+                continue
+            finish = choice.get("finish_reason") or finish
+            d = choice.get("delta") or {}
+            if d.get("content"):
+                text.append(str(d["content"]))
+            for t in d.get("tool_calls") or []:
+                slot = calls.setdefault(int(t.get("index", 0)), {"id": "", "function": {"name": "", "arguments": ""}})
+                slot["id"] = str(t.get("id") or slot["id"])
+                f = t.get("function") or {}
+                slot["function"]["name"] += str(f.get("name") or "")
+                slot["function"]["arguments"] += str(f.get("arguments") or "")
+    if not finished and finish is None:
+        raise ModelError("回答只收到一半：流没有收到结束标记就断了", network=True)
+    msg = {"content": "".join(text) or None, "tool_calls": [calls[i] for i in sorted(calls)]}
+    return {**doc, "choices": [{"message": msg, "finish_reason": finish}]}
+
+
+Streamed = tuple[list[dict[str, Any]], bool]  # 流式应答：各条事件，有没有收到 `[DONE]`
+
+
 class HttpClient:
-    def __init__(self, cfg: JudgeModel, timeout: float = 600.0) -> None:
-        self.cfg, self.timeout = cfg, timeout
+    """直接连登记的端点。回答按流式收（`stream`）：两次收到字节之间的间隔才是「等网络」，与模型本身写得慢分得开。
+
+    三个时间：等网络的上限 `idle`（连上端点、等到应答头、两次收到字节之间，各自至多这么久）；整次调用的上限
+    `timeout`（模型慢慢写也算在内）。网络层的错误在这里重试 `retries` 次，之间等 `pause`、2×`pause`……秒；
+    4xx（限流与请求超时除外）与应答形状不对的不重试。重试了几次记在 `network_retries` 上。端点不认流式、照旧
+    一次回一个 JSON 对象的，也照常读。"""
+
+    def __init__(
+        self,
+        cfg: JudgeModel,
+        timeout: float = TOTAL,
+        *,
+        idle: float = IDLE,
+        retries: int = RETRIES,
+        pause: float = PAUSE,
+    ) -> None:
+        self.cfg, self.timeout, self.idle, self.retries, self.pause = cfg, timeout, idle, retries, pause
         key = os.environ.get(cfg.key_env, "")
         if not key:
             raise Refused(f"环境变量 {cfg.key_env} 里没有密钥：盲判不启动")
         self._key = key
+        self.network_retries = 0  # 因网络层的错误重试了几次（各次调用合计）
+        self._lock = threading.Lock()
 
-    def _post(self, path: str, body: dict[str, Any], headers: dict[str, str]) -> dict[str, Any]:
+    def _post(self, path: str, body: dict[str, Any], headers: dict[str, str]) -> Streamed | dict[str, Any]:
+        """发一次请求。端点按流式回：回（各条事件，有没有收到 `[DONE]`）；端点一次回了一个 JSON 对象：回那个对象。"""
         req = urllib.request.Request(  # noqa: S310  地址由人登记
             self.cfg.url.rstrip("/") + path,
-            data=json.dumps(body).encode("utf-8"),
-            headers={"content-type": "application/json", **headers},
+            data=json.dumps({**body, "stream": True}).encode("utf-8"),
+            headers={"content-type": "application/json", "accept": "text/event-stream", **headers},
         )
+        deadline = time.monotonic() + self.timeout
+        events: list[dict[str, Any]] = []
+        plain: list[bytes] = []
+        finished = False
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as r:  # noqa: S310
-                doc = json.loads(r.read())
-        except (urllib.error.URLError, TimeoutError, ValueError) as e:
-            raise ModelError(f"{type(e).__name__}: {e}") from None
+            with urllib.request.urlopen(req, timeout=min(self.idle, self.timeout)) as r:  # noqa: S310
+                while True:
+                    if time.monotonic() > deadline:
+                        raise ModelError(f"整次调用超过了 {self.timeout:g} 秒的上限", network=True)
+                    line = r.readline()
+                    if not line:
+                        break
+                    if line.startswith(b"data:"):
+                        data = line[5:].strip()
+                        if data == b"[DONE]":
+                            finished = True
+                        elif data:
+                            got = json.loads(data)
+                            if isinstance(got, dict):
+                                events.append(got)
+                    elif not events and not line.startswith((b"event:", b":", b"id:", b"retry:")):
+                        plain.append(line)
+        except urllib.error.HTTPError as e:
+            raise ModelError(f"HTTP {e.code}: {e.reason}", network=e.code in RETRY_STATUS) from None
+        except TimeoutError:
+            raise ModelError(f"等网络超过了 {self.idle:g} 秒（连接、等应答或两次收到字节之间）", network=True) from None
+        except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
+            raise ModelError(f"{type(e).__name__}: {e}", network=True) from None
+        except ValueError as e:
+            raise ModelError(f"端点回的不是 JSON：{e}") from None
+        if events or finished:
+            return events, finished
+        try:
+            doc = json.loads(b"".join(plain))
+        except ValueError as e:
+            raise ModelError(f"端点回的不是 JSON：{e}") from None
         if not isinstance(doc, dict):
             raise ModelError("端点回的不是一个 JSON 对象")
         return doc
 
     def chat(self, system: str, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None = None) -> Turn:
+        """一次调用。网络层的错误重试；试够了还不行，抛出去的错误带着一共试了几次。"""
+        for attempt in range(self.retries + 1):
+            try:
+                return self._once(system, messages, tools)
+            except ModelError as e:
+                if not e.network or attempt == self.retries:
+                    raise ModelError(str(e), network=e.network, tries=attempt + 1, final=True) from None
+                with self._lock:
+                    self.network_retries += 1
+                time.sleep(self.pause * (attempt + 1))
+        raise AssertionError("走不到这里")
+
+    def _once(self, system: str, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None = None) -> Turn:
         return (
             self._anthropic(system, messages, tools)
             if self.cfg.wire == "anthropic"
@@ -178,7 +334,8 @@ class HttpClient:
             body["tools"] = [
                 {"name": t["name"], "description": t["description"], "input_schema": t["schema"]} for t in tools
             ]
-        doc = self._post("/v1/messages", body, {"x-api-key": self._key, "anthropic-version": "2023-06-01"})
+        got = self._post("/v1/messages", body, {"x-api-key": self._key, "anthropic-version": "2023-06-01"})
+        doc = got if isinstance(got, dict) else _from_anthropic_events(got[0])
         content = doc.get("content") or []
         u = doc.get("usage") or {}
         return Turn(
@@ -226,7 +383,9 @@ class HttpClient:
                 }
                 for t in tools
             ]
-        doc = self._post("/chat/completions", body, {"authorization": f"Bearer {self._key}"})
+        body["stream_options"] = {"include_usage": True}  # 流式时用量在最后一片里，要明说才给
+        got = self._post("/chat/completions", body, {"authorization": f"Bearer {self._key}"})
+        doc = got if isinstance(got, dict) else _from_openai_chunks(*got)
         try:
             choice = doc["choices"][0]
             msg = choice["message"]
