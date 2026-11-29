@@ -132,8 +132,13 @@ python -m liangju.mangpan qualify --plan <试火计划文件> --judge judge.json
 **盲判的模型** `judge.json`（`wire` 取 `anthropic` 或 `openai`；密钥只放在环境变量里）：
 
 ```json
-{"name": "…", "version": "…", "wire": "openai", "url": "https://…/v1", "key_env": "JUDGE_API_KEY"}
+{"name": "…", "version": "…", "wire": "openai", "url": "https://…/v1", "key_env": "JUDGE_API_KEY",
+ "max_tokens": 8192}
 ```
+
+`max_tokens` 是一次回答的输出上限，**必填，没有缺省**：不写（或不是正整数）量具不启动。它决定回答会不会被截断，
+所以由登记的人写明。每次调用的停止原因记进流水（`stop` 一栏）；到输出上限被截断的记作 `max_tokens`：端点这样报了，
+或端点没报而用掉的输出 token 到了登记的上限。
 
 **步骤**（都在仓库根目录下跑）：
 
@@ -189,6 +194,15 @@ python -m liangju.huizong --batch $B --questions questions.json
 与例句出来比，两个已有类别之间不并，所以同样的句子分几批归与一批归完可以不同（读数见下面「跨批的读数」）。所以同样的判的结果，任何顺序得到同一个划分；顺序稳定这一项
 量的只剩下模型自己换一遍会不会换一种判法。一句话与多少句比，就问多少次：一批 m 句新句子、登记簿里各类的代表句与
 例句一共 k 句，要问 m(m-1)/2 + m·k 次，并行 8 路（`WORKERS`）。端点调不通时一对重试 3 次。
+
+**输出不合规的分四种记。** 一次作答合规，是指输出里有一个 JSON 对象、`same` 是 true 或 false。不合规的再问一次
+（附给模型的那句话不变），并且分清是哪一种：没有对象（`no_object`）、形状不对（`bad_shape`）、`same` 不是 true 或
+false（`same_not_bool`）、到输出上限（`max_tokens`：不合规而停止原因是到上限的都记成这一种，那是登记的上限不够，
+不是模型答的形状不对）。每一次作答当场记进流水：这一对的键（`blind`）、第几次作答（`attempt`）、停止原因
+（`stop`）、不合规的是哪一种（`invalid`）。不合规的输出原文另外留在流水旁边的 `…_rejected.jsonl` 里（同样的键与
+次数），与流水、登记簿一样留在跑的那台机器上。所以哪一次、哪一类、输出长什么样，事后都查得到；两次都不合规而停下
+来的那一对也一样，报错里写明两次各是哪一种与这一对的键。测试记录（`invalid`）与每批的归类结果（`invalid_outputs`）
+里有四种各几次，测试记录另带登记的输出上限（`model_max_tokens`）。
 
 ```bash
 python -m liangju.guilei version                                   # 归类器的版本：提示词、做法、每类例句条数、换题重现集

@@ -8,7 +8,7 @@ import pytest
 from lj_rig import CANARY
 
 from liangju.common import Refused
-from liangju.model import TOOLS, HttpClient, JudgeModel, ModelError, Toolbox, ToolCall, with_tools
+from liangju.model import TOOLS, HttpClient, JudgeModel, Ledger, ModelError, Toolbox, ToolCall, with_tools
 
 ANTHROPIC = [
     {
@@ -79,7 +79,14 @@ def server():
 
 def cfg(server, wire):
     return JudgeModel.load(
-        {"name": "j", "version": "1", "wire": wire, "url": server["url"], "key_env": "LIANGJU_TEST_KEY"}
+        {
+            "name": "j",
+            "version": "1",
+            "wire": wire,
+            "url": server["url"],
+            "key_env": "LIANGJU_TEST_KEY",
+            "max_tokens": 64,
+        }
     )
 
 
@@ -114,7 +121,14 @@ def test_bad_endpoint_answers_are_model_errors(server, monkeypatch):
         with pytest.raises(ModelError):
             HttpClient(cfg(server, wire)).chat("s", [{"role": "user", "text": "u"}])
     dead = JudgeModel.load(
-        {"name": "j", "version": "1", "wire": "openai", "url": "http://127.0.0.1:1", "key_env": "LIANGJU_TEST_KEY"}
+        {
+            "name": "j",
+            "version": "1",
+            "wire": "openai",
+            "url": "http://127.0.0.1:1",
+            "key_env": "LIANGJU_TEST_KEY",
+            "max_tokens": 64,
+        }
     )
     with pytest.raises(ModelError):
         HttpClient(dead, timeout=2).chat("s", [{"role": "user", "text": "u"}])
@@ -128,3 +142,37 @@ def test_registration_and_key(server, monkeypatch):
         JudgeModel.load({"name": "j", "version": "1", "wire": "别的", "url": "u", "key_env": "K"})
     with pytest.raises(Refused):
         JudgeModel.load({"name": "j", "wire": "openai", "url": "u", "key_env": "K"})
+    full = {"name": "j", "version": "1", "wire": "openai", "url": "u", "key_env": "K"}
+    assert JudgeModel.load({**full, "max_tokens": 8192}).max_tokens == 8192
+    for cap in ({}, {"max_tokens": 0}, {"max_tokens": -1}, {"max_tokens": "4096"}, {"max_tokens": True}):
+        with pytest.raises(Refused, match="输出上限"):  # 输出上限必填，没有缺省
+            JudgeModel.load({**full, **cap})
+
+
+@pytest.mark.parametrize(
+    ("wire", "reply", "stop"),
+    [
+        ("anthropic", {"stop_reason": "end_turn", "usage": {"output_tokens": 5}, "content": []}, "end_turn"),
+        ("anthropic", {"stop_reason": "max_tokens", "usage": {"output_tokens": 5}, "content": []}, "max_tokens"),
+        ("anthropic", {"usage": {"output_tokens": 64}, "content": []}, "max_tokens"),  # 端点没报，用量到了上限
+        ("anthropic", {"usage": {"output_tokens": 63}, "content": []}, ""),
+        ("openai", {"choices": [{"finish_reason": "stop", "message": {"content": "好"}}]}, "stop"),
+        ("openai", {"choices": [{"finish_reason": "length", "message": {"content": "好"}}]}, "max_tokens"),
+        ("openai", {"usage": {"completion_tokens": 64}, "choices": [{"message": {"content": "好"}}]}, "max_tokens"),
+        ("openai", {"choices": [{"message": {"content": "好"}}]}, ""),
+    ],
+)
+def test_the_stop_reason_is_read_back_and_a_capped_answer_is_told_apart(
+    server, monkeypatch, tmp_path, wire, reply, stop
+):
+    monkeypatch.setenv("LIANGJU_TEST_KEY", "sk-test")
+    server["replies"] = [reply]
+    turn = HttpClient(cfg(server, wire)).chat("s", [{"role": "user", "text": "u"}])
+    assert turn.stop == stop and server["seen"][0][2]["max_tokens"] == 64  # 送去的上限就是登记的那个数
+    ledger = Ledger(tmp_path / "calls.jsonl")
+    ledger.add("段", "盲号", turn, attempt=2)
+    ledger.reject("段", "盲号", "原文", attempt=2, invalid="max_tokens")
+    (row,) = [json.loads(x) for x in (tmp_path / "calls.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert (row["stop"], row["attempt"]) == (stop, 2) and "text" not in row  # 流水里有停止原因，没有输出
+    (kept,) = [json.loads(x) for x in (tmp_path / "calls_rejected.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert kept == {"stage": "段", "blind": "盲号", "attempt": 2, "invalid": "max_tokens", "text": "原文"}

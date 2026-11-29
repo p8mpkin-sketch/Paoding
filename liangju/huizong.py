@@ -120,6 +120,7 @@ def _classes(doc: dict[str, Any]) -> dict[str, Any]:
         "每条臂的曲线点": {arm: curve(t) for arm, t in sorted(doc["per_arm"].items())},
         "这一批的曲线点作数": doc["curve_point_counts"],
         "这一批没有写机制、没法归类的发现数": doc["unsentenced_in_batch"],
+        "归类器的输出不合规而重问的次数": _invalid(doc),
         "金丝雀": {
             "结果": {
                 "passed": "判对",
@@ -141,6 +142,15 @@ def _classes(doc: dict[str, Any]) -> dict[str, Any]:
             "跨批的先后（不进门）": _cross(ev),
         },
     }
+
+
+def _invalid(doc: dict[str, Any]) -> dict[str, Any] | str:
+    """这一批里归类器问了模型几次、输出不合规的按哪一种各几次。旧的结果里没有记就照实写。"""
+    got = doc.get("invalid_outputs")
+    if got is None:
+        return "这份归类结果里没有记"
+    names = {"no_object": "没有对象", "bad_shape": "形状不对", "same_not_bool": "same 不是 true 或 false"}
+    return {"问了模型几次": doc.get("calls"), **{names.get(k, "到输出上限"): n for k, n in got.items()}}
 
 
 def _cross(ev: dict[str, Any]) -> dict[str, Any]:
