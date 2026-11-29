@@ -209,6 +209,9 @@ def test_a_noncompliant_output_is_recorded_by_kind_and_can_be_looked_up_afterwar
     fake = Scripted(('{"fix_a": "写了很长', "max_tokens"), ("我认为是同一个问题。",))
     with pytest.raises(guilei.ClassifyFailed, match=f"第 1 次到输出上限、第 2 次没有对象.*{key}"):
         guilei.verdicts({"pairs": {}}, "甲句", ["乙句"], fake, ledger)
+    fake = Scripted(('{"same": 1}',), ('{"same": "是"}',))
+    with pytest.raises(guilei.ClassifyFailed, match="第 1 次 same 不是 true 或 false、第 2 次 same 不是"):
+        guilei.verdicts({"pairs": {}}, "甲句", ["乙句"], fake, Ledger(None))
     rows = [json.loads(x) for x in (tmp_path / "calls.jsonl").read_text(encoding="utf-8").splitlines()]
     assert [(r["blind"], r["attempt"], r.get("invalid"), r["stop"]) for r in rows] == [
         (key, 1, "max_tokens", "max_tokens"),
@@ -735,6 +738,37 @@ def test_classify_refuses_without_a_passing_evaluation_for_this_model_and_versio
     assert "不是这个模型" in refused(model="另一个模型")
     assert "不是这个模型" in refused(model_version="8")
     assert "不是这个模型" in refused(classifier={**good["classifier"], "prompt": "旧的一版"})
+    # 记录里的输出上限高于登记的：不认，要重测。登记是 4096（JUDGE）
+    assert good["model_max_tokens"] == JUDGE["max_tokens"] == 4096 and good["model_temperature"] == 0.0
+    assert "高于现在登记的 4096" in refused(model_max_tokens=16384)
+    assert "温度不同" in refused(model_temperature=0.7)
+
+
+@pytest.mark.parametrize(
+    ("registered", "recorded", "ok"), [(256, 16384, False), (4096, 16384, False), (16384, 4096, True)]
+)
+def test_a_record_made_under_a_higher_output_cap_than_the_registered_one_is_not_accepted(
+    tmp_path, monkeypatch, registered, recorded, ok
+):
+    """调高上限不会让一份合格的记录变坏；调低以后截断会多出来，旧记录说明不了它。"""
+    model, ev, _ = setup(tmp_path, monkeypatch)
+    one, _ = judged_batch(tmp_path / "一", "S0-1", {("B", "q1"): BAD})
+    write_json(ev, {**read_json(ev), "model_max_tokens": recorded})
+    write_json(model, {**JUDGE, "max_tokens": registered})
+    if ok:
+        assert classify(tmp_path, model, ev, one) == 0
+        return
+    with pytest.raises(Refused, match=f"输出上限 {recorded} 下做的，高于现在登记的 {registered}"):
+        classify(tmp_path, model, ev, one)
+    assert not (tmp_path / "registry.json").exists()
+
+
+def test_a_record_from_before_the_cap_was_written_down_still_counts(tmp_path, monkeypatch):
+    model, ev, _ = setup(tmp_path, monkeypatch)
+    one, _ = judged_batch(tmp_path / "一", "S0-1", {("B", "q1"): BAD})
+    old = {k: v for k, v in read_json(ev).items() if k not in ("model_max_tokens", "model_temperature", "invalid")}
+    write_json(ev, old)
+    assert classify(tmp_path, model, ev, one) == 0
     ev.unlink()
     with pytest.raises(Refused) as e:
         classify(tmp_path, model, ev, one)

@@ -26,7 +26,7 @@ from lj_rig import (
 
 from liangju import mangpan, pici, tici
 from liangju.common import Refused, read_json, read_jsonl, sha, write_json
-from liangju.model import Ledger, Toolbox, with_tools
+from liangju.model import Ledger, ModelError, Toolbox, Turn, with_tools
 
 
 def item(answer: str, subs: int = 2) -> mangpan.BlindItem:
@@ -283,6 +283,198 @@ def test_selfcheck_passes_with_a_judge_that_reads_and_fails_with_one_that_waves_
 
     sloppy = mangpan.selfcheck(Fake(_canary_tidy, lenient_read, lenient_check), Ledger(None))
     assert not sloppy["ok"] and not any(r["ok"] for r in sloppy["results"].values())
+
+
+class Capping(Fake):
+    """到了某一段、遇到某份回答，就写个没完、停在输出上限；`times` 是连着截断几次。"""
+
+    def __init__(self, stage, when=lambda user: True, times=99, broken=None):
+        super().__init__(_canary_tidy, _canary_read, _canary_check)
+        self.stage, self.when, self.left, self.broken = stage, when, times, broken
+
+    def chat(self, system, messages, tools=None):
+        stage = next(k for k, v in mangpan.prompts().items() if v == system)
+        if stage == self.stage and self.when(messages[0]["text"]) and self.left > 0:
+            self.left -= 1
+            if self.broken == "endpoint":
+                raise ModelError("连不上")
+            if self.broken == "noncompliant":
+                return Turn("我想了想，", [], {"input": 10, "cached_input": 0, "output": 7}, "fake-judge", "stop")
+            used = {"input": 10, "cached_input": 0, "output": 4096}
+            return Turn('{"subquestions": [{"n": 1, "cla', [], used, "fake-judge", "max_tokens")
+        return super().chat(system, messages, tools)
+
+
+@pytest.mark.parametrize("stage", ["zhengli", "pandu", "hedui"])
+def test_a_call_stopped_at_the_output_cap_is_recorded_as_such_at_every_stage(stage):
+    """盲判每一步：停在输出上限的那次记成到输出上限，与没给出合规的输出、端点不通分开，查得到是哪一步、哪一次。"""
+    it = mangpan.BlindItem("q1", "题面", ("子问1", "子问2"), "1: 甲\n2: 乙", CANARY / "snapshot")
+
+    def run(**kw):
+        ledger = Ledger(None)
+        fake = Capping(stage, **kw)
+        fake.fn = {"zhengli": lines_as_claims, "pandu": by_marks, "hedui": by_words}
+        try:
+            mangpan.judge(it, fake, ledger, "seed")
+            return None, ledger
+        except mangpan.JudgeFailed as e:
+            return e, ledger
+
+    def marks(ledger):
+        return [(r["attempt"], r.get("invalid") or r.get("failed")) for r in ledger.rows if r["stage"] == stage][:2]
+
+    e, ledger = run(times=1)  # 截断一次，重问就好了：做成，流水里记着第一次是到上限
+    assert e is None and marks(ledger) == [(1, "max_tokens"), (2, None)]
+    assert mangpan.call_failures(ledger.rows)[stage] == {"max_tokens": 1, "noncompliant": 0, "endpoint": 0}
+    e, ledger = run()  # 两次都截断
+    assert (e.stage, e.kind, e.kinds) == (stage, "max_tokens", ["max_tokens", "max_tokens"])
+    assert "第 1 次到输出上限、第 2 次到输出上限" in str(e) and str(e).startswith(mangpan.STAGE_ZH[stage])
+    assert marks(ledger) == [(1, "max_tokens"), (2, "max_tokens")] and ledger.rows[-1]["stop"] == "max_tokens"
+    e, ledger = run(broken="noncompliant")
+    assert e.kind == "noncompliant" and marks(ledger) == [(1, "noncompliant"), (2, "noncompliant")]
+    e, ledger = run(broken="endpoint")
+    assert e.kind == "endpoint" and "连不上" in str(e) and marks(ledger) == [(1, "endpoint")]
+    assert mangpan.call_failures(ledger.rows)[stage] == {"max_tokens": 0, "noncompliant": 0, "endpoint": 1}
+    assert all("text" not in r for r in ledger.rows)
+
+
+def test_selfcheck_tells_not_done_from_judged_wrong_and_names_the_cap(tmp_path, monkeypatch, capsys):
+    """上限悄悄截断，不能印成判错：没做成与判错分开，到输出上限的印出这一种与当时的上限；没做成不算通过。"""
+    monkeypatch.setenv("LIANGJU_TEST_KEY", "k")
+    bdir, qpath, jpath = make_batch(tmp_path, [attempt("B", "q1", 1, "1: 甲\n2: 乙")])
+    write_json(jpath, {**JUDGE, "max_tokens": 4096, "temperature": 0.0})
+    a = argparse.Namespace(judge=str(jpath), out=str(bdir / "selfcheck.json"))
+    first = (CANARY / "answers" / "missing-a.md").read_text(encoding="utf-8")[:40]
+    capped = Capping("pandu", when=lambda user: first in user or True, times=2)  # 头一份样本的判读两次都截断
+    assert mangpan.run_selfcheck(a, capped) == 1
+    said = capsys.readouterr().out
+    doc = read_json(bdir / "selfcheck.json")
+    (name,) = doc["not_done"]
+    assert doc["results"][name] == {
+        "ok": False,
+        "failed": "max_tokens",
+        "stage": "pandu",
+        "why": doc["results"][name]["why"],
+        "seconds": doc["results"][name]["seconds"],
+    }
+    assert "第 1 次到输出上限、第 2 次到输出上限" in doc["results"][name]["why"]
+    assert f"{name}：没做成（判读：到输出上限，当时的输出上限 4096）" in said and "判错" not in said.split("其中")[0]
+    assert "其中 1 份是没做成，不是判错；没做成不算通过" in said and "自检没有通过" in said
+    assert (doc["max_tokens"], doc["temperature"], doc["ok"]) == (4096, 0.0, False)
+    calls = read_jsonl(bdir / "selfcheck_calls.jsonl")
+    assert mangpan.call_failures(calls)["pandu"]["max_tokens"] == 2
+    with pytest.raises(Refused, match=f"自检里 {name} 没做成（不是判错；没做成不算通过）"):
+        mangpan.run_judge(ns(bdir, qpath, jpath), simple())
+    shown = {k: mangpan.sample_outcome(r, doc["max_tokens"]) for k, r in doc["results"].items()}  # 汇总里也这样写
+    assert shown[name] == "没做成（判读：到输出上限，当时的输出上限 4096）" and set(shown.values()) == {
+        "判对",
+        shown[name],
+    }
+    # 判错的仍然印判错
+    assert mangpan.run_selfcheck(a, simple()) == 1
+    said = capsys.readouterr().out
+    assert "判错" in said and "没做成" not in said and read_json(bdir / "selfcheck.json")["not_done"] == []
+
+
+def test_the_selfcheck_record_carries_the_cap_and_temperature_and_both_gates_compare_them(
+    tmp_path, monkeypatch, capsys
+):
+    monkeypatch.setenv("LIANGJU_TEST_KEY", "k")
+    bdir, qpath, jpath = make_batch(tmp_path, [attempt("B", "q1", 1, "1: 甲\n2: 乙")])
+    scpath = bdir / "selfcheck.json"
+    a = argparse.Namespace(judge=str(jpath), out=str(scpath))
+    write_json(jpath, {**JUDGE, "max_tokens": 16384})
+    assert mangpan.run_selfcheck(a, Fake(_canary_tidy, _canary_read, _canary_check)) == 0
+    sc = read_json(scpath)
+    assert (sc["max_tokens"], sc["temperature"]) == (16384, 0.0)
+    plan = tmp_path / "plan.json"
+    write_json(plan, {"judge": {**mangpan.version(), "model": "judge-model", "version": "7", "seconds_per_item": 9e6}})
+    argv = ["qualify", "--plan", str(plan), "--judge", str(jpath), "--selfcheck", str(scpath)]
+
+    def both(registered: dict) -> tuple[str | None, dict]:
+        """批次启动前的核对与选盲判模型的核对：回（启动前被拒的理由，选模型那道的回答）。"""
+        write_json(jpath, {**JUDGE, **registered})
+        capsys.readouterr()
+        code = mangpan.main(argv)
+        answer = json.loads(capsys.readouterr().out)
+        assert (code == 0) == (answer["可以启用"] == "是")
+        for f in (bdir / "verdicts").glob("*.json") if (bdir / "verdicts").exists() else []:
+            f.unlink()
+        try:
+            mangpan.run_judge(ns(bdir, qpath, jpath), simple())
+            return None, answer
+        except Refused as e:
+            return str(e), answer
+
+    for cap in (256, 4096):  # 记录是 16384 下做的，登记调低了：不认
+        why, answer = both({"max_tokens": cap})
+        assert f"自检记录是在输出上限 16384 下做的，高于现在登记的 {cap}" in why
+        assert answer["可以启用"] == "否" and answer["自检记录的输出上限不高于登记的、温度相同"] == "否"
+        assert any("要重测" in r for r in answer["不能启用的理由"])
+    why, answer = both({"max_tokens": 16384})
+    assert why is None and answer["可以启用"] == "是"
+    why, answer = both({"max_tokens": 32768})  # 调高：旧记录仍然认
+    assert why is None and answer["自检记录的输出上限不高于登记的、温度相同"] == "是"
+    why, answer = both({"max_tokens": 16384, "temperature": 0.5})
+    assert "温度不同" in why and answer["可以启用"] == "否"
+    # 判的记录也带着
+    assert mangpan.run_judge(ns(bdir, qpath, write_json(jpath, {**JUDGE, "max_tokens": 16384}) or jpath), simple()) == 0
+    (v,) = [read_json(f) for f in (bdir / "verdicts").glob("*.json")]
+    assert (v["max_tokens"], v["temperature"]) == (16384, 0.0)
+    from liangju import huizong
+
+    made = huizong.build(bdir, qpath)["量具自检"]["盲判登记的输出上限与温度"]
+    assert made == {"判的记录": "输出上限 16384，温度 0.0", "自检记录": "输出上限 16384，温度 0.0"}
+    # 加这条规则之前做的自检记录里没有这两样：照旧认
+    write_json(scpath, {k: x for k, x in sc.items() if k not in ("max_tokens", "temperature", "not_done")})
+    assert both({"max_tokens": 256})[0] is None
+
+
+def test_the_summary_reports_calls_cut_off_at_the_output_cap_per_arm_and_says_so_when_there_is_no_reading(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("LIANGJU_TEST_KEY", "k")
+    own = {"route": "question_led", "timeline_stop": False, "engine_items": [], "on_defs": [1]}
+    calls = {"upstream_timeouts": 0, "gave_up": 0}
+    atts = [
+        attempt("B", "q1", 1, "1: 甲\n2: 乙", own={**own, "model_calls": {**calls, "truncated": 2}}),
+        attempt("B", "q1", 2, "1: 甲\n2: 丙", own={**own, "model_calls": {**calls, "truncated": 3}}),
+        attempt("B2", "q1", 1, "1: 丁\n2: 乙", own={**own, "model_calls": {**calls, "truncated": 0}}),
+        attempt("B2", "q1", 2, "1: 戊\n2: 乙", own={**own, "model_calls": {**calls, "truncated": None}}),
+    ]
+    bdir, qpath, jpath = make_batch(tmp_path, atts)
+
+    def flaky(p):
+        return {"oops": 1} if "戊" in p["回答原文"] else lines_as_claims(p)
+
+    assert mangpan.run_judge(ns(bdir, qpath, jpath), Fake(flaky, by_marks, by_words)) == 0
+    from liangju import huizong
+
+    doc = huizong.build(bdir, qpath)
+    cut = {a["臂"]: a["被输出上限截断的调用次数"] for a in doc["每条臂一组"]}
+    assert cut == {"B": 5, "B2": "没有（导出里没有这个读数）"}  # 有一个题次没有读数：写没有，不估
+    bad = doc["量具自检"]["盲判没做成的调用次数（到输出上限、没给出合规的输出、端点不通分开计）"]
+    assert bad["没给出合规的输出"] == {"整理": 2, "判读": 0, "核对": 0, "合计": 2}
+    assert bad["到输出上限"]["合计"] == 0 and bad["端点不通"]["合计"] == 0
+
+
+def test_the_file_that_keeps_rejected_outputs_can_never_be_committed(tmp_path):
+    """留原文的文件里可能带着题目或回答的内容：仓库的忽略规则挡着它，仓库里也确实没有这样的文件。"""
+    import subprocess
+
+    from liangju.model import ROOT
+
+    ledger = Ledger(tmp_path / "guilei_calls.jsonl")
+    ledger.reject("guilei", "k", "原文")
+    (kept,) = [f.name for f in tmp_path.iterdir()]
+    assert kept.endswith(Ledger.REJECTED)
+
+    def git(*args):
+        return subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True, check=False)
+
+    for where in ("x", "liangju/x", "var/批次/x"):
+        assert git("check-ignore", "-q", f"{where}{Ledger.REJECTED}").returncode == 0, where
+    assert git("ls-files", f"*{Ledger.REJECTED}").stdout.strip() == ""
 
 
 def test_selfcheck_command_writes_the_record_the_gate_reads(tmp_path, monkeypatch):

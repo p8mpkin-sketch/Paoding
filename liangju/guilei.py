@@ -58,7 +58,7 @@ from typing import Any
 
 from liangju import mangpan, tici
 from liangju.common import Refused, read_json, read_jsonl, sha, write_json
-from liangju.model import CAPPED, Client, HttpClient, JudgeModel, Ledger, ModelError, Turn
+from liangju.model import CAPPED, Client, HttpClient, JudgeModel, Ledger, ModelError, Turn, record_fits
 
 HERE = Path(__file__).resolve().parent
 LINE = 0.90  # 合格线（P3）：换题重现集上两项比例与顺序稳定的一致率的下限
@@ -114,7 +114,7 @@ def new_registry(cfg: JudgeModel) -> dict[str, Any]:
         "classifier": version(),
         "model": cfg.name,
         "model_version": cfg.version,
-        "model_max_tokens": cfg.max_tokens,  # 登记的输出上限：只记下来，不参与「是不是同一个模型」的核对
+        "model_max_tokens": cfg.max_tokens,  # 开这本登记簿时登记的输出上限：只记下来
         "classes": [],
         "texts": {},  # 那句话 → 类别编号
         "pairs": {},  # 判过的对（两句话排好之后的哈希）→ 是不是同一个问题
@@ -194,7 +194,7 @@ def _judge(a: str, b: str, client: Client, ledger: Ledger) -> bool:
             f"\n\n（上一次的输出不合要求：{got}。只输出一个 JSON 对象，"
             '形如 {"fix_a": "…", "fix_b": "…", "same": true}，same 只取 true 或 false。）'
         )
-    said = "、".join(f"第 {n} 次{INVALID[k]}" for n, k in enumerate(kinds, 1))
+    said = "、".join(f"第 {n} 次{' ' * INVALID[k][:1].isascii()}{INVALID[k]}" for n, k in enumerate(kinds, 1))
     raise ClassifyFailed(f"两次都没有给出合规的输出（{said}；这一对在流水里记作 {key[:20]}）")
 
 
@@ -479,6 +479,9 @@ def _gate(cfg: JudgeModel, eval_path: Path, reg: dict[str, Any] | None) -> dict[
     mine = (ev.get("model"), ev.get("model_version"), ev.get("classifier")) == (cfg.name, cfg.version, version())
     if not (ev.get("ok") and mine):
         raise Refused("归类器的测试记录不是这个模型、这个版本的，或四项没有全部合格：不启用")
+    why = record_fits(cfg, ev.get("model_max_tokens"), ev.get("model_temperature"))
+    if why:
+        raise Refused(f"归类器的测试{why}：不启用")
     if reg is not None:
         same = (reg.get("model"), reg.get("model_version"), reg.get("classifier")) == (
             cfg.name,
@@ -587,7 +590,8 @@ def run_evaluate(a: argparse.Namespace, client: Client | None = None) -> int:
     cfg = JudgeModel.load(read_json(Path(a.model)))
     out = Path(a.out)
     doc = evaluate(client or HttpClient(cfg), Ledger(out.with_name("guilei_eval_calls.jsonl")))
-    write_json(out, {**doc, "model": cfg.name, "model_version": cfg.version, "model_max_tokens": cfg.max_tokens})
+    made_with = {"model_max_tokens": cfg.max_tokens, "model_temperature": cfg.temperature}
+    write_json(out, {**doc, "model": cfg.name, "model_version": cfg.version, **made_with})
     print(f"模型 {cfg.name}（{cfg.version}），归类器 {doc['classifier_id']}（{METHOD}），问了模型 {doc['calls']} 次")
     bad = "，".join(f"{INVALID[k]} {n} 次" for k, n in doc["invalid"].items() if n)
     print(f"输出上限 {cfg.max_tokens}；输出不合规而重问的：{bad or '没有'}")

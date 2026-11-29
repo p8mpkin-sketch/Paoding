@@ -85,6 +85,27 @@ def stop_reason(reported: Any, output: int, cap: int) -> str:
     return CAPPED if said in (CAPPED, "length") or output >= cap else said
 
 
+def record_fits(cfg: JudgeModel, cap: Any, temperature: Any) -> str | None:
+    """一份合格记录（归类器的测试记录、盲判的自检记录）是在某个输出上限与温度下做的，现在的登记认不认它。
+    回不认的原因，认就回 None。归类器与盲判用的是这同一条。
+
+    记录里的上限高于登记里的上限：不认，要重测。上限调低以后截断会多出来，在更高的上限下合格说明不了它。
+    低于或等于就认：调高上限不会让一份合格的记录变坏。温度不同：不认。记录里没有记这两样的（加这条规则之前
+    做的记录）照旧认。"""
+    if cap is not None and (isinstance(cap, bool) or not isinstance(cap, int) or cap > cfg.max_tokens):
+        return (
+            f"记录是在输出上限 {cap} 下做的，高于现在登记的 {cfg.max_tokens}："
+            "上限调低以后截断会多出来，这份记录说明不了它，要重测"
+        )
+    if temperature is not None and (
+        isinstance(temperature, bool)
+        or not isinstance(temperature, int | float)
+        or float(temperature) != float(cfg.temperature)
+    ):
+        return f"记录是在温度 {temperature} 下做的，现在登记的是 {cfg.temperature}：温度不同，要重测"
+    return None
+
+
 class Client(Protocol):
     def chat(self, system: str, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None = None) -> Turn: ...
 
@@ -238,6 +259,9 @@ class Ledger:
 
     调用的人可以另外带几栏（`note`），例如这是第几次作答、输出不合规的是哪一种。"""
 
+    # 留不合规输出原文的文件名后缀。仓库的 .gitignore 按它挡着，这类文件进不了仓库（有测试）
+    REJECTED = "_rejected.jsonl"
+
     def __init__(self, path: Path | None) -> None:
         self.path, self._lock = path, threading.Lock()
         self.rows: list[dict[str, Any]] = []
@@ -260,7 +284,7 @@ class Ledger:
             self.rejected.append(row)
             if self.path is not None:
                 self.path.parent.mkdir(parents=True, exist_ok=True)
-                with self.path.with_name(f"{self.path.stem}_rejected.jsonl").open("a", encoding="utf-8") as f:
+                with self.path.with_name(self.path.stem + self.REJECTED).open("a", encoding="utf-8") as f:
                     f.write(json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n")
 
 
