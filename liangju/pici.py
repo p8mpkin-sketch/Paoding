@@ -30,6 +30,7 @@ from __future__ import annotations
 import argparse
 import datetime
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -45,6 +46,78 @@ ARM_FIELDS = ("role", "model", "version", "endpoint", "metering", "price_table")
 # 带计划的批次：臂名与栏名都用试火计划的（`paoding_fenjue/shihuo.py`），角色由臂名定
 PLAN_ROLES = {"B": "benhuo", "B1": "tonghuo", "A1": "yihuo", "F": "hehuo", "A0": "yuanxing"}
 PLAN_ARM_FIELDS = ("model", "version", "endpoint", "sampling", "meter", "price_table")
+
+
+# 原形适配的冒烟记录（评测台的 `paoding_eval/yuanxing.py` 写出）。量具不 import 评测台，这里照同样的规矩另核一遍；
+# 两边由 tests/integration/test_yuanxing_smoke_agree.py 对齐
+SMOKE_KIND = "yuanxing-smoke"
+ADAPTER_ID = re.compile(r"yx-[0-9a-f]{16}")
+SMOKE_CONDITIONS = ("model", "answer", "usage", "unattended", "isolated", "clean")  # 现行设计 6.3 的六条
+
+
+def _dict(x: Any) -> dict[str, Any]:
+    return x if isinstance(x, dict) else {}
+
+
+def smoke_lacks(record: Any, arm: dict[str, Any] | None = None) -> list[str]:
+    """一份冒烟记录够不够让原形臂登记。回不够的理由；空表即够。
+
+    六条逐条打了勾、用的是参照程序本身而不是替身、记了程序的版本号与冒烟用的模型；给了臂的登记时，冒烟用的模型要
+    就是这条臂登记的模型，并且这条臂的说明栏（`what`）里要写着适配的标识（`yx-…`），与记录里的相同：那句话与启动
+    方式由此进了计划哈希。「这一版适配是不是磁盘上现在这一版」量具核不了（不 import 评测台），由试火台在跑之前核。"""
+    if not isinstance(record, dict) or record.get("kind") != SMOKE_KIND:
+        return ["不是原形适配的冒烟记录"]
+    out = []
+    conditions: dict[str, Any] = _dict(record.get("conditions"))
+    for i, c in enumerate(SMOKE_CONDITIONS, 1):
+        got = conditions.get(c)
+        if not isinstance(got, dict) or got.get("ok") is not True:
+            out.append(f"第 {i} 条没有打勾")
+    program: dict[str, Any] = _dict(record.get("program"))
+    if program.get("stand_in") is not False:
+        out.append("冒烟用的是替身，不是参照程序本身")
+    if not str(program.get("version") or "").strip():
+        out.append("没有记参照程序的版本号")
+    model = str(record.get("model") or "").strip()
+    if not model:
+        out.append("没有记冒烟用的模型")
+    adapter: dict[str, Any] = _dict(record.get("adapter"))
+    if not str(adapter.get("id") or "").strip():
+        out.append("没有记适配的标识")
+    if arm is not None:
+        if model and model != arm.get("model"):
+            out.append(f"冒烟用的模型是 {model}，这条臂登记的是 {arm.get('model')}")
+        named = ADAPTER_ID.findall(str(arm.get("what") or ""))
+        if len(set(named)) != 1:
+            out.append("这条臂的说明栏（what）里要写着适配的标识（yx-…，恰好一个）：那句话与启动方式要进计划")
+        elif named[0] != adapter.get("id"):
+            out.append(f"这条臂登记的适配是 {named[0]}，冒烟记录里的是 {adapter.get('id')}：要重新冒烟")
+    return out
+
+
+def yuanxing_ready(arms: dict[str, Any], record: Any) -> dict[str, Any] | None:
+    """登记了原形臂就要有一份够格的冒烟记录（6.3：六条具备之前原形臂没有读数）。回记进批次头的那几项；没有原形臂回
+    None。六条不具备时拒绝登记：把原形臂从这一批里拿掉再登记，那一批的原形门就是「未判」。"""
+    names = sorted(n for n, a in arms.items() if a.get("role") == "yuanxing")
+    if not names:
+        if record is not None:
+            raise Refused("这一批没有登记原形臂，不要给冒烟记录")
+        return None
+    if record is None:
+        raise Refused(
+            f"登记了原形臂（{'、'.join(names)}），要给原形适配的冒烟记录（--yuanxing-smoke）。"
+            "六条还不具备的话，把原形臂从这一批里拿掉：那一批的原形门记未判"
+        )
+    for n in names:
+        lacks = smoke_lacks(record, arms[n])
+        if lacks:
+            raise Refused(f"原形臂 {n} 还不能登记：{'；'.join(lacks)}")
+    return {
+        "smoke": sha(record),
+        "adapter": record["adapter"]["id"],
+        "program_version": record["program"]["version"],
+        "model": record["model"],
+    }
 
 
 def stamp(config: Path, repo: Path = ROOT) -> dict[str, Any]:
@@ -158,7 +231,7 @@ def from_plan(
     wrong = mangpan.ruler_matches(judge)
     if wrong:
         raise Refused(wrong[0])
-    caps = plan.get("caps") if isinstance(plan.get("caps"), dict) else {}
+    caps: dict[str, Any] = _dict(plan.get("caps"))
     if not _cap(caps.get("per_item_usd_milli")) or not _cap(caps.get("total_usd_milli")):
         raise Refused("计划里的花费上限缺了或不是正数：每题次上限与总上限都要有，登记时就要定下")
     watchdog = plan.get("watchdog_seconds")
@@ -211,6 +284,8 @@ def start(a: argparse.Namespace) -> int:
         why = mangpan.anchored(read_json(Path(a.questions)), record)
         if why:
             raise Refused(why)
+    smoke = read_json(Path(a.yuanxing_smoke)) if getattr(a, "yuanxing_smoke", None) else None
+    yuanxing = yuanxing_ready(arms, smoke)
     question_set = planned["question_set"] if planned else {"code": a.set_code, "source": a.set_source}
     if not planned and a.questions:  # 没有计划也给了题集文件：摘要与题数照样记下，开判前核
         digest, count = set_digest(read_json(Path(a.questions)))
@@ -232,7 +307,8 @@ def start(a: argparse.Namespace) -> int:
         "watchdog_s": planned["watchdog_s"] if planned else (float(a.watchdog_s) if a.watchdog_s else None),
         "arms": arms,
         "unequal": [],
-        "yuanxing_gate": "可判" if any(x["role"] == "yuanxing" for x in arms.values()) else "未判：这一批没有跑原形臂",
+        "yuanxing_gate": "可判" if yuanxing else "未判：这一批没有跑原形臂",
+        "yuanxing": yuanxing,  # 原形适配：冒烟记录的摘要、适配的标识、参照程序的版本；没有原形臂是 None
         "caps": planned["caps"] if planned else {"per_question_usd_milli": None, "total_usd_milli": None},
         "start": stamp(Path(a.config)),
         "end": None,
@@ -265,7 +341,7 @@ def main(argv: list[str] | None = None) -> int:
     s = sub.add_parser("start")
     for name in ("batch", "id", "purpose", "config"):
         s.add_argument(f"--{name}", required=True)
-    for name in ("set-code", "set-source", "arms", "plan", "questions", "runs", "anchor"):
+    for name in ("set-code", "set-source", "arms", "plan", "questions", "runs", "anchor", "yuanxing-smoke"):
         s.add_argument(f"--{name}")
     s.add_argument("--parallel", default=4)
     s.add_argument("--watchdog-s")
