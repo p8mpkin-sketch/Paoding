@@ -1,0 +1,479 @@
+"""试火台：排队、开题与等交付、读回模型、看门狗、总上限、复用、原形臂、试火记录。实例是测试里起的一个假的。"""
+
+import argparse
+import hashlib
+import json
+import re
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import pytest
+from lj_rig import ARMS, CANARY, QDOC, attempt
+from test_tici import ANSWER, DELIVERED, FACTS
+
+from liangju import pici, shihuotai, tici
+from liangju.common import Refused, read_json, sha, write_json
+
+MODEL = "deepseek-flash"  # 要在价表里：试火台按仓库里的那张价表折算
+ENGINE_ARMS = {n: {**a, "model": MODEL} for n, a in ARMS.items()}
+
+
+class FakeInstance:
+    """假的分析实例：收材料、开题，过一会儿交付；事件、预算视图、回答都照实例的样子给，导出写在数据目录下。
+
+    `model(pid)` 定这道题的调用读回哪个模型；`deliver(pid)` 说这道题交不交付；`cost` 是每道题的花费。"""
+
+    def __init__(self, home: Path, *, delay=0.05, model=lambda pid: MODEL, deliver=lambda pid: True, cost=7):
+        self.home, self.delay, self.model, self.deliver, self.cost = home, delay, model, deliver, cost
+        (home / "human.token").write_text("tok\n", encoding="utf-8")
+        self.blobs: dict[str, bytes] = {}
+        self.artifacts: dict[str, dict] = {}
+        self.opened: dict[str, dict] = {}  # pid → {at, body, materials}
+        self.running = self.peak = 0
+        self.lock = threading.Lock()
+        fake = self
+
+        class H(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def _send(self, code, doc=None, raw=None):
+                data = raw if raw is not None else json.dumps(doc).encode()
+                self.send_response(code)
+                self.send_header("content-length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def do_GET(self):  # 读端不要令牌（量具整理题次记录时也是这样读的）
+                path = self.path.split("?")[0]
+                if path == "/v1/health":
+                    return self._send(200, {"ok": True})
+                m = re.fullmatch(r"/v1/problems/([^/]+)/(events|budget)", path)
+                if m and m[1] in fake.opened:
+                    return self._send(200, fake.view(m[1], m[2]))
+                if path.startswith("/v1/artifacts/"):
+                    return self._send(200, fake.artifacts[path.rsplit("/", 1)[1]])
+                if path.startswith("/v1/blobs/"):
+                    return self._send(200, raw=fake.blobs[path.rsplit("/", 1)[1]])
+                return self._send(404, {"ok": False})
+
+            def do_PUT(self):
+                assert self.headers["authorization"] == "Bearer tok"  # 写端要人的令牌
+                data = self.rfile.read(int(self.headers["content-length"]))
+                h = hashlib.sha256(data).hexdigest()
+                fake.blobs[h] = data
+                self._send(200, {"hash": h})
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["content-length"])))
+                if self.path == "/v1/artifacts":
+                    aid = f"art-{len(fake.artifacts) + 1}"
+                    fake.artifacts[aid] = body
+                    return self._send(200, {"ok": True, "id": aid})
+                assert self.path == "/v1/problems"
+                fake.open(body)
+                self._send(200, {"ok": True})
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+
+    @property
+    def spec(self) -> str:
+        return f"{self.url},{self.home}"
+
+    def open(self, body: dict) -> None:
+        pid = body["id"]
+        assert pid not in self.opened, "同一道题开了两遍"
+        with self.lock:
+            self.running += 1
+            self.peak = max(self.peak, self.running)
+        self.opened[pid] = {"at": time.monotonic(), "body": body["ops"][1]["body"], "done": False}
+        ws = self.home / "analyses" / pid  # 导出：与真实例的工作区导出同一种样子
+        (ws / "artifacts").mkdir(parents=True)
+        write_json(ws / "artifacts" / "aa.json", {**ANSWER, "stops": []})
+        (ws / "facts.jsonl").write_text("".join(json.dumps(f) + "\n" for f in FACTS), encoding="utf-8")
+        write_json(ws / "run.json", {"artifacts": {"ql:answer": "aa"}})
+        write_json(ws / "ql.json", {"route": "question_led", "read": {"stop": ""}, "stats": {"on_defs": {}}})
+        write_json(ws / "model_stats.json", {"truncated": 0, "upstream_timeouts": 0, "gave_up": 0})
+        h = hashlib.sha256(DELIVERED.encode()).hexdigest()
+        self.blobs[h] = DELIVERED.encode()
+        self.artifacts[f"answer-{pid}"] = {"hash": h}
+
+    def view(self, pid: str, what: str) -> dict:
+        o = self.opened[pid]
+        if what == "budget":
+            return {"spent": {"usd_milli": self.cost}, "cap": o["body"]["budget"]}
+        cost = {"model": self.model(pid), "tokens_in": 1000, "tokens_cached": 0, "tokens_out": 100}
+        evs = [
+            {"seq": 1, "kind": "open_problem", "ts": 1000, "body": {"gongfa": {"jie": 2, "digest": "gg"}}},
+            {"seq": 2, "kind": "cost", "ts": 2000, "body": cost},
+        ]
+        if time.monotonic() - o["at"] >= self.delay and self.deliver(pid):
+            if not o["done"]:
+                o["done"] = True
+                with self.lock:
+                    self.running -= 1
+            evs.append(
+                {"seq": 9, "kind": "deliver", "ts": 9000, "body": {"outcome": "answered", "answer": f"answer-{pid}"}}
+            )
+        return {"events": evs}
+
+    def close(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+
+
+@pytest.fixture(autouse=True)
+def quick(monkeypatch):
+    monkeypatch.setattr(shihuotai, "POLL_S", 0.02)
+
+
+@pytest.fixture
+def inst(tmp_path):
+    made = []
+
+    def make(name="home", **kw):
+        (tmp_path / name).mkdir()
+        made.append(FakeInstance(tmp_path / name, **kw))
+        return made[-1]
+
+    yield make
+    for f in made:
+        f.close()
+
+
+def register(tmp_path, arms=ENGINE_ARMS, name="b", n=3, **over):
+    """登记一个不带计划的批次。回 (批次目录, 题集文件, 配置文件)。"""
+    qfile, cfg, afile = tmp_path / "questions.json", tmp_path / "cfg.yaml", tmp_path / f"{name}-arms.json"
+    write_json(qfile, {**QDOC, "questions": QDOC["questions"][:n]})
+    cfg.write_text("x: 1\n")
+    write_json(afile, arms)
+    argv = ["start", "--batch", str(tmp_path / name), "--id", name.upper(), "--purpose", "起点轮", "--arms", str(afile)]
+    argv += ["--config", str(cfg), "--set-code", "SET-A", "--set-source", "手出", "--questions", str(qfile)]
+    assert pici.main(argv) == 0
+    if over:
+        write_json(tmp_path / name / "batch.json", {**read_json(tmp_path / name / "batch.json"), **over})
+    return tmp_path / name, qfile, cfg
+
+
+def args(bdir, qfile, cfg, **kw):
+    base = {"batch": str(bdir), "questions": str(qfile), "config": str(cfg), "instance": None, "arm": None}
+    more = {
+        "yuanxing": None,
+        "reuse": None,
+        "judge": None,
+        "jobs": 4,
+        "mode": "dry_run",
+        "usd": None,
+        "watchdog_s": None,
+    }
+    return argparse.Namespace(**{**base, **more, **kw})
+
+
+# ---------------------------------------------------------------- 排队、题号、归档
+
+
+def test_the_arms_take_turns_at_going_first():
+    jobs = shihuotai.queue(["q1", "q2"], ["B", "B2"], 2)
+    assert [(j.question, j.rep, j.arm) for j in jobs] == [
+        ("q1", 1, "B"), ("q1", 1, "B2"), ("q1", 2, "B2"), ("q1", 2, "B"),
+        ("q2", 1, "B"), ("q2", 1, "B2"), ("q2", 2, "B2"), ("q2", 2, "B"),
+    ]  # fmt: skip
+    three = shihuotai.queue(["q1"], ["B", "F", "A0"], 3)
+    assert [j.arm for j in three[::3]] == ["B", "F", "A0"] and len({j.key for j in three}) == 9
+
+
+def test_a_run_has_one_fixed_name_and_reruns_and_lookalikes_are_told_apart():
+    job = shihuotai.Job("B", "题/一", 1)
+    pid = shihuotai.pid_of("S0-1", job)
+    assert pid == shihuotai.pid_of("S0-1", job) and re.fullmatch(r"[a-z0-9-]+", pid)
+    assert shihuotai.pid_of("S0-1", job, 2) == pid + "-r2"
+    assert shihuotai.pid_of("S0-1", shihuotai.Job("B", "题/二", 1)) != pid  # 清洗之后长得一样的两道题
+
+
+def test_the_same_snapshot_always_makes_the_same_archive(tmp_path):
+    for name in ("a", "b"):
+        (tmp_path / name / "src").mkdir(parents=True)
+        (tmp_path / name / "src" / "m.py").write_text("x = 1\n")
+        (tmp_path / name / "README").write_text("说明\n")
+    one = shihuotai.archive(tmp_path / "a")
+    time.sleep(1.1)
+    (tmp_path / "b" / "src" / "m.py").touch()
+    assert one == shihuotai.archive(tmp_path / "b") and len(one) > 50
+    (tmp_path / "b" / "README").write_text("改过\n")
+    assert shihuotai.archive(tmp_path / "b") != one
+
+
+# ---------------------------------------------------------------- 一条命令跑完
+
+
+def test_one_command_runs_a_planless_batch_to_attempts_and_closes_the_header(tmp_path, inst, capsys):
+    fake = inst(delay=0.15)
+    bdir, qfile, cfg = register(tmp_path)
+    assert shihuotai.run(args(bdir, qfile, cfg, instance=fake.spec)) == 0
+    rows = read_json(bdir / "runs.json")
+    assert len(rows) == 3 * 2 * 2 == len(fake.opened) and {r["state"] for r in rows} == {"delivered"}
+    assert 1 < fake.peak <= 4  # 并行，至多批次头里登记的 4 路
+    atts = tici.load_all(bdir)
+    assert len(atts) == 12 and {a.status for a in atts} == {"finished"} and {a.gongfa for a in atts} == {"gg"}
+    assert {a.arm for a in atts} == {"B", "B2"} and all(a.models_seen == [MODEL] and a.answer for a in atts)
+    assert read_json(bdir / "batch.json")["end"]["commit"]  # 跑完记了结束
+    one = fake.opened[rows[0]["pid"]]["body"]
+    assert one["goal"]["statement"] == QDOC["questions"][0]["text"]  # 题面原样，不添任何提示
+    assert one["budget"]["usd_milli"] == 20_000
+    intake = next(
+        json.loads(fake.blobs[a["hash"]])
+        for a in fake.artifacts.values()
+        if a.get("media_type") == shihuotai.INTAKE_MEDIA
+    )
+    assert intake["mode"] == "dry_run" and intake["sources"][0]["via"] == "upload"
+    assert "跑完 12/12 个题次" in capsys.readouterr().out
+    assert (
+        shihuotai.main(["run", "--batch", str(bdir), "--questions", str(qfile), "--config", str(cfg)]) == 2
+    )  # 记过结束了
+
+
+def test_a_run_past_the_watchdog_is_recorded_as_such_and_hands_over_nothing(tmp_path, inst):
+    stuck = shihuotai.pid_of("B", shihuotai.Job("B2", "q1", 2))
+    fake = inst(deliver=lambda pid: pid != stuck)
+    bdir, qfile, cfg = register(tmp_path, n=1)
+    assert shihuotai.run(args(bdir, qfile, cfg, instance=fake.spec, watchdog_s="0.3")) == 0
+    by = {(a.arm, a.rep): a for a in tici.load_all(bdir)}
+    assert by[("B2", 2)].status == "watchdog" and by[("B2", 2)].answer is None
+    assert {a.status for k, a in by.items() if k != ("B2", 2)} == {"finished"}
+
+
+def test_a_run_that_reads_back_another_model_is_voided_and_rerun_once(tmp_path, inst):
+    first = shihuotai.pid_of("B", shihuotai.Job("B", "q1", 1))
+    fake = inst(model=lambda pid: "别的模型" if pid == first else MODEL)
+    bdir, qfile, cfg = register(tmp_path, n=1)
+    with pytest.raises(Refused):  # 价表里没有那个模型：折算拒绝，试火中止
+        shihuotai.run(args(bdir, qfile, cfg, instance=fake.spec))
+
+    fake = inst("home2", model=lambda pid: "deepseek-v4-pro" if pid == first else MODEL)
+    bdir, qfile, cfg = register(tmp_path, name="c", n=1)
+    first = shihuotai.pid_of("C", shihuotai.Job("B", "q1", 1))
+    fake.model = lambda pid: "deepseek-v4-pro" if pid == first else MODEL
+    assert shihuotai.run(args(bdir, qfile, cfg, instance=fake.spec)) == 0
+    row = next(r for r in read_json(bdir / "runs.json") if r["key"] == "B/q1/1")
+    assert row["pid"] == first + "-r2" and row["voided"] == [{"pid": first, "models_seen": ["deepseek-v4-pro"]}]
+    assert {a.models_seen[0] for a in tici.load_all(bdir)} == {MODEL}
+
+
+def test_an_arm_whose_model_is_wrong_every_time_stops_the_whole_trial(tmp_path, inst):
+    fake = inst(model=lambda pid: "deepseek-v4-pro" if "-b2-" in pid else MODEL)
+    bdir, qfile, cfg = register(tmp_path)
+    with pytest.raises(Refused, match="整条臂不符"):
+        shihuotai.run(args(bdir, qfile, cfg, instance=fake.spec))
+    assert "整条臂不符" in read_json(bdir / "aborted.json")["why"]
+    assert read_json(bdir / "batch.json")["end"] is None and len(fake.opened) < 12  # 没有记结束；排着队的没有再开
+    # 原因消除之后原样再跑：跑完的不重跑
+    done = {r["pid"] for r in read_json(bdir / "runs.json")}
+    fresh = inst("home2")
+    assert shihuotai.run(args(bdir, qfile, cfg, instance=fresh.spec)) == 0
+    assert not done & set(fresh.opened) and len(read_json(bdir / "runs.json")) == 12
+    assert not (bdir / "aborted.json").exists()
+
+
+def test_reaching_the_total_cap_stops_new_runs_and_leaves_the_trial_unjudged(tmp_path, inst):
+    fake = inst(cost=7)
+    caps = {"per_question_usd_milli": 500, "total_usd_milli": 2}
+    bdir, qfile, cfg = register(tmp_path, caps=caps, plan_hash="p" * 64, watchdog_s=30.0, parallel=1)
+    with pytest.raises(Refused, match="总上限"):
+        shihuotai.run(args(bdir, qfile, cfg, instance=fake.spec))
+    assert len(fake.opened) < 12 and read_json(bdir / "batch.json")["end"] is None
+    assert next(iter(fake.opened.values()))["body"]["budget"]["usd_milli"] == 500  # 每题上限用计划里的
+    for extra in ({"usd": "5"}, {"watchdog_s": "9"}):  # 计划里有的不另给
+        with pytest.raises(Refused, match="不另给"):
+            shihuotai.preflight(args(bdir, qfile, cfg, instance=fake.spec, **extra))
+
+
+# ---------------------------------------------------------------- 跑之前核对
+
+
+def test_everything_knowable_is_checked_before_any_run(tmp_path, inst):
+    fake = inst()
+    bdir, qfile, cfg = register(tmp_path)
+    ok = args(bdir, qfile, cfg, instance=fake.spec)
+    assert shihuotai.preflight(ok).run_arms == ["B", "B2"]
+
+    def refused(match, **kw):
+        with pytest.raises(Refused, match=match):
+            shihuotai.preflight(args(bdir, qfile, cfg, **{"instance": fake.spec, **kw}))
+        assert not fake.opened  # 一道题都没有开
+
+    refused("没有去处", instance=None)
+    refused("令牌文件", instance=f"{fake.url},{tmp_path / '不在'}")
+    refused("不在批次头登记的臂里", arm=["F=" + fake.spec])
+    refused("只取", mode="别的")
+    refused("连不上", instance=f"http://127.0.0.1:9,{fake.home}")
+    refused("臂要在批次头里", reuse=["F=/x@gg"])
+    other = tmp_path / "other.json"
+    write_json(other, {**QDOC, "questions": QDOC["questions"][:2]})
+    with pytest.raises(Refused, match="摘要或题数"):
+        shihuotai.preflight(args(bdir, other, cfg, instance=fake.spec))
+    gone = tmp_path / "gone.json"
+    write_json(gone, {**QDOC, "questions": [{**QDOC["questions"][0], "snapshot": "不在的目录"}]})
+    b2, _, _ = register(tmp_path, name="d", n=1, question_set={"code": "SET-A", "source": "手出"})
+    with pytest.raises(Refused, match="快照目录不在"):
+        shihuotai.preflight(args(b2, gone, cfg, instance=fake.spec))
+    with pytest.raises(Refused, match="没有批次头"):
+        shihuotai.preflight(args(tmp_path / "空", qfile, cfg, instance=fake.spec))
+
+
+# ---------------------------------------------------------------- 复用
+
+
+def test_an_arm_is_reused_only_when_gongfa_set_and_model_all_match(tmp_path, inst):
+    fake = inst()
+    src, qfile, cfg = register(tmp_path, name="src")
+    assert shihuotai.run(args(src, qfile, cfg, instance=fake.spec)) == 0
+    bdir, _, _ = register(tmp_path, name="next")
+    spec = f"B2={src}@gg"
+    assert shihuotai.run(args(bdir, qfile, cfg, instance=fake.spec, reuse=[spec])) == 0
+    head = read_json(bdir / "batch.json")
+    assert head["reused"] == [{"arm": "B2", "from": "SRC", "matched": "gg"}]  # 写明来源批次
+    atts = tici.load_all(bdir)
+    assert len(atts) == 12 and len([r for r in read_json(bdir / "runs.json") if r["arm"] == "B2"]) == 0
+    assert sum(1 for p in fake.opened if p.startswith("next-")) == 6  # 复用的那条臂没有再跑
+
+    def refused(match, name, spec=spec, **over):
+        b, _, _ = register(tmp_path, name=name, **over)
+        with pytest.raises(Refused, match=match):
+            shihuotai.preflight(args(b, qfile, cfg, instance=fake.spec, reuse=[spec]))
+
+    refused("功法摘要是", "g1", spec=f"B2={src}@另一个摘要")
+    refused("模型或版本标识", "g2", arms={**ENGINE_ARMS, "B2": {**ENGINE_ARMS["B2"], "version": "2"}})
+    refused("没有批次头", "g3", spec=f"B2={tmp_path / '不在'}@gg")
+    head = read_json(src / "batch.json")
+    write_json(src / "batch.json", {**head, "question_set": {**head["question_set"], "digest": "d" * 64}})
+    refused("题集摘要不同", "g4")
+
+
+# ---------------------------------------------------------------- 原形臂
+
+
+A0 = {**ENGINE_ARMS["B"], "role": "yuanxing", "version": "m-20261101", "what": "经原形适配 yx-0123456789abcdef 起"}
+
+
+def yx_record(task="yx-abc", status="ok", model="m-20261101") -> dict:
+    call = {"model": model, "tokens_in": 1000, "tokens_cached": 0, "tokens_out": 100, "usd_milli": 1}
+    return {
+        "task": task,
+        "status": status,
+        "calls": [call, call],
+        "seconds": 12.5,
+        "cost_usd_milli": 2,
+        "log_head": "h" * 64,
+        "adapter": {"id": "yx-0123456789abcdef"},
+        "program": {"argv0": "某个程序", "version": "9.9.9", "stand_in": False},
+    }
+
+
+def test_a_prototype_record_becomes_an_attempt_like_any_other_arm():
+    prices = {
+        "version": "t1",
+        "models": {"m-20261101": {"input": 2.0, "output": 10.0, "cache_read": 0.1, "cache_write": 2.5}},
+    }
+    a = tici.from_yuanxing(yx_record(), "回答\n", arm="A0", question="q1", rep=1, prices=prices)
+    assert a.status == "finished" and a.answer == "回答\n" and a.models_seen == ["m-20261101"]
+    assert a.usage == {"input": 2000, "cached_input": 0, "output": 200, "calls": 2}
+    assert a.cost_usd_milli == 6 and a.booked_usd_milli == 2 and a.elapsed_s == 12.5 and a.gongfa is None
+    assert a.own["program"]["version"] == "9.9.9" and a.own["task"] == "yx-abc" and a.own["log_head"] == "h" * 64
+    for status, want in (("timeout", "watchdog"), ("no_answer", "other"), ("failed", "other")):
+        got = tici.from_yuanxing(yx_record(status=status), "迟到的回答", arm="A0", question="q1", rep=1, prices=prices)
+        assert got.status == want and got.answer is None  # 没跑成的不交回答
+    none = {**yx_record(status="failed"), "calls": []}
+    assert tici.from_yuanxing(none, None, arm="A0", question="q1", rep=1, prices=prices).status == "model_failure"
+
+
+def test_the_prototype_arm_goes_through_the_adapter_in_its_own_process(tmp_path, inst, monkeypatch):
+    fake = inst()
+    smoke = {"smoke": "s" * 64, "adapter": "yx-0123456789abcdef", "program_version": "9.9.9", "model": MODEL}
+    arms = {"B": ENGINE_ARMS["B"], "A0": {**A0, "version": MODEL}}
+    bdir, qfile, cfg = register(tmp_path, arms={"B": ENGINE_ARMS["B"]}, n=1)
+    write_json(bdir / "batch.json", {**read_json(bdir / "batch.json"), "arms": arms})
+    settings = tmp_path / "yx.json"
+    write_json(settings, {"image": "某个镜像", "upstream": "https://上游", "key_env": "KEY_ENV"})
+    with pytest.raises(Refused, match="--yuanxing"):
+        shihuotai.preflight(args(bdir, qfile, cfg, instance=fake.spec))
+    with pytest.raises(Refused, match="冒烟记录摘要"):  # 登记时没有核过冒烟记录的批次不跑原形臂
+        shihuotai.preflight(args(bdir, qfile, cfg, instance=fake.spec, yuanxing=str(settings)))
+    write_json(bdir / "batch.json", {**read_json(bdir / "batch.json"), "yuanxing": smoke})
+    seen = []
+
+    def stand_in(argv, out, watchdog_s):
+        seen.append(argv)
+        rec = yx_record(task=f"yx-{len(seen)}", model=MODEL)
+        (out / rec["task"]).mkdir(parents=True)
+        (out / rec["task"] / "answer.md").write_text("原形的回答\n", encoding="utf-8")
+        return rec
+
+    monkeypatch.setattr(shihuotai, "run_yuanxing", stand_in)
+    assert shihuotai.run(args(bdir, qfile, cfg, instance=fake.spec, yuanxing=str(settings))) == 0
+    by = {(a.arm, a.rep): a for a in tici.load_all(bdir)}
+    assert (
+        len(by) == 4 and by[("A0", 1)].answer == "原形的回答\n" and by[("A0", 2)].own["program"]["version"] == "9.9.9"
+    )
+    argv = seen[0]
+    assert argv[1:4] == ["-m", "paoding_eval.yuanxing", "run"] and argv[argv.index("--model") + 1] == MODEL
+    assert argv[argv.index("--image") + 1] == "某个镜像" and argv[argv.index("--key-env") + 1] == "KEY_ENV"
+    assert Path(argv[argv.index("--question-file") + 1]).read_text("utf-8") == QDOC["questions"][0]["text"]
+    assert argv[argv.index("--snapshot") + 1] == str(CANARY / "snapshot")
+    rows = {r["key"]: r for r in read_json(bdir / "runs.json")}
+    assert rows["A0/q1/1"]["pid"].startswith("yx-") and rows["A0/q1/1"]["log_head"] == "h" * 64
+
+
+# ---------------------------------------------------------------- 试火记录
+
+
+RECORD_KEYS = ("plan_hash", "purpose", "status", "arms", "questions", "judge", "items", "readings", "cost")
+
+
+def test_the_trial_record_is_rebuilt_from_what_is_on_disk(tmp_path):
+    plan = {"questions": {"set": "SET-A"}, "别的": "栏"}
+    bdir = tmp_path / "batch"
+    judge = {"model": "judge-model", "version": "7", "prompts": "p1", "sample": 3, "seconds_per_item": 60}
+    head = {
+        "id": "T-1",
+        "purpose": "判定",
+        "plan_hash": sha(plan),
+        "judge": judge,
+        "question_set": {"code": "SET-A", "digest": "d" * 64, "count": 1},
+        "runs_per_question": 2,
+        "arms": {n: ENGINE_ARMS[n] for n in ("B", "B2")},
+        "caps": {"per_question_usd_milli": 60, "total_usd_milli": 1000},
+        "end": {"commit": "c"},
+        "reused": [{"arm": "B2", "from": "S0-1", "matched": "gggggggg"}],
+    }
+    write_json(bdir / "batch.json", head)
+    index = []
+    for arm, rep, cost, ok in (("B", 1, 50, True), ("B", 2, 70, True), ("B2", 1, 50, False), ("B2", 2, 50, None)):
+        a = attempt(arm, "q1", rep, "回答", cost_usd_milli=cost, models_seen=[MODEL])
+        tici.save(bdir, a)
+        blind = f"blind-{arm}-{rep}" if ok is not None else None
+        index.append({"arm": arm, "question": "q1", "rep": rep, "blind": blind})
+        if blind:
+            write_json(bdir / "verdicts" / f"{blind}.json", {"answered": True, "true": ok})
+    write_json(bdir / "index.json", index)
+    write_json(bdir / "runs.json", [{"key": "B/q1/1", "pid": "t-1-b-q1-1", "log_head": "h1"}])
+    doc = shihuotai.build_record(bdir, tmp_path / "q.json", plan)
+    assert tuple(k for k in doc if k != "reuse") == RECORD_KEYS and doc["status"] == "complete"
+    passed = {(i["arm"], i["run"]): i["passed"] for i in doc["items"]}
+    # 判对并在每题上限内才过；超过上限的、被否定的、没有判过的都不过
+    assert passed == {("B", 1): True, ("B", 2): False, ("B2", 1): False, ("B2", 2): False}
+    assert doc["cost"] == {"total_usd_milli": 220} and doc["reuse"] == head["reused"]
+    assert doc["arms"]["B"] == {"model": MODEL, "version": "1", "digest": "gggggggg"}
+    assert doc["items"][0]["task"] == "t-1-b-q1-1" and doc["items"][0]["log_head"] == "h1"
+    assert doc["judge"] == {"model": "judge-model", "version": "7", "prompts": "p1"}
+    with pytest.raises(Refused, match="计划哈希"):
+        shihuotai.build_record(bdir, tmp_path / "q.json", {**plan, "改过": 1})
+    write_json(bdir / "aborted.json", {"why": "总上限"})
+    assert shihuotai.build_record(bdir, tmp_path / "q.json", plan)["status"] == "aborted"
+    (bdir / "aborted.json").unlink()
+    write_json(bdir / "batch.json", {**head, "end": None})
+    with pytest.raises(Refused, match="还没有记结束"):
+        shihuotai.build_record(bdir, tmp_path / "q.json", plan)

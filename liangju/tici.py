@@ -271,6 +271,49 @@ def from_export(
     )
 
 
+# ---------------------------------------------------------------- 原形臂
+
+YUANXING_STATUS = {"ok": "finished", "timeout": "watchdog", "no_answer": "other", "model_mismatch": "other"}
+
+
+def from_yuanxing(
+    record: dict[str, Any], answer: str | None, *, arm: str, question: str, rep: int, prices: dict[str, Any]
+) -> Attempt:
+    """原形适配写下的一个题次的记录（评测台的 `yuanxing.py`，`run.json`）转成题次记录。只读这份导出。
+
+    用量与花费取记录里代理那本账的逐次调用，按同一张价表折算，与我们自己的臂是同一个算法；交给盲判的只有回答
+    本身。原形没有功法：对象版本（程序的版本）、适配的标识、题次号与导出的哈希放在 `own` 里。"""
+    calls = [c for c in record.get("calls") or [] if isinstance(c, dict)]
+    micro = sum(convert_micro(prices, str(c.get("model", "")), _used(c)) for c in calls)
+    status = YUANXING_STATUS.get(str(record.get("status")), "model_failure" if not calls else "other")
+    return Attempt(
+        arm=arm,
+        question=question,
+        rep=rep,
+        status=status,
+        models_seen=sorted({str(c.get("model", "")) for c in calls}),
+        usage={
+            "input": sum(int(c.get("tokens_in") or 0) for c in calls),
+            "cached_input": sum(int(c.get("tokens_cached") or 0) for c in calls),
+            "output": sum(int(c.get("tokens_out") or 0) for c in calls),
+            "calls": len(calls),
+        },
+        cost_usd_milli=math.ceil(micro / 1000 - 1e-9),
+        price_table=str(prices["version"]),
+        metering="端点代理的那本账",
+        elapsed_s=float(record["seconds"]) if isinstance(record.get("seconds"), int | float) else None,
+        booked_usd_milli=int(record.get("cost_usd_milli") or 0),
+        own={
+            "program": record.get("program"),
+            "adapter": (record.get("adapter") or {}).get("id"),
+            "task": record.get("task"),
+            "log_head": record.get("log_head"),
+            "yuanxing_status": record.get("status"),
+        },
+        answer=answer if status == "finished" else None,
+    )
+
+
 def _get(url: str) -> bytes:
     with urllib.request.urlopen(url, timeout=60) as r:  # noqa: S310  只连人给的本机服务地址
         return bytes(r.read())
