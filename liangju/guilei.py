@@ -1,17 +1,32 @@
 """归类器：发现记录由系统机械地归类与去重（现行设计 7.3、13.6）。没有人在环节里，版本固定，可以重放。
 
 类别登记簿里每个类别只有三样：编号、代表句（落进这一类的第一条发现的那句话）、至多三条例句。类别没有名字。
-归类是一次固定版本的模型调用：输入是新发现的那句话与登记簿，输出只有两种，归入第几号，或新类别。发现按记录哈希
-的顺序逐条处理。它是一次语义判断，不是词表或正则；唯一的例外是逐字相同的两句话直接归到一起，不再问一遍。
+
+**运行类的发现不走模型。** 来源是运行状态的发现，那句话是按模板拼出来的（`mangpan.RUN_INCOMPLETE` 后面接状态，
+或 `mangpan.RUN_OVER_CAP`），类别可以枚举：按「来源加状态」直接成类，一种状态一类。它们不是回答里的机制。
+
+**其余的发现，归类不依赖先来后到。** 唯一的一种模型调用是判一对：两句话说的是不是同一个问题。两句话按哈希
+排好再送，所以同一对无论谁先到，问的都是同一句话；判读先各写一句「要修掉的是什么」，再下结论。结论按这一对
+记进登记簿，之后不再问第二遍。在它上面分两步：
+
+1. 归（`place`）：新来的一句与每个类别的代表句各判一次；代表句判成同一个问题的类别，再与它的例句逐条判，
+   同一个问题的占到一半才留下；留下的里面取占比最高的（并列取编号小的）。一个都没留下就开新类别。
+2. 复核（`review`）：一批归完之后，这一批新归进去的每一句（当了代表句的除外）再对着所在类别现在的代表句与
+   例句看一遍，判成同一个问题的不到一半，就把它拆出来重新归。先到的近邻把后来的吸进去，靠这一步拆开。
+
+逐字相同的两句话直接归到一起，不问。一句话与每个类别的代表句各判一次，这些调用并行地发（`WORKERS` 路）。
 
 人可以读登记簿，可以给类别加 `label`（只用于显示，这里不读它，也不进计数）；不能手改某一条的归属。要合要拆，只能改
-归类器的版本（提示词、例句条数、换题重现集），然后全部记录按新版本重算：换一个新的登记簿文件，把历次批次按顺序给上。
+归类器的版本（提示词、做法、例句条数、换题重现集），然后全部记录按新版本重算：换一个新的登记簿文件，把历次批次按
+顺序给上。
 
 启用之前先在换题重现集上测（`evaluate`），四项都合格才启用：同机制的对落进同一类、不同机制的对不落进同一类、
 打乱顺序后的一致率（只数至少有一遍被放进同一类的对，打乱三次取最低的一次），三个比例都不低于合格线（90%，P3）；
-同样的输入算两遍划分相同。没有合格的测试记录，`classify`
-拒绝启动。每批另混入两条已知答案的金丝雀（一条已有类别的换述、一条确实全新的），判错则这一批的曲线点不作数；
-新句在登记簿里已经有同类时单独报「测不了增类」，不算判错。
+同样的输入算两遍划分相同。每一遍都从空登记簿起、重新问模型，不借前一遍判过的对。测试记录里带模型名、模型版本
+与归类器的版本；没有这个模型、这个版本的合格记录，`classify` 拒绝启动。换题重现集里按模板写的运行状态句与真
+记录里一样不走模型，同组里用自己的话讲同一种状态的句子照常由模型判。每批另混入两条已知答案的金丝雀（一条已有
+类别的换述、一条确实全新的），判错则这一批的曲线点不作数；新句在登记簿里已经有同类时单独报「测不了增类」，
+不算判错。
 
 登记簿留在跑的那台机器上（里面有发现的那句话）。写进批次目录的 `classes.json` 只有类别编号与计数，汇总从它取数。
 
@@ -29,18 +44,27 @@ import itertools
 import json
 import re
 import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
-from liangju import tici
+from liangju import mangpan, tici
 from liangju.common import Refused, read_json, read_jsonl, sha, write_json
-from liangju.model import Client, HttpClient, JudgeModel, Ledger, ModelError
+from liangju.model import Client, HttpClient, JudgeModel, Ledger, ModelError, Turn
 
 HERE = Path(__file__).resolve().parent
 LINE = 0.90  # 合格线（P3）：换题重现集上两项比例与顺序稳定的一致率的下限
 EXAMPLES = 3  # 每个类别至多留这么多条例句
 SHUFFLES = 3  # 顺序稳定：打乱几次
+METHOD = "pairwise-circles-1"  # 做法：逐对判、一批一起归。换做法（含下面两个比例）是另一个版本
+HALF = 0.5  # 与一个已有类别的代表句和例句逐条判，同一个问题的占到这个比例才连得上这一类
+SHARED = 1 / 3  # 两句话的圈子里共同的句子要超过合起来的这个比例，才连成线
+WORKERS = 8  # 一句话与各个类别的代表句各判一次，这些调用并行几路
+RETRIES = 3  # 端点调不通时一对再试几次（之间等 PAUSE、2×PAUSE……秒）
+PAUSE = 2.0
 STAGE = "guilei"
+RUN = "run"  # 发现记录里运行类的来源
 
 
 def prompt() -> str:
@@ -53,8 +77,14 @@ def test_set() -> dict[str, Any]:
 
 
 def version() -> dict[str, Any]:
-    """归类器的版本：提示词、每类例句条数、换题重现集与金丝雀。任何一样变了都是另一个版本，全部记录要重算。"""
-    return {"prompt": sha(prompt().encode("utf-8")), "examples": EXAMPLES, "shuffles": SHUFFLES, "set": sha(test_set())}
+    """归类器的版本：提示词、做法、每类例句条数、换题重现集与金丝雀。任何一样变了都是另一个版本，全部记录要重算。"""
+    return {
+        "prompt": sha(prompt().encode("utf-8")),
+        "method": [METHOD, HALF, round(SHARED, 4)],
+        "examples": EXAMPLES,
+        "shuffles": SHUFFLES,
+        "set": sha(test_set()),
+    }
 
 
 def version_id() -> str:
@@ -71,12 +101,13 @@ def tidy(text: Any) -> str:
 
 def new_registry(cfg: JudgeModel) -> dict[str, Any]:
     return {
-        "v": 1,
+        "v": 2,
         "classifier": version(),
         "model": cfg.name,
         "model_version": cfg.version,
         "classes": [],
-        "texts": {},  # 逐字相同的那句话 → 类别编号
+        "texts": {},  # 那句话 → 类别编号
+        "pairs": {},  # 判过的对（两句话排好之后的哈希）→ 是不是同一个问题
         "assigned": {},  # 记录哈希 → 归属与定位
         "unsentenced": 0,  # 没有写那句话的发现：没法归类，单独计数
         "questions": [],  # 累计跑过的新题（题集代号/题号）
@@ -84,61 +115,204 @@ def new_registry(cfg: JudgeModel) -> dict[str, Any]:
     }
 
 
-def _book(classes: list[dict[str, Any]]) -> str:
-    rows = []
-    for c in classes:
-        more = "".join(f"\n  例句：{e}" for e in c["examples"])
-        rows.append(f"{c['id']} 号\n  代表句：{c['rep']}{more}")
-    return "\n".join(rows)
+# ---------------------------------------------------------------- 判一对
 
 
-def ask(text: str, classes: list[dict[str, Any]], client: Client, ledger: Ledger) -> int | None:
-    """一次归类调用。回类别编号；新类别回 None。登记簿是空的就不用问。"""
-    if not classes:
-        return None
-    user = f"【新发现】\n{text}\n\n【登记簿】\n{_book(classes)}"
-    ids = {c["id"] for c in classes}
+def _ordered(a: str, b: str) -> tuple[str, str]:
+    """两句话按哈希排好：同一对无论谁先到，送去的文字逐字相同。"""
+    first, second = sorted((a, b), key=lambda t: sha(t.encode("utf-8")))
+    return first, second
+
+
+def pair_key(a: str, b: str) -> str:
+    return sha("\n".join(_ordered(a, b)).encode("utf-8"))
+
+
+def _judge(a: str, b: str, client: Client) -> tuple[bool, list[Turn]]:
+    """判一对的那一次模型调用。回（是不是同一个问题，用掉的各次调用）。输出不合规再问一次；端点调不通重试几次。"""
+    first, second = _ordered(a, b)
+    user = f"【甲】\n{first}\n\n【乙】\n{second}"
+    turns: list[Turn] = []
     err = ""
     for _ in range(2):
-        try:
-            turn = client.chat(prompt(), [{"role": "user", "text": user + err}])
-        except ModelError as e:
-            raise ClassifyFailed(str(e)) from None
-        ledger.add(STAGE, sha(text.encode("utf-8"))[:20], turn)
+        for attempt in range(RETRIES + 1):
+            try:
+                turn = client.chat(prompt(), [{"role": "user", "text": user + err}])
+                break
+            except ModelError as e:
+                if attempt == RETRIES:
+                    raise ClassifyFailed(str(e)) from None
+                time.sleep(PAUSE * (attempt + 1))
+        turns.append(turn)
         m = re.search(r"\{.*\}", turn.text, re.S)
         try:
-            got = json.loads(m.group(0))["class"] if m else "没有 JSON 对象"
+            got = json.loads(m.group(0))["same"] if m else "没有 JSON 对象"
         except (ValueError, KeyError, TypeError):
             got = "不是要求的 JSON 对象"
-        if got == "new":
-            return None
-        if isinstance(got, int) and not isinstance(got, bool) and got in ids:
-            return got
-        err = f'\n\n（上一次的输出不合要求：{got}。只输出 {{"class": 编号}} 或 {{"class": "new"}}，编号要在登记簿里。）'
+        if isinstance(got, bool):
+            return got, turns
+        err = (
+            f"\n\n（上一次的输出不合要求：{got}。只输出一个 JSON 对象，"
+            '形如 {"fix_a": "…", "fix_b": "…", "same": true}，same 只取 true 或 false。）'
+        )
     raise ClassifyFailed("两次都没有给出合规的输出")
 
 
-def assign(reg: dict[str, Any], text: str, client: Client, ledger: Ledger) -> tuple[int, bool]:
-    """把一句话归进登记簿。回 (类别编号, 是不是新开的类别)。"""
-    if text in reg["texts"]:
-        return reg["texts"][text], False
-    got = ask(text, reg["classes"], client, ledger)
-    if got is None:
-        got = len(reg["classes"]) + 1
-        reg["classes"].append({"id": got, "rep": text, "examples": []})
-        reg["texts"][text] = got
-        return got, True
-    c = reg["classes"][got - 1]
-    if len(c["examples"]) < EXAMPLES:
+def verdicts(reg: dict[str, Any], text: str, others: list[str], client: Client, ledger: Ledger) -> list[bool]:
+    """一句话与另外几句各是不是同一个问题。判过的对从登记簿里取；没判过的并行地问，问完记进登记簿。"""
+    known: dict[str, bool] = reg["pairs"]
+    todo = list(dict.fromkeys(o for o in others if o != text and pair_key(text, o) not in known))
+    if WORKERS > 1 and len(todo) > 1:
+        with ThreadPoolExecutor(max_workers=WORKERS) as pool:
+            got = list(pool.map(lambda o: _judge(text, o, client), todo))
+    else:
+        got = [_judge(text, o, client) for o in todo]
+    for o, (same, turns) in zip(todo, got, strict=True):
+        key = pair_key(text, o)
+        known[key] = same
+        for turn in turns:
+            ledger.add(STAGE, key[:20], turn)
+    return [o == text or known[pair_key(text, o)] for o in others]
+
+
+# ---------------------------------------------------------------- 一批一起归
+
+
+def run_templates() -> dict[str, str]:
+    """运行类发现的全部模板句：状态 → 那句话。类别可以枚举，所以登记簿里还没有的状态也摆得出代表句。"""
+    states = [s for s in tici.STATUSES if s != "finished"]
+    return {**{s: mangpan.RUN_INCOMPLETE + s for s in states}, "over_cap": mangpan.RUN_OVER_CAP}
+
+
+def _open(reg: dict[str, Any], text: str, run: str | None = None) -> int:
+    cid = len(reg["classes"]) + 1
+    reg["classes"].append({"id": cid, "rep": text, "examples": [], **({"run": run} if run else {})})
+    reg["texts"][text] = cid
+    return cid
+
+
+def _join(reg: dict[str, Any], text: str, cid: int) -> None:
+    c = reg["classes"][cid - 1]
+    if len(c["examples"]) < EXAMPLES and text != c["rep"]:
         c["examples"].append(text)
-    reg["texts"][text] = got
-    return got, False
+    reg["texts"][text] = cid
+
+
+def _h(text: str) -> str:
+    return sha(text.encode("utf-8"))
+
+
+def settle(reg: dict[str, Any], texts: list[str], client: Client, ledger: Ledger) -> None:
+    """把一批还没归过的句子一起归进登记簿。结果只由「哪些对被判成同一个问题」决定，与句子给进来的先后无关。
+
+    先问。这一批里的句子两两各判一次；每一句再与每个已有类别的代表句、例句各判一次（运行状态的类别可以枚举，
+    登记簿里还没有的状态也拿模板句来比）。问的先后照句子给进来的先后，判的结果按对记下。
+
+    再连。每句话有一个「圈子」：它自己，加上被判成与它是同一个问题的那些句子（已有类别的代表句与例句也算，
+    同一类的彼此在圈子里）。两句新句子之间连一条线，要这一对被判成同一个问题，并且两个圈子里共同的句子超过
+    合起来的三分之一（`SHARED`）：一次犹豫（两组近邻里某一对被判成了同一个问题）圈子对不上，连不成线。新句子与
+    已有类别的句子之间连线，要这一对被判成同一个问题，并且这句话与那个类别的代表句、例句判成同一个问题的占到
+    一半（`HALF`）。
+
+    然后按线的强弱（圈子重合的比例）从强到弱一条一条接起来，并列时按句子的哈希取，不看先后；会把两个已有类别
+    接到一起的线跳过。接成一片的是一类：里面有已有类别的，新句子记到那个类别名下；没有的开一个新类别，代表句与
+    例句按哈希的顺序取。"""
+    fresh = sorted({t for t in texts if t not in reg["texts"]}, key=_h)
+    if not fresh:
+        return
+    order = [t for t in dict.fromkeys(texts) if t not in reg["texts"]]  # 问的先后照给进来的先后
+    have = {c.get("run") for c in reg["classes"]}
+    spare = [(state, rep) for state, rep in run_templates().items() if state not in have]
+    olds: list[dict[str, Any]] = [
+        *({"id": c["id"], "members": [c["rep"], *c["examples"]]} for c in reg["classes"]),
+        *({"id": None, "run": st, "members": [rep]} for st, rep in spare),
+    ]
+    home = {m: o for o in olds for m in o["members"]}  # 已有类别的句子 → 它的类别
+    shown = list(home)
+    for i, t in enumerate(order):
+        verdicts(reg, t, [*shown, *order[:i]], client, ledger)
+    known: dict[str, bool] = reg["pairs"]
+
+    def same(a: str, b: str) -> bool:
+        if a in home and b in home:
+            return home[a] is home[b]  # 已有类别的句子之间不问：同一类的算同一个问题，不同类的不算
+        return a == b or known[pair_key(a, b)]
+
+    nodes = [*fresh, *shown]
+    circle = {t: {u for u in nodes if same(t, u)} for t in nodes}
+
+    def overlap(a: str, b: str) -> tuple[int, int]:
+        return len(circle[a] & circle[b]), len(circle[a] | circle[b])
+
+    def backed(t: str, o: dict[str, Any]) -> bool:
+        return sum(same(t, m) for m in o["members"]) / len(o["members"]) >= HALF
+
+    lines = []
+    for i, a in enumerate(fresh):
+        for b in (*fresh[i + 1 :], *shown):
+            common, union = overlap(a, b)
+            if same(a, b) and (backed(a, home[b]) if b in home else common > SHARED * union):
+                lines.append((-common / union, _h(a), _h(b), a, b))
+    root = {t: t for t in nodes}
+    for o in olds:
+        for m in o["members"][1:]:
+            root[m] = o["members"][0]
+    anchored = {o["members"][0]: o for o in olds}  # 一片的根 → 它里面的已有类别
+
+    def top(t: str) -> str:
+        while root[t] != t:
+            t = root[t]
+        return t
+
+    for *_, a, b in sorted(lines):
+        x, y = top(a), top(b)
+        if x == y or (x in anchored and y in anchored):
+            continue
+        if y in anchored:
+            x, y = y, x
+        root[y] = x
+    pieces: dict[str, list[str]] = {}
+    for t in fresh:
+        pieces.setdefault(top(t), []).append(t)
+    for key in sorted(pieces, key=lambda k: _h(pieces[k][0])):
+        members = pieces[key]  # 已按哈希排好
+        o = anchored.get(key)
+        if o is None:
+            cid = _open(reg, members[0])
+            members = members[1:]
+        else:
+            if o["id"] is None:
+                o["id"] = _open(reg, o["members"][0], o["run"])
+            cid = o["id"]
+        for t in members:
+            _join(reg, t, cid)
+
+
+def assign(reg: dict[str, Any], text: str, client: Client, ledger: Ledger, source: str = "") -> tuple[int, bool]:
+    """把一句话归进登记簿。回 (类别编号, 这一下是不是开了新类别)。
+
+    来源是运行状态的（`source == RUN`）不问模型：按状态直接成类。那句话认不出是哪种状态时（旧记录里状态词被
+    遮过名），照样不问模型，逐字相同的归一类。其余的走 `settle`（一句也是一批）。"""
+    before = len(reg["classes"])
+    if source == RUN:
+        state = mangpan.run_state(text) or f"text:{text}"
+        for c in reg["classes"]:
+            if c.get("run") == state:
+                reg["texts"][text] = c["id"]
+                return c["id"], False
+        return _open(reg, text, state), True
+    settle(reg, [text], client, ledger)
+    return reg["texts"][text], len(reg["classes"]) > before
 
 
 def partition(texts: list[str], client: Client, ledger: Ledger) -> list[int]:
-    """从空登记簿起，按给的顺序逐条归类。回每句话的类别编号。"""
-    reg: dict[str, Any] = {"classes": [], "texts": {}}
-    return [assign(reg, t, client, ledger)[0] for t in texts]
+    """从空登记簿起把一批句子归类。回每句话的类别编号。按模板写的运行状态句与真记录里一样不走模型。"""
+    reg: dict[str, Any] = {"classes": [], "texts": {}, "pairs": {}}
+    for t in texts:
+        if mangpan.run_state(t) is not None:
+            assign(reg, t, client, ledger, RUN)
+    settle(reg, texts, client, ledger)
+    return [reg["texts"][t] for t in texts]
 
 
 # ---------------------------------------------------------------- 换题重现集上的四项
@@ -158,6 +332,7 @@ def evaluate(client: Client, ledger: Ledger) -> dict[str, Any]:
         ((g["id"], tidy(s)) for g in test_set()["groups"] for s in g["sentences"]), key=lambda x: sha(x[1].encode())
     )
     texts = [t for _, t in items]
+    start = len(ledger.rows)
     base = partition(texts, client, ledger)
     again = partition(texts, client, ledger)  # 重复稳定：同样的输入算两遍
     pairs = list(itertools.combinations(range(len(texts)), 2))
@@ -185,8 +360,9 @@ def evaluate(client: Client, ledger: Ledger) -> dict[str, Any]:
     worst = min(shuffles, key=lambda x: x["agreement"])
     rates = {"same": same_ok / len(truth), "different": diff_ok / (len(pairs) - len(truth))}
     return {
-        "v": 2,
+        "v": 3,
         "classifier": version(),
+        "classifier_id": version_id(),
         "line": LINE,
         "sentences": len(texts),
         "pairs": {"same": [same_ok, len(truth)], "different": [diff_ok, len(pairs) - len(truth)]},
@@ -196,6 +372,7 @@ def evaluate(client: Client, ledger: Ledger) -> dict[str, Any]:
         "shuffles": shuffles,
         "repeat_identical": base == again,
         "classes": len(set(base)),
+        "calls": len(ledger.rows) - start,  # 五遍一共问了模型几次（每一遍都重新问）
         "ok": all(r >= LINE for r in rates.values()) and worst["agreement"] >= LINE and base == again,
     }
 
@@ -266,6 +443,8 @@ def classify_batch(
     before = len(reg["classes"])
     seen_here: dict[int, dict[str, set[str]]] = {}
     unsentenced = 0
+    placed: list[str] = []
+    todo: list[tuple[dict[str, Any], str]] = []
     for f in sorted(read_jsonl(batch_dir / "findings.jsonl"), key=lambda r: str(r.get("hash"))):
         if f["hash"] in reg["assigned"]:
             continue
@@ -273,8 +452,14 @@ def classify_batch(
         if not text:
             unsentenced += 1
             continue
-        cls, _ = assign(reg, text, client, ledger)
-        at = f["at"]
+        if f.get("source") == RUN:
+            assign(reg, text, client, ledger, RUN)
+        else:
+            placed.append(text)
+        todo.append((f, text))
+    settle(reg, placed, client, ledger)  # 这一批的句子一起归：结果与它们的先后无关
+    for f, text in todo:
+        cls, at = reg["texts"][text], f["at"]
         reg["assigned"][f["hash"]] = {
             "class": cls,
             "arm": at["arm"],
@@ -322,6 +507,7 @@ def run_evaluate(a: argparse.Namespace, client: Client | None = None) -> int:
     out = Path(a.out)
     doc = evaluate(client or HttpClient(cfg), Ledger(out.with_name("guilei_eval_calls.jsonl")))
     write_json(out, {**doc, "model": cfg.name, "model_version": cfg.version})
+    print(f"模型 {cfg.name}（{cfg.version}），归类器 {doc['classifier_id']}（{METHOD}），问了模型 {doc['calls']} 次")
     print(
         f"同机制的对落进同一类 {doc['pairs']['same'][0]}/{doc['pairs']['same'][1]}，"
         f"不同机制的对分开 {doc['pairs']['different'][0]}/{doc['pairs']['different'][1]}，"

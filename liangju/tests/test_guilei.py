@@ -1,13 +1,14 @@
 """归类器：登记簿、固定版本的一次判断、换题重现集上的四项、金丝雀、整批与汇总。"""
 
 import argparse
+import itertools
 import json
 import re
 
 import pytest
 from lj_rig import JUDGE, attempt, make_batch, simple
 
-from liangju import guilei, huizong, mangpan
+from liangju import guilei, huizong, mangpan, tici
 from liangju.common import Refused, read_json, read_jsonl, write_json
 from liangju.model import Ledger, ModelError, Turn
 
@@ -17,70 +18,87 @@ BASE = sorted(GROUP, key=lambda t: guilei.sha(t.encode()))  # 测试用的那个
 GROUP |= {SET["canary"]["seed"]: "c-seed", SET["canary"]["paraphrase"]: "c-seed", SET["canary"]["novel"]: "c-novel"}
 
 
-def book(user: str) -> tuple[str, dict[int, str]]:
-    """从送给模型的文字里读回新发现与登记簿的代表句。"""
-    new = user.split("【新发现】\n")[1].split("\n\n【登记簿】")[0]
-    return new, {int(n): rep for n, rep in re.findall(r"(\d+) 号\n  代表句：(.+)", user)}
+def pair(user: str) -> tuple[str, str]:
+    """从送给模型的文字里读回那一对。"""
+    first, second = user.split("【甲】\n")[1].split("\n\n【乙】\n")
+    return first, second.split("\n\n（上一次的输出不合要求")[0]
+
+
+@pytest.fixture(autouse=True)
+def one_at_a_time(monkeypatch):
+    """假模型有的记着调用的先后：测试里一路一路地问，不并行；重试之间不等。"""
+    monkeypatch.setattr(guilei, "WORKERS", 1)
+    monkeypatch.setattr(guilei, "PAUSE", 0.0)
 
 
 class Oracle:
-    """懂机制的假模型：两句话的机制（`key`）相同就归到一起。"""
+    """懂机制的假模型：两句话的机制（`key`）相同就是同一个问题。
+
+    它另外记着一遍从哪里开始：一遍里每一对只问一次，所以又见到问过的一对，就是新的一遍开始了。"""
 
     def __init__(self, key=None) -> None:
         self.key = key or (lambda t: GROUP.get(t, t))
         self.calls: list[str] = []
+        self.passes = 0
+        self.asked: set[str] = set()
+        self.first: list[str] = []  # 每一遍的第一问
+        self.arrived: dict[str, int] = {}  # 这一遍里每句话第几个露面
 
-    def answer(self, new: str, reps: dict[int, str]):
-        return next((n for n, rep in reps.items() if self.key(rep) == self.key(new)), "new")
+    def answer(self, a: str, b: str) -> bool:
+        return bool(self.key(a) == self.key(b))
 
     def chat(self, system, messages, tools=None):
         assert system == guilei.prompt()
         user = messages[0]["text"]
+        if user in self.asked or not self.calls:
+            self.passes += 1
+            self.asked, self.arrived = set(), {}
+            self.first.append(user)
+        self.asked.add(user)
         self.calls.append(user)
-        return Turn(
-            json.dumps({"class": self.answer(*book(user))}), [], {"input": 9, "cached_input": 0, "output": 1}, "m"
-        )
+        a, b = pair(user)
+        for t in (a, b):
+            self.arrived.setdefault(t, len(self.arrived))
+        said = {"fix_a": "甲要修的", "fix_b": "乙要修的", "same": self.answer(a, b)}
+        return Turn(json.dumps(said, ensure_ascii=False), [], {"input": 9, "cached_input": 0, "output": 1}, "m")
 
 
-class Splitter(Oracle):  # 什么都算新类别
-    def answer(self, new, reps):
-        return "new"
+class Splitter(Oracle):  # 什么都不是同一个问题
+    def answer(self, a, b):
+        return False
 
 
-class Lumper(Oracle):  # 什么都并进第一类
-    def answer(self, new, reps):
-        return 1
+class Lumper(Oracle):  # 什么都是同一个问题
+    def answer(self, a, b):
+        return True
 
 
-class OrderBound(Oracle):  # 只看排在第几个：挨着的三条归一类，换个顺序就是另一种划分
-    def chat(self, system, messages, tools=None):
-        self.full = messages[0]["text"].rsplit(" 号\n", 1)[1].count("例句：") >= 2  # 最近一类已经有三条了
-        return super().chat(system, messages, tools)
-
-    def answer(self, new, reps):
-        return "new" if self.full else max(reps)
+class OrderBound(Oracle):  # 只看这一遍里谁先露面：挨着露面的三句算同一个问题，换个顺序就是另一种划分
+    def answer(self, a, b):
+        return self.arrived[a] // 3 == self.arrived[b] // 3
 
 
 class BaseOnly(Oracle):
     """测试用的那个顺序上全对，换一个顺序就把同机制的句子拆开（只认哈希是偶数的那一半）。"""
 
-    def chat(self, system, messages, tools=None):
-        user = messages[0]["text"]
-        if user.count(" 号\n") == 1 and "例句：" not in user:  # 一遍的第二句：看这一遍是不是测试用的那个顺序
-            new, reps = book(user)
-            self.base = [reps[1], new] == BASE[:2]
-        return super().chat(system, messages, tools)
-
-    def answer(self, new, reps):
-        if self.base or int(guilei.sha(new.encode())[:2], 16) % 2 == 0:
-            return super().answer(new, reps)
-        return "new"
+    def answer(self, a, b):
+        base = self.first[-1] == self.first[0]  # 这一遍的第一问与头一遍的相同：是测试用的那个顺序
+        even = all(int(guilei.sha(t.encode())[:2], 16) % 2 == 0 for t in (a, b))
+        return super().answer(a, b) and (base or even)
 
 
-class Moody(Oracle):  # 同样的输入，两遍答得不一样：第一遍照机制答，之后隔一句拆一句
-    def answer(self, new, reps):
-        late = len(self.calls) > len(BASE) - 1
-        return "new" if late and len(self.calls) % 2 else super().answer(new, reps)
+class BaseOnlyMerges(Oracle):
+    """测试用的那个顺序上全对，换一个顺序就把不同机制的句子并起来（哈希是偶数的那一半彼此都算同一个问题）。"""
+
+    def answer(self, a, b):
+        base = self.first[-1] == self.first[0]
+        even = all(int(guilei.sha(t.encode())[:2], 16) % 2 == 0 for t in (a, b))
+        return super().answer(a, b) or (not base and even)
+
+
+class Moody(Oracle):  # 同样的输入，两遍答得不一样：第一遍照机制答，之后隔一问拆一问
+    def answer(self, a, b):
+        return super().answer(a, b) and (self.passes == 1 or len(self.calls) % 2 == 0)
 
 
 def cfg():
@@ -99,16 +117,31 @@ def test_the_registry_keeps_a_number_a_first_sentence_and_at_most_three_examples
     got = [guilei.assign(reg, t, fake, Ledger(None)) for t in more]
     assert got == [(1, True), *[(1, False)] * 5]
     assert reg["classes"] == [{"id": 1, "rep": one[0], "examples": more[1:4]}]  # 没有名字；例句至多三条
-    assert len(fake.calls) == 5  # 登记簿是空的那一次不用问
-    assert guilei.assign(reg, one[0], fake, Ledger(None)) == (1, False) and len(fake.calls) == 5  # 逐字相同：不再问
+    spare = len(guilei.run_templates())  # 还没开出来的运行状态类别也各比一次
+    assert len(fake.calls) == 6 * spare + 1 + 2 + 3 + 4 + 4  # 与代表句和已有的例句逐条判
+    n = len(fake.calls)
+    assert guilei.assign(reg, one[0], fake, Ledger(None)) == (1, False) and len(fake.calls) == n  # 逐字相同：不再问
     assert guilei.assign(reg, "另一个机制", fake, Ledger(None)) == (2, True)
-    assert "1 号\n  代表句：" + one[0] in fake.calls[-1] and "例句：" + more[3] in fake.calls[-1]
-    assert "第五种说法" not in fake.calls[-1]  # 送去的只有编号、代表句与例句
+    assert len(fake.calls) == n + 4 + spare  # 与已有类别的代表句、三条例句各判一次
+    assert guilei._ordered("另一个机制", one[0]) in [pair(c) for c in fake.calls[n:]]
+    assert not any("第五种说法" in c and "第六种说法" in c for c in fake.calls)  # 不在例句里的两句没有互相判过
+    assert not any("第五种说法" in c and "另一个机制" in c for c in fake.calls)  # 送去比的只有代表句与例句
 
 
-def test_the_answer_is_only_a_class_number_or_new_and_anything_else_is_retried_once_then_fails():
-    classes = [{"id": 1, "rep": "甲", "examples": []}]
+def test_a_pair_is_asked_the_same_way_whichever_came_first_and_only_once():
+    """同一对无论谁先到，送去的文字逐字相同；判过的对记在登记簿里，不问第二遍。"""
+    a, b = "先到的一句", "后到的一句"
+    fake = Oracle(lambda t: "同")
+    one, two = {"pairs": {}}, {"pairs": {}}
+    assert (
+        guilei.verdicts(one, a, [b], fake, Ledger(None)) == guilei.verdicts(two, b, [a], fake, Ledger(None)) == [True]
+    )
+    assert fake.calls[0] == fake.calls[1] and one["pairs"] == two["pairs"] == {guilei.pair_key(b, a): True}
+    assert guilei.verdicts(one, b, [a, b, a], fake, Ledger(None)) == [True] * 3 and len(fake.calls) == 2  # 记着，不再问
+    assert "【甲】" in fake.calls[0] and "登记簿" not in fake.calls[0]  # 送去的只有这两句话
 
+
+def test_the_answer_is_only_same_or_not_and_anything_else_is_retried_once_then_fails():
     class Scripted:
         def __init__(self, *replies):
             self.replies = list(replies)
@@ -121,13 +154,142 @@ def test_the_answer_is_only_a_class_number_or_new_and_anything_else_is_retried_o
                 raise r
             return Turn(r, [], {"input": 1, "cached_input": 0, "output": 1}, "m")
 
-    assert guilei.ask("乙", classes, Scripted('{"class": 1}'), Ledger(None)) == 1
-    assert guilei.ask("乙", classes, Scripted('好的：{"class": "new"}'), Ledger(None)) is None
-    retry = Scripted('{"class": 7}', '{"class": 1}')  # 登记簿里没有 7 号
-    assert guilei.ask("乙", classes, retry, Ledger(None)) == 1 and "上一次的输出不合要求" in retry.users[1]
-    for bad in (('{"class": true}', "不知道"), ('{"类别": 1}', '{"class": "合并 1 和 2"}'), (ModelError("断了"),)):
+    def ask(*replies):
+        fake, ledger = Scripted(*replies), Ledger(None)
+        return guilei.verdicts({"pairs": {}}, "甲句", ["乙句"], fake, ledger)[0], fake, ledger
+
+    assert ask('{"fix_a": "一", "fix_b": "二", "same": false}')[0] is False
+    assert ask('好的：{"fix_a": "一", "fix_b": "一", "same": true}')[0] is True
+    got, retry, ledger = ask('{"same": "是"}', '{"same": true}')  # same 只取 true 或 false
+    assert got is True and "上一次的输出不合要求" in retry.users[1] and len(ledger.rows) == 2  # 两次调用都记流水
+    for bad in (('{"same": 1}', "不知道"), ('{"相同": true}', '{"same": "合并"}')):
         with pytest.raises(guilei.ClassifyFailed):
-            guilei.ask("乙", classes, Scripted(*bad), Ledger(None))
+            ask(*bad)
+    # 端点调不通：一对再试 RETRIES 次，还不通才算没做成
+    assert ask(ModelError("断了"), ModelError("又断了"), '{"same": false}')[0] is False
+    with pytest.raises(guilei.ClassifyFailed):
+        ask(*[ModelError("断了")] * (guilei.RETRIES + 1))
+
+
+def test_asking_in_parallel_gives_the_same_partition_as_asking_one_at_a_time(monkeypatch):
+    texts = [guilei.tidy(s) for g in SET["groups"][:6] for s in g["sentences"]]
+    one = guilei.partition(texts, Oracle(), Ledger(None))
+    monkeypatch.setattr(guilei, "WORKERS", 8)
+    ledger = Ledger(None)
+    assert guilei.partition(texts, Oracle(), ledger) == one and len(set(one)) == 6 and ledger.rows
+
+
+# ---------------------------------------------------------------- 运行类的发现不走模型
+
+
+class Never:
+    def chat(self, system, messages, tools=None):
+        raise AssertionError("运行类的发现不该问模型")
+
+
+def test_run_findings_are_classed_by_source_and_state_without_a_model_call():
+    """来源是运行状态的发现按「来源加状态」直接成类：一种状态一类，不问模型。"""
+    reg = guilei.new_registry(cfg())
+    states = [s for s in tici.STATUSES if s != "finished"]
+    texts = [mangpan.RUN_INCOMPLETE + s for s in states] + [mangpan.RUN_OVER_CAP]
+    got = [guilei.assign(reg, t, Never(), Ledger(None), guilei.RUN) for t in [*texts, *texts]]
+    assert got == [(i, True) for i in range(1, len(texts) + 1)] + [(i, False) for i in range(1, len(texts) + 1)]
+    assert [c["run"] for c in reg["classes"]] == [*states, "over_cap"] and not reg["pairs"]
+    # 状态词认不出来（旧记录里被遮过名）：照样不问模型，逐字相同的归一类
+    odd = mangpan.RUN_INCOMPLETE + mangpan.MASK
+    assert guilei.assign(reg, odd, Never(), Ledger(None), guilei.RUN) == (len(texts) + 1, True)
+    assert guilei.assign(reg, odd, Never(), Ledger(None), guilei.RUN) == (len(texts) + 1, False)
+
+
+def test_the_blind_judge_writes_run_findings_from_the_templates_and_never_masks_the_state():
+    names = frozenset({"watchdog", "over_budget"})  # 快照里正好有与状态词同名的东西
+    for status in (s for s in tici.STATUSES if s != "finished"):
+        (row,) = mangpan.findings("P", attempt("B", "q1", 1, "", status=status), None, names)
+        assert row["source"] == guilei.RUN and mangpan.run_state(row["text"]) == status and not row["scrubbed"]
+    over = attempt("B", "q1", 1, "1: 甲", cost_usd_milli=9)
+    (row,) = mangpan.findings("P", over, None, names, cap=5)
+    assert mangpan.run_state(row["text"]) == "over_cap" and mangpan.run_state("回答把数值说错了") is None
+    assert mangpan.run_state(mangpan.RUN_INCOMPLETE + "finished") is None
+
+
+def test_in_the_test_set_template_sentences_skip_the_model_and_their_paraphrases_still_join_them():
+    """换题重现集里按模板写的运行状态句与真记录里一样不走模型；同组里用自己的话讲的那几句由模型判，落进同一类。"""
+    texts = [guilei.tidy(s) for g in SET["groups"] for s in g["sentences"]]
+    templates = [t for t in texts if mangpan.run_state(t)]
+    assert len(templates) == 5
+    fake = Oracle()
+    part = dict(zip(texts, guilei.partition(texts, fake, Ledger(None)), strict=True))
+    assert not any(set(pair(c)) <= set(templates) for c in fake.calls)  # 两句模板句之间从不问模型
+    for t in templates:
+        mates = [m for m in texts if GROUP[m] == GROUP[t]]
+        assert len(mates) >= 2 and {part[m] for m in mates} == {part[t]}
+    assert len({part[t] for t in templates}) == 5
+
+
+# ---------------------------------------------------------------- 归类不依赖先来后到
+
+
+def test_one_hesitation_between_near_neighbours_merges_nothing_whatever_order_they_come_in():
+    """近邻的两组里有一对被判成了同一个问题（一次犹豫）。先到先得的话，谁先到就决定了那一句落在哪边；
+    一批一起归，各种先后的结果都相同，那一对各回各的组。"""
+    left, right = ["左一", "左二", "左三"], ["右一", "右二", "右三"]
+
+    class Near(Oracle):
+        def answer(self, a, b):
+            return {a, b} == {"左二", "右三"} or a[0] == b[0]
+
+    for order in itertools.permutations([*left, *right]):
+        got = guilei.partition(list(order), Near(), Ledger(None))
+        groups = {frozenset(t for t, c in zip(order, got, strict=True) if c == k) for k in set(got)}
+        assert groups == {frozenset(left), frozenset(right)}, order
+    regs = []
+    for order in (
+        [*left, *right],
+        [*reversed(right), *reversed(left)],
+        ["右三", "左二", "左一", "右一", "左三", "右二"],
+    ):
+        reg = guilei.new_registry(cfg())
+        guilei.settle(reg, list(order), Near(), Ledger(None))
+        regs.append({k: reg[k] for k in ("classes", "texts", "pairs")})
+    assert regs[0] == regs[1] == regs[2]  # 登记簿连代表句、例句、编号都相同
+    assert [c["rep"] for c in regs[0]["classes"]] == sorted(
+        [min(left, key=guilei._h), min(right, key=guilei._h)], key=guilei._h
+    )  # 代表句按哈希取，不按先后
+
+
+def test_two_groups_the_model_takes_for_one_problem_in_most_pairs_do_merge():
+    """过半的对都被判成同一个问题，那就是模型认为它们是一个问题：并。这由「不同机制的对分开」那一项去量。"""
+    texts = ["左一", "左二", "左三", "右一", "右二", "右三"]
+    got = guilei.partition(texts, Lumper(), Ledger(None))
+    assert len(set(got)) == 1
+
+
+def test_a_new_sentence_joins_an_existing_class_only_when_half_of_what_is_shown_agrees(monkeypatch):
+    reg = guilei.new_registry(cfg())
+    old = ["旧一", "旧二", "旧三", "旧四"]
+    guilei.settle(reg, old, Oracle(lambda t: "旧" if t in old else t), Ledger(None))
+    assert len(reg["classes"]) == 1 and len(reg["classes"][0]["examples"]) == 3
+
+    def likes(*which):
+        class Some(Oracle):
+            def answer(self, a, b):
+                return {a, b} <= {"新来的", *which}
+
+        return Some()
+
+    one = json.loads(json.dumps(reg))
+    assert guilei.assign(one, "新来的", likes("旧一"), Ledger(None)) == (2, True)  # 四句里只像一句：不进
+    two = json.loads(json.dumps(reg))
+    assert guilei.assign(two, "新来的", likes("旧一", "旧三"), Ledger(None)) == (1, False)  # 像一半：进
+
+
+def test_an_existing_class_is_never_merged_with_another_by_a_sentence_that_resembles_both():
+    reg = guilei.new_registry(cfg())
+    guilei.settle(reg, ["甲类的代表句"], Oracle(), Ledger(None))
+    guilei.settle(reg, ["乙类的代表句"], Oracle(), Ledger(None))
+    guilei.assign(reg, "两边都像的一句", Lumper(), Ledger(None))  # 它只落进其中一类，两类还是两类
+    assert reg["texts"]["甲类的代表句"] != reg["texts"]["乙类的代表句"]
+    assert [len(c["examples"]) for c in reg["classes"]].count(1) == 1
 
 
 def test_the_version_changes_with_the_prompt_the_two_counts_or_the_test_set(monkeypatch, capsys):
@@ -192,6 +354,29 @@ def test_a_classifier_that_splits_the_same_mechanism_in_any_other_order_fails_or
         assert 1 - (s["either"] - s["both"]) / (n * (n - 1) // 2) >= guilei.LINE  # 全部的对一起数：拦不住
 
 
+def test_a_classifier_that_merges_different_mechanisms_in_any_other_order_fails_order_stability():
+    """测试用的顺序上全对、换一个顺序就并的归类器，同样由顺序稳定这一项拦住。
+
+    归类本身不看先后，所以这样的归类器只能是模型自己换一遍就换一种判法；每一遍都从头重新问，它就藏不住。"""
+    doc = guilei.evaluate(BaseOnlyMerges(), Ledger(None))
+    assert doc["split_error"] == doc["merged_error"] == 0 and doc["repeat_identical"]
+    assert doc["order_agreement"] < guilei.LINE and not doc["ok"]
+    assert all(s["either"] > s["both"] for s in doc["shuffles"])
+
+
+def test_every_pass_asks_the_model_afresh_and_the_record_names_the_model_and_the_version(tmp_path, monkeypatch, capsys):
+    fake = Oracle()
+    model, ev, code = setup(tmp_path, monkeypatch, fake)
+    doc = read_json(ev)
+    assert code == 0 and fake.passes == 2 + guilei.SHUFFLES  # 基准、重复、三次打乱：五遍各问各的
+    assert doc["calls"] == len(fake.calls) and doc["calls"] % fake.passes == 0
+    assert (doc["model"], doc["model_version"]) == (JUDGE["name"], JUDGE["version"])
+    assert doc["classifier"] == guilei.version() and doc["classifier_id"] == guilei.version_id()
+    assert guilei.METHOD in doc["classifier"]["method"]
+    said = capsys.readouterr().out
+    assert JUDGE["name"] in said and JUDGE["version"] in said and guilei.version_id() in said
+
+
 def test_order_stability_has_no_pairs_to_count_when_nothing_is_ever_put_together():
     doc = guilei.evaluate(Splitter(), Ledger(None))
     assert doc["order_agreement"] == 1.0 and not doc["ok"]  # 什么都不并：这一项无对可数，由拆多了那一项拦
@@ -227,7 +412,7 @@ def test_each_of_the_four_checks_catches_its_own_kind_of_bad_classifier(fake, fa
     if fails == "split_error":
         assert doc["split_error"] == 1.0 and doc["merged_error"] == 0
     elif fails == "merged_error":
-        assert doc["merged_error"] == 1.0 and doc["split_error"] == 0
+        assert doc["merged_error"] > 1 - guilei.LINE  # 按状态成类的那几句模板句并不进去，其余的都并了
     elif fails == "order_agreement":
         assert doc["order_agreement"] < guilei.LINE
     else:
@@ -262,7 +447,7 @@ def test_canaries_a_paraphrase_adds_no_class_and_a_new_one_does_and_the_registry
     passed = {"paraphrase_kept": True, "novel": "added", "state": "passed"}
     assert guilei.canary(reg, Oracle(), Ledger(None)) == passed
     assert guilei.canary(reg, Splitter(), Ledger(None)) == {**passed, "paraphrase_kept": False, "state": "wrong"}
-    assert guilei.canary(reg, Lumper(), Ledger(None)) == {**passed, "novel": "merged_with_seed", "state": "wrong"}
+    assert guilei.canary(reg, Lumper(), Ledger(None))["state"] == "wrong"  # 什么都并：新句没有增类
     assert json.dumps(reg, ensure_ascii=False, sort_keys=True) == frozen
 
 
@@ -285,8 +470,8 @@ def test_a_canary_whose_new_sentence_already_has_a_class_in_the_registry_is_unte
     assert json.dumps(reg, ensure_ascii=False, sort_keys=True) == frozen
 
     class AlsoSplits(Oracle):  # 同时把换述拆开了：判错盖过测不了
-        def answer(self, new, reps):
-            return "new" if GROUP.get(new) == "c-seed" else knows_novel().answer(new, reps)
+        def answer(self, a, b):
+            return GROUP.get(a) != "c-seed" and knows_novel().answer(a, b)
 
     assert guilei.canary(reg, AlsoSplits(), Ledger(None)) == {**got, "paraphrase_kept": False, "state": "wrong"}
 
@@ -474,7 +659,7 @@ def test_a_failed_call_leaves_the_registry_and_every_batch_untouched(tmp_path, m
 
     class Breaks(Oracle):
         def chat(self, system, messages, tools=None):
-            if "第二批里的另一个机制" in messages[0]["text"].split("【登记簿】")[0]:
+            if "第二批里的另一个机制" in messages[0]["text"]:
                 raise ModelError("端点断了")
             return super().chat(system, messages, tools)
 
@@ -490,8 +675,8 @@ def test_a_wrong_canary_voids_the_curve_point_and_findings_without_a_sentence_ar
     rewrite(one, {("B", "q1"): WHY[0], ("B2", "q1"): "  "})
 
     class LaterSplits(Oracle):  # 测试时合格，正式跑的时候把换述也拆开了
-        def answer(self, new, reps):
-            return "new" if GROUP.get(new, "").startswith("c-") else super().answer(new, reps)
+        def answer(self, a, b):
+            return not GROUP.get(a, "").startswith("c-") and super().answer(a, b)
 
     assert classify(tmp_path, model, ev, one, fake=LaterSplits()) == 0
     doc = read_json(one / "classes.json")
