@@ -28,16 +28,17 @@ import math
 import sys
 import urllib.request
 from dataclasses import asdict, dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-import yaml
-
+from liangju import jiage
 from liangju.common import Refused, read_json, read_jsonl, write_json
+from liangju.jiage import convert, convert_micro
 
 STATUSES = ("finished", "watchdog", "over_budget", "model_failure", "unreadable_repo", "other")
 ROOT = Path(__file__).resolve().parents[1]
-PRICES = ROOT / "adapter" / "config" / "prices.yaml"
+PRICES = jiage.PRICES
 TIMELINE = "时间线"  # 引擎写在停下原因里的词（阅读与核对的两条线都带它）
 
 
@@ -55,6 +56,10 @@ class Attempt:
     elapsed_s: float | None
     cap_usd_milli: int | None = None  # 这次运行自己的花费上限（没有试火计划时用它判「在预算内」）
     booked_usd_milli: int | None = None  # 这条臂自己账上记的数，只作对照
+    # 实际计费（另报，不进门）：每次调用按它发生的时刻所在时段的单价算。导出里没有每次调用的时刻就是 None：
+    # 算不出来，不估。`actual_calls` 是各时段几次调用、节假日表没覆盖到（按高峰价算）的几次
+    actual_usd_micro: int | None = None
+    actual_calls: dict[str, int] | None = None
     gongfa: str | None = None  # 开题时的功法摘要
     settings: str | None = None  # 开题时的设置摘要
     own: dict[str, Any] = field(default_factory=dict)
@@ -65,17 +70,37 @@ class Attempt:
         return (self.question, self.rep)
 
 
-def convert_micro(prices: dict[str, Any], model: str, usage: dict[str, int]) -> float:
-    """同一张价表折算（百万分之一美元）。价表里没有这个模型就拒绝：量具不猜价。"""
-    p = prices["models"].get(model)
-    if p is None:
-        raise Refused(f"价表 {prices['version']} 里没有模型 {model!r}，先补上这一行再折算")
-    return float(usage["input"] * p["input"] + usage["cached_input"] * p["cache_read"] + usage["output"] * p["output"])
+__all__ = ["convert", "convert_micro"]  # 折算在 jiage 里：一律按高峰价，不看几点跑的
 
 
-def convert(prices: dict[str, Any], model: str, usage: dict[str, int]) -> int:
-    """折算成毫美元，向上取整。"""
-    return math.ceil(convert_micro(prices, model, usage) / 1000 - 1e-9)
+def _used(c: dict[str, Any]) -> dict[str, int]:
+    return {
+        "input": int(c.get("tokens_in", 0)),
+        "cached_input": int(c.get("tokens_cached", 0)),
+        "output": int(c.get("tokens_out", 0)),
+    }
+
+
+def actual(prices: dict[str, Any], events: list[dict[str, Any]]) -> tuple[int | None, dict[str, int] | None]:
+    """一次运行的实际计费：每条计量事件按它的时刻所在时段的单价算。回（百万分之一美元，各时段几次调用）。
+
+    有一条计量事件没有时刻，就整个算不出来：回 (None, None)，不估。"""
+    total = 0.0
+    calls = {jiage.PEAK: 0, jiage.OFF_PEAK: 0, jiage.FLAT: 0, "uncovered": 0}
+    for e in events:
+        if e.get("kind") != "cost":
+            continue
+        ts = e.get("ts")
+        if isinstance(ts, bool) or not isinstance(ts, int):
+            return None, None
+        c = e["body"]
+        got, which, covered = jiage.actual_micro(
+            prices, str(c.get("model", "")), _used(c), datetime.fromtimestamp(ts / 1000, UTC)
+        )
+        total += got
+        calls[which] += 1
+        calls["uncovered"] += int(not covered)
+    return math.ceil(total - 1e-9), calls
 
 
 def save(root: Path, a: Attempt) -> Path:
@@ -200,18 +225,10 @@ def from_export(
         "calls": len(costs),
     }
     micro = sum(  # 一次运行里用过不止一个模型时逐个模型折算，合计后再取整
-        convert_micro(
-            prices,
-            str(c.get("model", "")),
-            {
-                "input": int(c.get("tokens_in", 0)),
-                "cached_input": int(c.get("tokens_cached", 0)),
-                "output": int(c.get("tokens_out", 0)),
-            },
-        )
-        for c in costs
+        convert_micro(prices, str(c.get("model", "")), _used(c)) for c in costs
     )
     cost = math.ceil(micro / 1000 - 1e-9)
+    billed, billed_calls = actual(prices, events)
     spent = int((budget.get("spent") or {}).get("usd_milli") or 0)
     cap = int((budget.get("cap") or {}).get("usd_milli") or 0) or None
     delivers = [e["body"] for e in events if e.get("kind") == "deliver"]
@@ -245,6 +262,8 @@ def from_export(
         elapsed_s=round((max(ts) - min(ts)) / 1000, 1) if ts else None,
         cap_usd_milli=cap,
         booked_usd_milli=spent,
+        actual_usd_micro=billed,
+        actual_calls=billed_calls,
         gongfa=digest("gongfa"),
         settings=digest("settings"),
         own=own,
@@ -270,7 +289,7 @@ def fetch(url: str, pid: str) -> tuple[list[dict[str, Any]], dict[str, Any], str
 
 
 def collect(a: argparse.Namespace) -> int:
-    prices = yaml.safe_load(Path(a.prices).read_text(encoding="utf-8"))
+    prices = jiage.load(a.prices)
     home, out = Path(a.home).expanduser(), Path(a.out)
     n = 0
     for row in read_json(Path(a.runs)):

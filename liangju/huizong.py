@@ -23,7 +23,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from liangju import mangpan, tici
+from liangju import jiage, mangpan, tici
 from liangju.common import Refused, read_json, read_jsonl, sha, write_json
 
 PAIRS = (  # (前者, 后者)：按角色配对，只填这一批里两边都有的
@@ -227,11 +227,12 @@ def _arm(name: str, reg: dict[str, Any], rows: list[Row]) -> dict[str, Any]:
             "被原文否定": sampled["refuted"],
             "找不到依据": sampled["no_basis"],
         },
-        "花费（毫美元，同一张价表折算）": {
+        "花费（毫美元，折算：同一张价表，一律按高峰价，用来比与判过线）": {
             "合计": sum(costs),
             "每题次中位数": statistics.median(costs) if costs else None,
             "每题次最大值": max(costs, default=None),
         },
+        "花费（毫美元，实际计费：每次调用按它所在时段的价，另报、不进门）": _actual(rows),
         "用量": {
             "新输入": sum(r.a.usage["input"] for r in rows),
             "命中缓存的输入": sum(r.a.usage["cached_input"] for r in rows),
@@ -257,6 +258,55 @@ def _arm(name: str, reg: dict[str, Any], rows: list[Row]) -> dict[str, Any]:
             "每个子问引用落在定义体内的条数分布（条数: 子问数）": {str(k): defs[k] for k in sorted(defs)},
         }
     return out
+
+
+NO_ACTUAL = "算不出来：题次记录里没有每次调用的时刻，不估"
+
+
+def _actual(rows: list[Row]) -> dict[str, Any] | str:
+    """这条臂的实际计费。有一个题次算不出来，这条臂就写算不出来，不估。"""
+    got = [r.a.actual_usd_micro for r in rows]
+    if not rows or any(n is None for n in got):
+        return NO_ACTUAL
+    calls: Counter[str] = Counter()
+    for r in rows:
+        calls.update(r.a.actual_calls or {})
+    return {
+        "合计": math.ceil(sum(n for n in got if n is not None) / 1000 - 1e-9),
+        "各时段的调用次数": {zh: calls[k] for k, zh in jiage.PERIOD_ZH.items()},
+        "节假日表没有覆盖到、按高峰价算的调用次数": calls["uncovered"],
+    }
+
+
+def _own_calls(batch_dir: Path) -> dict[str, Any] | str:
+    """量具自己发起的调用（盲判的流水）花了多少：折算与实际两个数都报。"""
+    f = batch_dir / "judge_calls.jsonl"
+    rows = read_jsonl(f) if f.exists() else []
+    if not rows:
+        return "没有流水"
+    t = jiage.tally(rows)
+    no = "算不出来：流水里有调用没有计价栏（旧流水，或价表里没有这个模型），不估"
+    return {
+        "调用次数": t["calls"],
+        "折算（毫美元，一律按高峰价）": t["converted_usd_milli"] if t["converted_usd_milli"] is not None else no,
+        "实际计费（毫美元，每次调用按它所在时段的价）": t["actual_usd_milli"]
+        if t["actual_usd_milli"] is not None
+        else no,
+        "各时段的调用次数": {zh: t["by_period"][k] for k, zh in jiage.PERIOD_ZH.items()},
+        "节假日表没有覆盖到、按高峰价算的调用次数": t["uncovered"],
+    }
+
+
+def _uncovered(arms: dict[str, list[Row]], batch_dir: Path) -> str:
+    """有调用落在节假日表没有覆盖到的日子：报一句。"""
+    n = sum((r.a.actual_calls or {}).get("uncovered", 0) for rs in arms.values() for r in rs)
+    f = batch_dir / "judge_calls.jsonl"
+    n += sum(1 for r in (read_jsonl(f) if f.exists() else []) if r.get("uncovered"))
+    if not n:
+        return "没有"
+    return (
+        f"有 {n} 次调用落在工作日的高峰钟点、而那一年的节假日不在价表里：实际计费按高峰价算了，补上那一年的节假日再重算"
+    )
 
 
 def _truncated(rows: list[Row]) -> int | str:
@@ -435,6 +485,8 @@ def build(batch_dir: Path, questions_path: Path) -> dict[str, Any]:
             "盲判没做成的调用次数（到输出上限、没给出合规的输出、端点不通分开计）": _judge_calls(batch_dir),
             "回原文搜索超过时间上限的次数": sum(int(v.get("search_timeouts") or 0) for v in verdicts),
             "导出的用量与服务商账单的对账差异": batch.get("reconciliation") or "未对账",
+            "盲判自己的调用花费": _own_calls(batch_dir),
+            "价表的节假日没有覆盖到的调用": _uncovered(arms, batch_dir),
         },
         "完整性": {
             "运行期间代码与配置是否改动过": "是（或没有记结束）" if changed else "否",

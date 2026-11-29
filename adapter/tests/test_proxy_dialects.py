@@ -130,9 +130,14 @@ def test_deepseek_prices():
     assert pt.usd_milli("deepseek-reasoner", u) == 550 + 2190 + 140
 
 
-def test_deepseek_flash_is_priced_like_chat_until_official():
-    """deepseek-flash 2026-11-19 经网关接入，官方价未出：暂按 deepseek-chat 档，版本号标明是暂定价。"""
+def test_the_two_period_models_are_metered_at_the_peak_price():
+    """分两个时段计价的两个模型（官方定价页 2026-11-29）：代理读的四个价是高峰价，缓存写入按缓存未命中计。
+    代理不看几点，低谷时段也按高峰价扣预算；低谷价在 `periods` 一栏，代理不读。"""
     pt = PriceTable.load(PRICES)
-    assert "deepseek-flash@2026-11-19" in pt.version
+    assert "deepseek-two-periods@2026-11-29" in pt.version
     u = {"input_tokens": 1_000_000, "output_tokens": 1_000_000, "cache_read_input_tokens": 1_000_000}
-    assert pt.usd_milli("deepseek-flash", u) == pt.usd_milli("deepseek-chat", u)
+    assert pt.usd_milli("deepseek-flash", u) == 300 + 1200 + 6
+    assert pt.usd_milli("deepseek-v4-pro", u) == 1320 + 3960 + 44
+    w = {"cache_creation_input_tokens": 1_000_000}
+    assert pt.usd_milli("deepseek-flash", w) == 300 and pt.usd_milli("deepseek-v4-pro", w) == 1320
+    assert all(set(row) == {"input", "output", "cache_read", "cache_write"} for row in pt.models.values())

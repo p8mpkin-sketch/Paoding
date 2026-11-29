@@ -56,8 +56,9 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
-from liangju import mangpan, tici
+from liangju import jiage, mangpan, tici
 from liangju.common import Refused, read_json, read_jsonl, sha, write_json
+from liangju.jiage import Pricing
 from liangju.model import CAPPED, Client, HttpClient, JudgeModel, Ledger, ModelError, Turn, record_fits
 
 HERE = Path(__file__).resolve().parent
@@ -589,7 +590,9 @@ def classify_batch(
 def run_evaluate(a: argparse.Namespace, client: Client | None = None) -> int:
     cfg = JudgeModel.load(read_json(Path(a.model)))
     out = Path(a.out)
-    doc = evaluate(client or HttpClient(cfg), Ledger(out.with_name("guilei_eval_calls.jsonl")))
+    doc = evaluate(
+        client or HttpClient(cfg), Ledger(out.with_name("guilei_eval_calls.jsonl"), Pricing(jiage.load(), cfg.name))
+    )
     made_with = {"model_max_tokens": cfg.max_tokens, "model_temperature": cfg.temperature}
     write_json(out, {**doc, "model": cfg.name, "model_version": cfg.version, **made_with})
     print(f"模型 {cfg.name}（{cfg.version}），归类器 {doc['classifier_id']}（{METHOD}），问了模型 {doc['calls']} 次")
@@ -617,7 +620,7 @@ def run_classify(a: argparse.Namespace, client: Client | None = None) -> int:
     ev = _gate(cfg, Path(a.eval), reg)
     reg = reg if reg is not None else new_registry(cfg)
     client = client or HttpClient(cfg)
-    ledger = Ledger(path.with_name("guilei_calls.jsonl"))
+    ledger = Ledger(path.with_name("guilei_calls.jsonl"), Pricing(jiage.load(), cfg.name))
     results = []
     try:
         for b in a.batch:

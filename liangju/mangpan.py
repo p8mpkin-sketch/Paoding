@@ -40,8 +40,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from liangju import tici
+from liangju import jiage, tici
 from liangju.common import Refused, read_json, sha, write_json
+from liangju.jiage import Pricing
 from liangju.model import (
     CAPPED,
     Client,
@@ -697,7 +698,7 @@ def run_judge(a: argparse.Namespace, client: Client | None = None) -> int:
     batch = _gate(batch_dir, cfg, attempts, Path(a.selfcheck) if a.selfcheck else None)
     _same_set(batch, qpath)
     client = client or HttpClient(cfg)
-    ledger = Ledger(batch_dir / "judge_calls.jsonl")
+    ledger = Ledger(batch_dir / "judge_calls.jsonl", Pricing(jiage.load(), cfg.name))
     seed = _seed(batch, qpath)
     failures: dict[str, str] = {}
 
@@ -758,7 +759,7 @@ def run_rejudge(a: argparse.Namespace, client: Client | None = None) -> int:
     batch = _gate(batch_dir, cfg, attempts, Path(a.selfcheck) if a.selfcheck else None)
     _same_set(batch, qpath)
     client = client or HttpClient(cfg)
-    ledger = Ledger(batch_dir / "judge_calls.jsonl")
+    ledger = Ledger(batch_dir / "judge_calls.jsonl", Pricing(jiage.load(), cfg.name))
     seed = _seed(batch, qpath)
     done = sorted(k for k in items if (batch_dir / "verdicts" / f"{k}.json").exists())
     chosen = sorted(done, key=lambda k: sha(f"{seed}|rejudge|{k}".encode()))[: math.ceil(len(done) / 5)]
@@ -790,7 +791,9 @@ def sample_outcome(r: dict[str, Any], cap: Any = None) -> str:
 def run_selfcheck(a: argparse.Namespace, client: Client | None = None) -> int:
     cfg = JudgeModel.load(read_json(Path(a.judge)))
     out = Path(a.out)
-    doc = selfcheck(client or HttpClient(cfg), Ledger(out.with_name("selfcheck_calls.jsonl")))
+    doc = selfcheck(
+        client or HttpClient(cfg), Ledger(out.with_name("selfcheck_calls.jsonl"), Pricing(jiage.load(), cfg.name))
+    )
     write_json(
         out,
         {

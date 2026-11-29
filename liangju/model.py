@@ -19,14 +19,18 @@ import re
 import subprocess
 import sys
 import threading
+import time
 import urllib.error
 import urllib.request
+from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
 
 from liangju import sousuo
 from liangju.common import Refused
+from liangju.jiage import Pricing
 from liangju.sousuo import FILE_BYTES, SEARCH_HITS
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -257,18 +261,29 @@ class HttpClient:
 class Ledger:
     """盲判自己的调用流水：哪一段、哪份（盲号）、用量、停止原因、端点报回的模型标识。不带提示词，不带模型的输出。
 
-    调用的人可以另外带几栏（`note`），例如这是第几次作答、输出不合规的是哪一种。"""
+    调用的人可以另外带几栏（`note`），例如这是第几次作答、输出不合规的是哪一种。
+
+    每一行带这次调用的时刻（`at`）。给了 `pricing`（哪张价表、按哪个模型的行）时另带计价栏：按高峰价折算的数
+    （`usd_micro_peak`）、实际计费（`usd_micro`，按这个时刻所在时段的单价）、按哪个时段算的（`period`）；
+    节假日表没覆盖到而按高峰价算的标 `uncovered`；价表里没有这个模型的标 `unpriced`，两个数都不写。"""
 
     # 留不合规输出原文的文件名后缀。仓库的 .gitignore 按它挡着，这类文件进不了仓库（有测试）
     REJECTED = "_rejected.jsonl"
 
-    def __init__(self, path: Path | None) -> None:
+    def __init__(
+        self, path: Path | None, pricing: Pricing | None = None, clock: Callable[[], float] = time.time
+    ) -> None:
         self.path, self._lock = path, threading.Lock()
+        self.pricing, self.clock = pricing, clock
         self.rows: list[dict[str, Any]] = []
         self.rejected: list[dict[str, Any]] = []
 
     def add(self, stage: str, blind: str, turn: Turn, **note: Any) -> None:
+        when = datetime.fromtimestamp(self.clock(), UTC)
         row = {"stage": stage, "blind": blind, "model": turn.model, "stop": turn.stop, **turn.usage, **note}
+        row["at"] = when.isoformat(timespec="seconds")  # 这次调用记下来的时刻：实际计费按它所在的时段算
+        if self.pricing is not None:
+            row.update(self.pricing.row(turn.usage, when))
         with self._lock:
             self.rows.append(row)
             if self.path is not None:
