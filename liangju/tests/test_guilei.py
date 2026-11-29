@@ -377,6 +377,46 @@ def test_every_pass_asks_the_model_afresh_and_the_record_names_the_model_and_the
     assert JUDGE["name"] in said and JUDGE["version"] in said and guilei.version_id() in said
 
 
+class Hesitant(Oracle):
+    """照机制判，只在两组近邻之间有几对判成了同一个问题。判法是固定的：同一对永远同一个结论。"""
+
+    def answer(self, a, b):
+        near = {GROUP.get(a), GROUP.get(b)} == {"g2", "g12"}
+        return super().answer(a, b) or (near and int(guilei.pair_key(a, b)[:2], 16) % 2 == 0)
+
+
+def test_the_cross_batch_reading_uses_the_verdicts_already_given_and_is_not_a_gate(monkeypatch):
+    """跨批的读数：同样的判法分三批归，与一批归完的划分比。用基准那一遍判过的对，不另问模型；不进门。"""
+    fake = Oracle()
+    doc = guilei.evaluate(fake, Ledger(None))
+    cross = doc["cross_batch"]
+    assert fake.passes == 2 + guilei.SHUFFLES and doc["calls"] == len(fake.calls)  # 没有多问一次
+    assert cross["agreement"] == 1.0 and cross["batches"] == 3 and len(cross["splits"]) == guilei.SPLITS == 3
+    assert all(sum(x["sizes"]) == doc["sentences"] and min(x["sizes"]) > 0 for x in cross["splits"])
+    assert len({tuple(x["sizes"]) for x in cross["splits"]}) > 1  # 几种分法确实不同
+    before = guilei.version_id()
+    monkeypatch.setattr(guilei, "SPLITS", 5)
+    assert guilei.version_id() == before  # 分法数不进版本：加这个读数不作废已有的测试记录
+
+    hesitant = guilei.evaluate(Hesitant(), Ledger(None))
+    assert hesitant["order_agreement"] == 1.0  # 批内不看先后
+    low = hesitant["cross_batch"]
+    assert low["agreement"] == min(x["agreement"] for x in low["splits"]) < 1.0  # 跨批有先后的影响，读得出来
+    assert hesitant["ok"]  # 不进门：四项都过就合格
+
+
+def test_an_evaluation_record_from_before_the_cross_batch_reading_still_counts(tmp_path, monkeypatch):
+    model, ev, _ = setup(tmp_path, monkeypatch)
+    old = {k: v for k, v in read_json(ev).items() if k != "cross_batch"}
+    write_json(ev, old)
+    one, qpath = judged_batch(tmp_path / "一", "S0-1", {("B", "q1"): BAD})
+    assert classify(tmp_path, model, ev, one) == 0
+    doc = read_json(one / "classes.json")
+    assert doc["evaluation"]["cross_batch_agreement"] is None and doc["evaluation"]["cross_batch_splits"] == 0
+    got = huizong.build(one, qpath)["发现与类别"]["类别"]["归类器在换题重现集上"]["跨批的先后（不进门）"]
+    assert "没有读" in got["分三批归与一批归完的一致率（只数至少有一遍同类的对；几种分法里最低的一次）"]
+
+
 def test_order_stability_has_no_pairs_to_count_when_nothing_is_ever_put_together():
     doc = guilei.evaluate(Splitter(), Ledger(None))
     assert doc["order_agreement"] == 1.0 and not doc["ok"]  # 什么都不并：这一项无对可数，由拆多了那一项拦
@@ -566,6 +606,8 @@ def test_the_same_problem_on_another_question_lands_in_the_existing_class(tmp_pa
         "order_agreement": 1.0,
         "repeat_identical": True,
         "shuffles": guilei.SHUFFLES,
+        "cross_batch_agreement": 1.0,
+        "cross_batch_splits": guilei.SPLITS,
     }
     reg = read_json(tmp_path / "registry.json")
     assert reg["batches"] == ["S0-1", "S0-2"] and len(reg["assigned"]) == 5 and len(reg["classes"]) == 3
@@ -740,6 +782,11 @@ def test_the_summary_carries_class_numbers_and_counts_and_never_the_sentences(tm
         "并多了的错误率（不同机制的对落进了同一类）": 0.0,
         "打乱顺序后的一致率（只数至少有一遍同类的对；打乱 3 次里最低的一次）": 1.0,
         "两遍划分相同": True,
+        "跨批的先后（不进门）": {
+            "说明": "一批之内归类不看先后；分几批归与一批归完可以不同",
+            "分三批归与一批归完的一致率（只数至少有一遍同类的对；几种分法里最低的一次）": 1.0,
+            "分法数": guilei.SPLITS,
+        },
     }
     assert got["金丝雀"]["结果"] == "判对"
     blob = json.dumps(after, ensure_ascii=False)

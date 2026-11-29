@@ -1,20 +1,27 @@
 """归类器：发现记录由系统机械地归类与去重（现行设计 7.3、13.6）。没有人在环节里，版本固定，可以重放。
 
-类别登记簿里每个类别只有三样：编号、代表句（落进这一类的第一条发现的那句话）、至多三条例句。类别没有名字。
+类别登记簿里每个类别只有三样：编号、代表句、至多三条例句。类别没有名字。
 
 **运行类的发现不走模型。** 来源是运行状态的发现，那句话是按模板拼出来的（`mangpan.RUN_INCOMPLETE` 后面接状态，
 或 `mangpan.RUN_OVER_CAP`），类别可以枚举：按「来源加状态」直接成类，一种状态一类。它们不是回答里的机制。
 
-**其余的发现，归类不依赖先来后到。** 唯一的一种模型调用是判一对：两句话说的是不是同一个问题。两句话按哈希
-排好再送，所以同一对无论谁先到，问的都是同一句话；判读先各写一句「要修掉的是什么」，再下结论。结论按这一对
-记进登记簿，之后不再问第二遍。在它上面分两步：
+**其余的发现，一批之内归类不依赖先来后到。** 三件事，都在 `settle` 一个函数里：
 
-1. 归（`place`）：新来的一句与每个类别的代表句各判一次；代表句判成同一个问题的类别，再与它的例句逐条判，
-   同一个问题的占到一半才留下；留下的里面取占比最高的（并列取编号小的）。一个都没留下就开新类别。
-2. 复核（`review`）：一批归完之后，这一批新归进去的每一句（当了代表句的除外）再对着所在类别现在的代表句与
-   例句看一遍，判成同一个问题的不到一半，就把它拆出来重新归。先到的近邻把后来的吸进去，靠这一步拆开。
+1. 只判一对。唯一的一种模型调用是判两句话说的是不是同一个问题（`verdicts`）。两句话按哈希排好再送，所以同一对
+   无论谁先到，送去的文字逐字相同；判读先各写一句「要修掉的是什么」，再下结论。结论按这一对记进登记簿，之后
+   不问第二遍。
+2. 一批一起问。这一批里的新句子两两各判一次；每一句再与每个已有类别的代表句、例句各判一次。运行状态的类别可以
+   枚举，登记簿里还没有的状态也拿模板句来比。这些调用并行地发（`WORKERS` 路）。
+3. 按判的结果连成类。每句话有一个圈子（它自己，加上被判成同一个问题的句子）。两句新句子连成线，要这一对被判成
+   同一个问题，并且两个圈子里共同的句子超过合起来的三分之一（`SHARED`）；新句子连到已有类别，要它与那个类别的
+   代表句、例句判成同一个问题的占到一半（`HALF`）。线从强到弱接，并列按哈希取；会把两个已有类别接到一起的线
+   跳过。接成一片的是一类，新类别的代表句与例句按哈希的顺序取。这一步是判的结果的确定函数，不看句子的先后。
 
-逐字相同的两句话直接归到一起，不问。一句话与每个类别的代表句各判一次，这些调用并行地发（`WORKERS` 路）。
+逐字相同的两句话直接归到一起，不问。
+
+**跨批仍有先后的影响。** 已有类别只拿代表句与例句出来比，两个已有类别之间不并，所以同样的句子分几批归与一批
+归完可以不同。`evaluate` 另报一个读数（不进门）：把换题重现集按几种固定的分法分成三批归，用的是基准那一遍判过的
+对（不另问模型），与一批归完的划分比，取几种分法里最低的一致率。
 
 人可以读登记簿，可以给类别加 `label`（只用于显示，这里不读它，也不进计数）；不能手改某一条的归属。要合要拆，只能改
 归类器的版本（提示词、做法、例句条数、换题重现集），然后全部记录按新版本重算：换一个新的登记簿文件，把历次批次按
@@ -57,6 +64,8 @@ HERE = Path(__file__).resolve().parent
 LINE = 0.90  # 合格线（P3）：换题重现集上两项比例与顺序稳定的一致率的下限
 EXAMPLES = 3  # 每个类别至多留这么多条例句
 SHUFFLES = 3  # 顺序稳定：打乱几次
+SPLITS = 3  # 跨批的读数：几种固定的分法（不进门，也不进版本）
+BATCHES = 3  # 每种分法分成几批
 METHOD = "pairwise-circles-1"  # 做法：逐对判、一批一起归。换做法（含下面两个比例）是另一个版本
 HALF = 0.5  # 与一个已有类别的代表句和例句逐条判，同一个问题的占到这个比例才连得上这一类
 SHARED = 1 / 3  # 两句话的圈子里共同的句子要超过合起来的这个比例，才连成线
@@ -307,12 +316,19 @@ def assign(reg: dict[str, Any], text: str, client: Client, ledger: Ledger, sourc
 
 def partition(texts: list[str], client: Client, ledger: Ledger) -> list[int]:
     """从空登记簿起把一批句子归类。回每句话的类别编号。按模板写的运行状态句与真记录里一样不走模型。"""
-    reg: dict[str, Any] = {"classes": [], "texts": {}, "pairs": {}}
-    for t in texts:
-        if mangpan.run_state(t) is not None:
-            assign(reg, t, client, ledger, RUN)
-    settle(reg, texts, client, ledger)
-    return [reg["texts"][t] for t in texts]
+    got = in_batches([texts], {}, client, ledger)
+    return [got[t] for t in texts]
+
+
+def in_batches(batches: list[list[str]], pairs: dict[str, bool], client: Client, ledger: Ledger) -> dict[str, int]:
+    """同样的句子分几批、一批接一批地归进同一本登记簿（正式路径就是这样分批的）。回 那句话 → 类别编号。"""
+    reg: dict[str, Any] = {"classes": [], "texts": {}, "pairs": pairs}
+    for batch in batches:
+        for t in batch:
+            if mangpan.run_state(t) is not None:
+                assign(reg, t, client, ledger, RUN)
+        settle(reg, batch, client, ledger)
+    return dict(reg["texts"])
 
 
 # ---------------------------------------------------------------- 换题重现集上的四项
@@ -333,7 +349,9 @@ def evaluate(client: Client, ledger: Ledger) -> dict[str, Any]:
     )
     texts = [t for _, t in items]
     start = len(ledger.rows)
-    base = partition(texts, client, ledger)
+    judged: dict[str, bool] = {}  # 基准那一遍判过的对：跨批的读数用它，不另问模型
+    home = in_batches([texts], judged, client, ledger)
+    base = [home[t] for t in texts]
     again = partition(texts, client, ledger)  # 重复稳定：同样的输入算两遍
     pairs = list(itertools.combinations(range(len(texts)), 2))
     truth = {(i, j) for i, j in pairs if items[i][0] == items[j][0]}
@@ -358,6 +376,23 @@ def evaluate(client: Client, ledger: Ledger) -> dict[str, Any]:
             }
         )
     worst = min(shuffles, key=lambda x: x["agreement"])
+    splits = []
+    for k in range(SPLITS):  # 同样的判法分三批归，与一批归完的划分比（不进门）
+        batches: list[list[str]] = [[] for _ in range(BATCHES)]
+        for t in texts:
+            batches[int(sha(f"batch{k}|{t}".encode())[:8], 16) % BATCHES].append(t)
+        got = in_batches(batches, dict(judged), client, ledger)
+        other = _together([got[t] for t in texts])
+        either = first | other
+        splits.append(
+            {
+                "sizes": [len(b) for b in batches],
+                "both": len(first & other),
+                "either": len(either),
+                "agreement": round(len(first & other) / len(either), 4) if either else 1.0,
+                "classes": len(set(got.values())),
+            }
+        )
     rates = {"same": same_ok / len(truth), "different": diff_ok / (len(pairs) - len(truth))}
     return {
         "v": 3,
@@ -371,6 +406,12 @@ def evaluate(client: Client, ledger: Ledger) -> dict[str, Any]:
         "order_agreement": worst["agreement"],  # 几次打乱里最低的一次；只数至少有一遍同类的对
         "shuffles": shuffles,
         "repeat_identical": base == again,
+        # 跨批的读数，不进门：分三批归与一批归完的一致率，几种分法里最低的一次；只数至少有一遍同类的对
+        "cross_batch": {
+            "agreement": min(x["agreement"] for x in splits),
+            "batches": BATCHES,
+            "splits": splits,
+        },
         "classes": len(set(base)),
         "calls": len(ledger.rows) - start,  # 五遍一共问了模型几次（每一遍都重新问）
         "ok": all(r >= LINE for r in rates.values()) and worst["agreement"] >= LINE and base == again,
@@ -498,6 +539,9 @@ def classify_batch(
         "evaluation": {
             **{k: ev[k] for k in ("split_error", "merged_error", "order_agreement", "repeat_identical")},
             "shuffles": len(ev["shuffles"]),
+            # 版本没变的旧测试记录里没有这个读数：照实记成没有读
+            "cross_batch_agreement": (ev.get("cross_batch") or {}).get("agreement"),
+            "cross_batch_splits": len((ev.get("cross_batch") or {}).get("splits") or []),
         },
     }
 
@@ -513,6 +557,11 @@ def run_evaluate(a: argparse.Namespace, client: Client | None = None) -> int:
         f"不同机制的对分开 {doc['pairs']['different'][0]}/{doc['pairs']['different'][1]}，"
         f"打乱 {len(doc['shuffles'])} 次里最低的一致率 {doc['order_agreement']}（只数至少有一遍同类的对），"
         f"两遍划分{'相同' if doc['repeat_identical'] else '不同'}"
+    )
+    cross = doc["cross_batch"]
+    print(
+        f"另报（不进门）：分 {cross['batches']} 批归与一批归完的一致率，{len(cross['splits'])} 种分法里最低 "
+        f"{cross['agreement']}。批内不看先后，跨批仍有先后的影响"
     )
     print("归类器合格" if doc["ok"] else f"归类器不合格（合格线 {LINE}）：不启用")
     return 0 if doc["ok"] else 1

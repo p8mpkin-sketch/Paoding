@@ -138,7 +138,20 @@ def _classes(doc: dict[str, Any]) -> dict[str, Any]:
             "并多了的错误率（不同机制的对落进了同一类）": ev["merged_error"],
             order: ev["order_agreement"],
             "两遍划分相同": ev["repeat_identical"],
+            "跨批的先后（不进门）": _cross(ev),
         },
+    }
+
+
+def _cross(ev: dict[str, Any]) -> dict[str, Any]:
+    """批内不看先后；跨批仍有先后的影响。读数取自归类器的测试记录，旧记录里没有就照实写。"""
+    got, n = ev.get("cross_batch_agreement"), ev.get("cross_batch_splits")
+    return {
+        "说明": "一批之内归类不看先后；分几批归与一批归完可以不同",
+        "分三批归与一批归完的一致率（只数至少有一遍同类的对；几种分法里最低的一次）": got
+        if got is not None
+        else "这份测试记录里没有读：重跑 guilei evaluate 才有",
+        "分法数": n or 0,
     }
 
 
