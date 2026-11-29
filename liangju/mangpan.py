@@ -326,6 +326,19 @@ def scrub(sentence: str, names: frozenset[str]) -> tuple[str, bool]:
     return re.sub(r"[A-Za-z_][A-Za-z0-9_./\-:]*", sub, sentence), hit
 
 
+# 运行类发现的那句话：按模板拼，类别可以枚举。归类器按「来源加状态」直接成类，不问模型（`run_state`）
+RUN_INCOMPLETE = "运行没有正常结束："
+RUN_OVER_CAP = "运行结束了，花费超出每题上限"
+
+
+def run_state(text: str) -> str | None:
+    """一句话是不是运行类发现的模板句。是就回它的状态（没跑完的回运行状态，跑完但超支的回 over_cap），不是回 None。"""
+    if text == RUN_OVER_CAP:
+        return "over_cap"
+    state = text[len(RUN_INCOMPLETE) :] if text.startswith(RUN_INCOMPLETE) else ""
+    return state if state in tici.STATUSES and state != "finished" else None
+
+
 def findings(
     batch: str, a: tici.Attempt, verdict: dict[str, Any] | None, names: frozenset[str], cap: int | None = None
 ) -> list[dict[str, Any]]:
@@ -334,7 +347,8 @@ def findings(
     rows: list[dict[str, Any]] = []
 
     def add(source: str, verdict_: str, sub: int | None, text: str, evidence: dict[str, Any]) -> None:
-        clean, scrubbed = scrub(text, names)
+        # 运行类的那句话是模板拼出来的，里面没有回答的内容：不过遮名这一道，免得状态词撞上快照里的名字被遮掉
+        clean, scrubbed = (text, False) if source == "run" else scrub(text, names)
         row = {
             "at": {**at, "subq": sub},
             "source": source,
@@ -346,9 +360,9 @@ def findings(
         rows.append({**row, "hash": sha(row)})
 
     if a.status != "finished":
-        add("run", "incomplete", None, f"运行没有正常结束：{a.status}", {})
+        add("run", "incomplete", None, RUN_INCOMPLETE + a.status, {})
     elif cap is not None and a.cost_usd_milli > cap:
-        add("run", "incomplete", None, "运行结束了，花费超出每题上限", {})
+        add("run", "incomplete", None, RUN_OVER_CAP, {})
     for r in (verdict or {}).get("subquestions", []):
         if r["verdict"] != "answered":
             add("pandu", r["verdict"], r["n"], r["mechanism"], {"answer_at": r["claims"]})
