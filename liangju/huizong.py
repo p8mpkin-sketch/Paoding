@@ -165,6 +165,16 @@ def _cross(ev: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _redone(sc: dict[str, Any] | None, key: str) -> Any:
+    """自检这一遍补过几份、是哪几份。旧的自检记录里没有这一栏，照实写。"""
+    if not sc:
+        return "没有记录"
+    names = sc.get(key)
+    if not isinstance(names, list):
+        return "记录里没有"
+    return {"份数": len(names), "样本": names}
+
+
 def _made_with(verdicts: list[dict[str, Any]], selfcheck: dict[str, Any] | None) -> dict[str, Any]:
     """判的记录与自检记录各是在什么输出上限与温度下做的。取自记录，旧记录里没有就照实写。"""
 
@@ -469,6 +479,8 @@ def build(batch_dir: Path, questions_path: Path) -> dict[str, Any]:
             "盲判的自检样本": {k: mangpan.sample_outcome(r, sc.get("max_tokens")) for k, r in sc["results"].items()}
             if sc
             else "没有记录",
+            "自检时没做成、补跑过的样本": _redone(sc, "rerun"),
+            "自检时判错、重判过的样本": _redone(sc, "rejudged"),
             "盲判登记的输出上限与温度": _made_with(verdicts, sc),
             "自检时每个题次的盲判用时（秒）": {k: r.get("seconds", "没有记") for k, r in sc["results"].items()}
             if sc

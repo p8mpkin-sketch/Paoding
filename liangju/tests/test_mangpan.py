@@ -345,12 +345,14 @@ def test_selfcheck_tells_not_done_from_judged_wrong_and_names_the_cap(tmp_path, 
     write_json(jpath, {**JUDGE, "max_tokens": 4096, "temperature": 0.0})
     a = argparse.Namespace(judge=str(jpath), out=str(bdir / "selfcheck.json"))
     first = (CANARY / "answers" / "missing-a.md").read_text(encoding="utf-8")[:40]
-    capped = Capping("pandu", when=lambda user: first in user or True, times=2)  # 头一份样本的判读两次都截断
+    capped = Capping(
+        "pandu", when=lambda user: first in user or True, times=4
+    )  # 头一份样本的判读两次都截断，补跑一次还是
     assert mangpan.run_selfcheck(a, capped) == 1
     said = capsys.readouterr().out
     doc = read_json(bdir / "selfcheck.json")
     (name,) = doc["not_done"]
-    assert doc["results"][name] == {
+    once = {
         "ok": False,
         "failed": "max_tokens",
         "stage": "pandu",
@@ -358,6 +360,10 @@ def test_selfcheck_tells_not_done_from_judged_wrong_and_names_the_cap(tmp_path, 
         "seconds": doc["results"][name]["seconds"],
         "search_timeouts": None,  # 没做成的样本不知道搜索超时了几次：不记 0
     }
+    got = doc["results"][name]
+    assert {k: got[k] for k in once} == once and (got["rerun"], got["rejudged"]) == (1, 0)
+    assert [(r["failed"], r["stage"]) for r in got["attempts"]] == [("max_tokens", "pandu")] * 2  # 两次都留着
+    assert doc["rerun"] == [name] and doc["rejudged"] == []
     done = [r for n, r in doc["results"].items() if n != name]
     assert done and all(r["search_timeouts"] == 0 for r in done)  # 判了的样本各记各的
     assert "第 1 次到输出上限、第 2 次到输出上限" in doc["results"][name]["why"]
@@ -365,7 +371,8 @@ def test_selfcheck_tells_not_done_from_judged_wrong_and_names_the_cap(tmp_path, 
     assert "其中 1 份是没做成，不是判错；没做成不算通过" in said and "自检没有通过" in said
     assert (doc["max_tokens"], doc["temperature"], doc["ok"]) == (4096, 0.0, False)
     calls = read_jsonl(bdir / "selfcheck_calls.jsonl")
-    assert mangpan.call_failures(calls)["pandu"]["max_tokens"] == 2
+    assert mangpan.call_failures(calls)["pandu"]["max_tokens"] == 4
+    assert f"这一遍补跑过 1 份（没做成的补跑一次）：{name}" in said
     with pytest.raises(Refused, match=f"自检里 {name} 没做成（不是判错；没做成不算通过）"):
         mangpan.run_judge(ns(bdir, qpath, jpath), simple())
     shown = {k: mangpan.sample_outcome(r, doc["max_tokens"]) for k, r in doc["results"].items()}  # 汇总里也这样写
@@ -376,7 +383,66 @@ def test_selfcheck_tells_not_done_from_judged_wrong_and_names_the_cap(tmp_path, 
     # 判错的仍然印判错
     assert mangpan.run_selfcheck(a, simple()) == 1
     said = capsys.readouterr().out
-    assert "判错" in said and "没做成" not in said and read_json(bdir / "selfcheck.json")["not_done"] == []
+    doc = read_json(bdir / "selfcheck.json")
+    assert "判错" in said and "没做成" not in said and doc["not_done"] == [] and doc["rerun"] == []
+    assert doc["rejudged"] and f"这一遍重判过 {len(doc['rejudged'])} 份（判错的再判两次取多数）" in said
+    assert all(len(doc["results"][n]["attempts"]) == 3 and not doc["results"][n]["ok"] for n in doc["rejudged"])
+
+
+class Flaky(Fake):
+    """照着一张单子出错：`plan` 按次序写着头几次判各出什么事（"down" 端点不通，"wrong" 判成全答到了）。
+    样本按名字的次序一份一份判，补跑与重判紧跟着那一份，所以单子上的事全落在头一份样本上。"""
+
+    def __init__(self, plan):
+        super().__init__(_canary_tidy, self._read, _canary_check)
+        self.plan, self.nth, self.now = list(plan), 0, None
+
+    def _read(self, p):
+        doc = _canary_read(p)
+        if self.now == "wrong":
+            for r in doc["subquestions"]:
+                r.update(verdict="answered", premise_false=False)
+        return doc
+
+    def chat(self, system, messages, tools=None):
+        stage = next(k for k, v in mangpan.prompts().items() if v == system)
+        self.now = None
+        if stage == "zhengli":
+            self.nth += 1
+        if stage == "pandu":
+            self.now = self.plan[self.nth - 1] if self.nth <= len(self.plan) else None
+            if self.now == "down":
+                raise ModelError("连不上")
+        return super().chat(system, messages, tools)
+
+
+@pytest.mark.parametrize(
+    ("plan", "ok", "rerun", "rejudged", "kinds"),
+    [
+        ([], True, None, None, None),  # 一次做成：没有补跑、重判这几栏
+        (["down"], True, 1, 0, ["没做成", "判对"]),  # 没做成，补跑一次做成了
+        (["down", "down"], False, 1, 0, ["没做成", "没做成"]),  # 补跑之后仍没做成：照旧不算通过
+        (["wrong"], True, 0, 2, ["判错", "判对", "判对"]),  # 判错，再判两次都对：多数判对
+        (["wrong", None, "wrong"], False, 0, 2, ["判错", "判对", "判错"]),  # 三次里两次错：判错
+        (["wrong", "down"], False, 0, 2, ["判错", "没做成", "判对"]),  # 重判里没做成的那次不算判对
+        (["down", "wrong"], True, 1, 2, ["没做成", "判错", "判对", "判对"]),  # 补跑出来的判错同样重判
+    ],
+)
+def test_selfcheck_reruns_what_was_not_done_and_rejudges_what_was_wrong(plan, ok, rerun, rejudged, kinds):
+    """没做成的补跑一次，判错的再判两次取多数；每一次的记录都留着，补过几份在记录的头上一眼看得出。"""
+    name = min(SAMPLES)
+    doc = mangpan.selfcheck(Flaky(plan), Ledger(None))
+    r = doc["results"][name]
+    assert r["ok"] is ok and doc["ok"] is ok
+    assert all(x["ok"] and "attempts" not in x for n, x in doc["results"].items() if n != name)  # 别的样本不受牵连
+    if kinds is None:
+        assert not {"attempts", "rerun", "rejudged"} & set(r) and (doc["rerun"], doc["rejudged"]) == ([], [])
+        return
+    assert (r["rerun"], r["rejudged"]) == (rerun, rejudged)
+    assert [mangpan.sample_outcome(x).split("（")[0] for x in r["attempts"]] == kinds
+    assert doc["rerun"] == ([name] if rerun else []) and doc["rejudged"] == ([name] if rejudged else [])
+    assert doc["not_done"] == ([name] if kinds[-1] == "没做成" and not rejudged else [])
+    assert r["seconds"] >= 0 and all("seconds" in x for x in r["attempts"])
 
 
 def test_the_selfcheck_record_carries_the_cap_and_temperature_and_both_gates_compare_them(
@@ -428,6 +494,10 @@ def test_the_selfcheck_record_carries_the_cap_and_temperature_and_both_gates_com
 
     made = huizong.build(bdir, qpath)["量具自检"]["盲判登记的输出上限与温度"]
     assert made == {"判的记录": "输出上限 16384，温度 0.0", "自检记录": "输出上限 16384，温度 0.0"}
+    check = huizong.build(bdir, qpath)["量具自检"]  # 自检这一遍补过几份，汇总里一眼看得出
+    assert check["自检时没做成、补跑过的样本"] == {"份数": 0, "样本": []}
+    assert huizong._redone({"rerun": ["甲"], "rejudged": ["甲", "乙"]}, "rejudged") == {"份数": 2, "样本": ["甲", "乙"]}
+    assert (huizong._redone(None, "rerun"), huizong._redone({"ok": True}, "rerun")) == ("没有记录", "记录里没有")
     # 加这条规则之前做的自检记录里没有这两样：照旧认
     write_json(scpath, {k: x for k, x in sc.items() if k not in ("max_tokens", "temperature", "not_done")})
     assert both({"max_tokens": 256})[0] is None
@@ -516,7 +586,7 @@ def test_the_committed_samples_are_three_known_answers_each_in_two_styles():
 def test_selfcheck_records_how_long_each_item_took():
     ticks = iter(range(0, 1000, 7))
     doc = mangpan.selfcheck(Fake(_canary_tidy, _canary_read, _canary_check), Ledger(None), clock=lambda: next(ticks))
-    assert doc["v"] == 2 and {r["seconds"] for r in doc["results"].values()} == {7} and doc["seconds_max"] == 7
+    assert doc["v"] == 3 and {r["seconds"] for r in doc["results"].values()} == {7} and doc["seconds_max"] == 7
     assert {k: doc[k] for k in ("prompts", "sample", "canary")} == mangpan.version()
     failed = mangpan.selfcheck(Fake(lambda p: {"oops": 1}, _canary_read, _canary_check), Ledger(None))
     assert not failed["ok"] and all(isinstance(r["seconds"], float) for r in failed["results"].values())

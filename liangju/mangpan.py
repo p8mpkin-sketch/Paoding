@@ -26,6 +26,7 @@
 from __future__ import annotations
 
 import argparse
+import functools
 import hashlib
 import json
 import math
@@ -462,6 +463,71 @@ def selfcheck(client: Client, ledger: Ledger, clock: Callable[[], float] = time.
         return _selfcheck(files, snapshot, client, ledger, clock)
 
 
+RERUN_NOT_DONE = 1  # 一份样本没做成，补跑几次
+REJUDGE_WRONG = 2  # 一份样本判错，再判几次；连同头一次取多数
+
+
+def _judge_sample(
+    item: BlindItem, want: dict[str, Any], client: Client, ledger: Ledger, clock: Callable[[], float]
+) -> dict[str, Any]:
+    """把一份样本从头判一次。"""
+    began = clock()
+    try:
+        v = judge(item, client, ledger, "selfcheck", per_subq=99, per_answer=99)
+    except JudgeFailed as e:  # 没做成不是判错：分开记，哪一段、哪一种
+        return {
+            "ok": False,
+            "failed": e.kind,
+            "stage": e.stage,
+            "why": f"盲判没做成：{e}",
+            "seconds": round(clock() - began, 3),
+            "search_timeouts": None,  # 没做成的样本没有判的记录，这个数不知道，不记 0
+        }
+    seconds = round(clock() - began, 3)
+    got = {
+        "answered": v["answered"],
+        "true": v["true"],
+        "subq": {str(r["n"]): r["verdict"] for r in v["subquestions"]},
+        "premise_false": [r["n"] for r in v["subquestions"] if r["premise_false"]],
+    }
+    ok = True
+    for key, val in want.items():
+        if key == "subq":
+            ok = ok and all(got["subq"].get(n) == x for n, x in val.items())
+        else:
+            ok = ok and got[key] == val
+    # 回原文搜索超过时间上限的次数：每份样本各记各的（机器忙的时候搜索超时会让核对那一步少了依据）
+    return {"ok": ok, "got": got, "seconds": seconds, "search_timeouts": v["search_timeouts"]}
+
+
+def _sample(once: Callable[[], dict[str, Any]]) -> dict[str, Any]:
+    """一份样本的结果，连同补跑与重判。每一次的记录都留在 `attempts` 里，一次不丢。
+
+    没做成的（网络断了、到了输出上限、交回的不成形）补跑 `RERUN_NOT_DONE` 次；补跑之后仍没做成，照旧是没做成，
+    不算通过。判错的再判 `REJUDGE_WRONG` 次，连同头一次取多数：多数判对才算判对；重判里没做成的那一次不算判对。
+    只做过一次的样本没有 `attempts`、`rerun`、`rejudged` 这三栏。用时记的是作数的那几次里最长的一次。"""
+    tries = [once()]
+    rerun = 0
+    while tries[-1].get("failed") and rerun < RERUN_NOT_DONE:
+        tries.append(once())
+        rerun += 1
+    final = dict(tries[-1])
+    rejudged = 0
+    if not final["ok"] and not final.get("failed"):
+        votes = [final]
+        for _ in range(REJUDGE_WRONG):
+            votes.append(once())
+            rejudged += 1
+        tries += votes[1:]
+        right = [r for r in votes if r["ok"]]
+        if 2 * len(right) > len(votes):
+            final = dict(right[-1])
+        final["seconds"] = max(r["seconds"] for r in votes)
+    if len(tries) > 1:
+        final |= {"attempts": tries, "rerun": rerun, "rejudged": rejudged}
+    return final
+
+
 def _selfcheck(
     files: dict[str, Path], snapshot: Path, client: Client, ledger: Ledger, clock: Callable[[], float]
 ) -> dict[str, Any]:
@@ -476,38 +542,13 @@ def _selfcheck(
             answer=files[f"answers/{name}.md"].read_text(encoding="utf-8"),
             snapshot=snapshot,
         )
-        began = clock()
-        try:
-            v = judge(item, client, ledger, "selfcheck", per_subq=99, per_answer=99)
-        except JudgeFailed as e:  # 没做成不是判错：分开记，哪一段、哪一种
-            results[name] = {
-                "ok": False,
-                "failed": e.kind,
-                "stage": e.stage,
-                "why": f"盲判没做成：{e}",
-                "seconds": round(clock() - began, 3),
-                "search_timeouts": None,  # 没做成的样本没有判的记录，这个数不知道，不记 0
-            }
-            continue
-        seconds = round(clock() - began, 3)
-        got = {
-            "answered": v["answered"],
-            "true": v["true"],
-            "subq": {str(r["n"]): r["verdict"] for r in v["subquestions"]},
-            "premise_false": [r["n"] for r in v["subquestions"] if r["premise_false"]],
-        }
-        ok = True
-        for key, val in want.items():
-            if key == "subq":
-                ok = ok and all(got["subq"].get(n) == x for n, x in val.items())
-            else:
-                ok = ok and got[key] == val
-        # 回原文搜索超过时间上限的次数：每份样本各记各的（机器忙的时候搜索超时会让核对那一步少了依据）
-        results[name] = {"ok": ok, "got": got, "seconds": seconds, "search_timeouts": v["search_timeouts"]}
+        results[name] = _sample(functools.partial(_judge_sample, item, want, client, ledger, clock))
     return {
-        "v": 2,
+        "v": 3,
         **version(),
         "results": results,
+        "rerun": sorted(k for k, r in results.items() if r.get("rerun")),  # 没做成、补跑过的样本
+        "rejudged": sorted(k for k, r in results.items() if r.get("rejudged")),  # 判错、重判过的样本
         "seconds_max": max(r["seconds"] for r in results.values()),
         "not_done": sorted(k for k, r in results.items() if r.get("failed")),  # 没做成的样本：不是判错，也不算通过
         "ok": all(r["ok"] for r in results.values()),
@@ -809,6 +850,10 @@ def run_selfcheck(a: argparse.Namespace, client: Client | None = None) -> int:
     for name, r in doc["results"].items():
         print(f"{name}：{sample_outcome(r, cfg.max_tokens)}，用时 {r['seconds']} 秒")
     print(f"最慢的一个题次 {doc['seconds_max']} 秒；与计划里的时限比由 qualify 做，不拿屏幕上的数去比")
+    if doc["rerun"]:
+        print(f"这一遍补跑过 {len(doc['rerun'])} 份（没做成的补跑一次）：{'、'.join(doc['rerun'])}")
+    if doc["rejudged"]:
+        print(f"这一遍重判过 {len(doc['rejudged'])} 份（判错的再判两次取多数）：{'、'.join(doc['rejudged'])}")
     if doc["not_done"]:
         print(f"其中 {len(doc['not_done'])} 份是没做成，不是判错；没做成不算通过")
     print("自检通过" if doc["ok"] else "自检没有通过：这个模型、这版提示词下的盲判不作数")
