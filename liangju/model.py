@@ -79,6 +79,9 @@ class Turn:
     usage: dict[str, int] = field(default_factory=lambda: {"input": 0, "cached_input": 0, "output": 0})
     model: str = ""
     stop: str = ""  # 停止原因。`CAPPED`（max_tokens）= 到输出上限被截断；端点没报就是空
+    # 端点有没有给这一次调用的用量。回答收全了而用量是空的（用量的那一片没到连接就断了、端点不理会要用量的
+    # 那个选项、末尾的事件不带用量），`usage` 里是 0 但不能当 0 用：流水里记「没有用量」，花费算不出来
+    usage_known: bool = True
 
 
 CAPPED = "max_tokens"
@@ -120,6 +123,7 @@ TOTAL = 600.0  # 整次调用的上限（秒）：模型慢慢写也算在内，
 # 网络层的错误重试到什么时候：按时间，不按次数。从这一次调用开始算，过了 RETRY_FOR 秒还不行才放弃。立刻报错的
 # 错误（解析不了域名、连接被拒）与卡住半天才报的错误（握手不回）等的是同一个上限：端点坏上几分钟是常事，十来秒
 # 就放弃会把一整份样本记成没做成。两次之间等 PAUSE、2×PAUSE、4×PAUSE……秒，至多 PAUSE_MAX 秒
+# 这是一次调用一层的上限：一份盲判、一份自检要调好多次，端点一直不通时每次调用各等各的，合起来没有总上限
 RETRY_FOR = 300.0
 PAUSE = 2.0
 PAUSE_MAX = 30.0
@@ -360,6 +364,7 @@ class HttpClient:
             },
             model=str(doc.get("model", "")),
             stop=stop_reason(doc.get("stop_reason"), int(u.get("output_tokens", 0)), self.cfg.max_tokens),
+            usage_known=_counted(u, "input_tokens", "output_tokens"),
         )
 
     def _openai(self, system: str, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None) -> Turn:
@@ -426,7 +431,13 @@ class HttpClient:
             },
             model=str(doc.get("model", "")),
             stop=stop_reason(choice.get("finish_reason"), int(u.get("completion_tokens", 0)), self.cfg.max_tokens),
+            usage_known=_counted(u, "prompt_tokens", "completion_tokens"),
         )
+
+
+def _counted(usage: dict[str, Any], *keys: str) -> bool:
+    """端点给没给用量：输入与输出两个数都在才算给了。缺一个就是没有给，不拿 0 去补。"""
+    return all(isinstance(usage.get(k), int) and not isinstance(usage.get(k), bool) for k in keys)
 
 
 class Ledger:
@@ -436,7 +447,11 @@ class Ledger:
 
     每一行带这次调用的时刻（`at`）。给了 `pricing`（哪张价表、按哪个模型的行）时另带计价栏：按高峰价折算的数
     （`usd_micro_peak`）、实际计费（`usd_micro`，按这个时刻所在时段的单价）、按哪个时段算的（`period`）；
-    节假日表没覆盖到而按高峰价算的标 `uncovered`；价表里没有这个模型的标 `unpriced`，两个数都不写。"""
+    节假日表没覆盖到而按高峰价算的标 `uncovered`；价表里没有这个模型的标 `unpriced`，两个数都不写。
+
+    端点没有给用量的那一次调用（`Turn.usage_known` 是假）：三个用量写空、标 `no_usage`，不写计价栏，不记成 0。
+    这样的一行让整份流水的花费算不出来（`jiage.tally`），与「有一行没有计价栏」是同一个办法：看得出来是缺了，
+    不会悄悄算成零。回答本身照用，这一次调用不算没做成。"""
 
     # 留不合规输出原文的文件名后缀。仓库的 .gitignore 按它挡着，这类文件进不了仓库（有测试）
     REJECTED = "_rejected.jsonl"
@@ -451,9 +466,12 @@ class Ledger:
 
     def add(self, stage: str, blind: str, turn: Turn, **note: Any) -> None:
         when = datetime.fromtimestamp(self.clock(), UTC)
-        row = {"stage": stage, "blind": blind, "model": turn.model, "stop": turn.stop, **turn.usage, **note}
+        usage: dict[str, Any] = (
+            dict(turn.usage) if turn.usage_known else {**dict.fromkeys(turn.usage), "no_usage": True}
+        )
+        row = {"stage": stage, "blind": blind, "model": turn.model, "stop": turn.stop, **usage, **note}
         row["at"] = when.isoformat(timespec="seconds")  # 这次调用记下来的时刻：实际计费按它所在的时段算
-        if self.pricing is not None:
+        if self.pricing is not None and turn.usage_known:
             row.update(self.pricing.row(turn.usage, when))
         with self._lock:
             self.rows.append(row)

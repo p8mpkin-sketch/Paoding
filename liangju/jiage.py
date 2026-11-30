@@ -118,7 +118,8 @@ class Pricing:
 def tally(rows: list[dict[str, Any]]) -> dict[str, Any]:
     """一份调用流水的花费：折算与实际各合计多少（毫美元，向上取整）、各时段几次、表没覆盖到的几次。
 
-    有一行没有计价栏（旧流水，或价表里没有这个模型）就算不出来：两个数都写 None，不估。"""
+    有一行没有计价栏（旧流水、价表里没有这个模型，或端点没有给那一次调用的用量）就算不出来：两个数都写 None，
+    不估。`no_usage` 是端点没有给用量的调用有几次。"""
     priced = [r for r in rows if "usd_micro" in r]
     whole = bool(rows) and len(priced) == len(rows)
 
@@ -132,4 +133,5 @@ def tally(rows: list[dict[str, Any]]) -> dict[str, Any]:
         "by_period": {k: sum(1 for r in priced if r.get("period") == k) for k in (PEAK, OFF_PEAK, FLAT)},
         "uncovered": sum(1 for r in priced if r.get("uncovered")),
         "unpriced": len(rows) - len(priced),
+        "no_usage": sum(1 for r in rows if r.get("no_usage")),
     }

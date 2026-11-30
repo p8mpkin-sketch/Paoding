@@ -609,8 +609,13 @@ def run(a: argparse.Namespace) -> int:
             raise Refused("盲判的自检没有通过：各臂不跑")
         preflight(a)
     reused = carry(bench)
-    if reused != bench.batch.get("reused"):
-        bench.batch["reused"] = reused
+    settings = {  # 这一轮是怎么摆的：以后照着复现（金丝雀的两台尤其要记）
+        "mode": bench.mode,
+        "instances": {n: {"url": i.url, "home": str(i.home)} for n, i in sorted(bench.instances.items())},
+        "limits_usd_milli": dict(sorted(bench.limits.items())),
+    }
+    if reused != bench.batch.get("reused") or settings != bench.batch.get("run_settings"):
+        bench.batch["reused"], bench.batch["run_settings"] = reused, settings
         write_json(batch_dir / "batch.json", bench.batch)
     jobs = queue(sorted(bench.questions), bench.run_arms, int(bench.batch.get("runs_per_question") or 2))
     runner = Runner(bench, jiage.load())

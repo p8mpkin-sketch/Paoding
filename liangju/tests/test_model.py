@@ -9,7 +9,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 from lj_rig import CANARY
 
-from liangju import model
+from liangju import jiage, model
 from liangju.common import Refused
 from liangju.model import TOOLS, HttpClient, JudgeModel, Ledger, ModelError, Toolbox, ToolCall, with_tools
 
@@ -370,3 +370,37 @@ def test_retries_are_capped_by_time_not_by_count_even_for_errors_that_come_back_
     assert model.RETRY_FOR >= 180 and sum(slept) == pytest.approx(model.RETRY_FOR)
     assert slept[:5] == [2.0, 4.0, 8.0, 16.0, 30.0] and max(slept) == model.PAUSE_MAX
     assert e.value.tries == len(slept) + 1 == client.network_retries + 1
+
+
+STOP = {"stop_reason": "tool_use"}
+NO_USAGE = {
+    # OpenAI 格式：有结束原因，但带用量的那一片到达之前连接断了
+    "用量的那一片没到就断了": ("openai", O_STREAM[:-2]),
+    # OpenAI 格式：端点不理会要用量的那个选项，流以 [DONE] 正常收尾，从头到尾没有用量
+    "正常收尾但从头到尾没有用量": ("openai", [*O_STREAM[:-2], O_STREAM[-1]]),
+    # Anthropic 格式：末尾的事件只带停止原因、不带用量
+    "末尾的事件不带用量": ("anthropic", [*A_STREAM[:-2], {"type": "message_delta", "delta": STOP}, A_STREAM[-1]]),
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("case", list(NO_USAGE))
+def test_an_answer_that_ends_without_usage_is_not_booked_as_zero(server, monkeypatch, tmp_path, case):
+    """回答收全了而用量是空的：回答照用，流水里记「没有用量」，这份流水的花费算不出来，不悄悄算成零。"""
+    monkeypatch.setenv("LIANGJU_TEST_KEY", "sk-test")
+    wire, stream = NO_USAGE[case]
+    server["replies"] = [list(stream), list(STREAMS[wire])]
+    client = quick(server, wire)
+    turn = ask(client)
+    assert turn.text == "查一下" and turn.calls and not turn.usage_known  # 回答本身是完整的，不重试
+    assert client.network_retries == 0 and len(server["seen"]) == 1
+    whole = ask(client)
+    assert whole.usage_known and whole.usage["output"] == 3  # 给了用量的照常
+    ledger = Ledger(tmp_path / "calls.jsonl", jiage.Pricing(jiage.load(), "deepseek-flash"))
+    ledger.add("段", "盲号", whole)
+    assert jiage.tally(ledger.rows)["converted_usd_milli"] is not None
+    ledger.add("段", "盲号", turn)
+    row = json.loads((tmp_path / "calls.jsonl").read_text(encoding="utf-8").splitlines()[-1])
+    assert row["no_usage"] is True and (row["input"], row["cached_input"], row["output"]) == (None, None, None)
+    assert "usd_micro" not in row and "usd_micro_peak" not in row
+    t = jiage.tally(ledger.rows)
+    assert (t["converted_usd_milli"], t["actual_usd_milli"], t["no_usage"], t["calls"]) == (None, None, 1, 2)

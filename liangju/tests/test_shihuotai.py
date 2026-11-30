@@ -419,6 +419,9 @@ def test_only_a_canary_batch_may_squeeze_one_arm_s_budget(tmp_path, inst):
         p.split("-")[1]: o["body"]["budget"]["usd_milli"] for p, o in fake.opened.items() if p.startswith("bird")
     }
     assert budgets == {"b": 20_000, "f": 500}
+    kept = read_json(bdir / "batch.json")["run_settings"]  # 这一轮怎么摆的记在批次头里，以后照着复现
+    assert kept["limits_usd_milli"] == {"F": 500} and kept["mode"] == "dry_run"
+    assert set(kept["instances"]) == {"B", "F"} and kept["instances"]["F"]["url"] == fake.spec.split(",")[0]
 
 
 # ---------------------------------------------------------------- 原形臂
