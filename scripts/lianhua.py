@@ -245,8 +245,28 @@ def cmd_ruwei(a: argparse.Namespace) -> None:
 
 
 def _record(path: str | None) -> dict[str, Any] | None:
-    """试火记录：试火台写出的那个文件。炼档里只记它的哈希，文件留在跑试火的那台机器上。"""
+    """试火记录：试火台写出的那个文件。炼档里记它的哈希；定阶时原件存一份到炼档目录下的 `records/<档号>.json`。"""
     return json.loads(Path(path).read_text(encoding="utf-8")) if path else None
+
+
+def records() -> dict[str, dict[str, Any]]:
+    """存下来的试火记录原件：档号 → 记录。"""
+    return {p.stem: json.loads(p.read_text(encoding="utf-8")) for p in sorted((DOSSIERS / "records").glob("*.json"))}
+
+
+def cmd_history(a: argparse.Namespace) -> None:
+    """品阶史的核对，两半一起：前一半看炼档里记下的，后一半拿存下来的记录原件重算。"""
+    ds = {}
+    for p in sorted(DOSSIERS.glob("[0-9]*-*.json")):
+        d = json.loads(p.read_text(encoding="utf-8"))
+        ds[str(d["dossier"])] = d
+    g = gongfa_raw()
+    errors = lh.check_history(g, ds) + lh.recheck_history(g, ds, records())
+    for e in errors:
+        print(e)
+    if errors:
+        raise SystemExit(1)
+    print(f"品阶史 {len(g.get('history') or [])} 行都对得上")
 
 
 def cmd_plan(a: argparse.Namespace) -> None:
@@ -360,6 +380,9 @@ def cmd_jue(a: argparse.Namespace) -> None:
     _canaries(load(a.no), _record(a.record), a.canaries)
     d, g = lh.jue(load(a.no), gongfa_raw(), a.by, a.date or _today(), a.outcome, a.condition, record=_record(a.record))
     save(d)
+    if a.record and lh.needs_plan(d):  # 原件存一份：品阶史核对的后一半拿它重算
+        (DOSSIERS / "records").mkdir(parents=True, exist_ok=True)
+        _write_json(DOSSIERS / "records" / f"{d['dossier']}.json", _record(a.record))
     if g != gongfa_raw():
         dg = archive(g)  # 先存档再生效：新开的题记下的摘要，存档里一定有
         _write_json(GONGFA, g)
@@ -598,6 +621,8 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--record", help="试火记录（JSON）：定阶之前核它的哈希并重算结局")
     p.add_argument("--canaries", help="放三只金丝雀结果的目录：定阶之前再核一次")
     p.set_defaults(fn=cmd_jue)
+    p = sub.add_parser("history", help="品阶史的核对：每一行指向一份裁决，要试火的炼档拿记录原件重算结局")
+    p.set_defaults(fn=cmd_history)
     p = sub.add_parser("canary", help="拿一只经试火台跑出来的金丝雀判一次（现行设计 9.3）")
     p.add_argument("--name", required=True, choices=list(lh.BENCH_CANARIES))
     p.add_argument("--plan", required=True, help="金丝雀的试火计划（档号写 canary）")

@@ -912,7 +912,7 @@ def check_history(g: Mapping[str, Any], dossiers: Mapping[str, Mapping[str, Any]
     """品阶史的核对（前一半）：每一行都指向一份裁决；过了试火划线的，还要指向一份带试火记录的炼档。
 
     返回对不上的地方；空表即通过。这里只看炼档里记下的东西（裁决、设计裁决时的计划哈希、融火时记下的记录哈希）；
-    拿试火记录的原件重算一遍是后一半，等试火台就位。"""
+    拿试火记录的原件重算一遍是后一半，在 `recheck_history`。"""
     errors: list[str] = []
     for i, h in enumerate(g.get("history") or []):
         where = f"品阶史第 {i + 1} 行（第 {h.get('jie')} 阶）"
@@ -942,6 +942,44 @@ def check_history(g: Mapping[str, Any], dossiers: Mapping[str, Mapping[str, Any]
                 errors.append(f"{where}指向的炼档 {no}：试火记录的计划哈希与设计裁决时记下的不同")
             elif d.get("trial_plan") is None or shihuo.digest(d["trial_plan"]) != dv["plan_hash"]:
                 errors.append(f"{where}指向的炼档 {no}：登记的试火计划与设计裁决时记下的哈希对不上")
+    return errors
+
+
+def recheck_history(
+    g: Mapping[str, Any], dossiers: Mapping[str, Mapping[str, Any]], records: Mapping[str, Mapping[str, Any]]
+) -> list[str]:
+    """品阶史的核对（后一半）：品阶史指向的每一份要试火计划的炼档，拿它的试火记录原件把结局重算一遍。
+
+    `records` 是档号 → 记录原件。核四样，任何一样不对都报：原件在；它的哈希就是融火时记下的那个；照登记的计划
+    核得过、按它重算得出结局（`system_outcome` 的三种拒绝）；重算出的结局就是裁决里记的系统结局，人给的结局
+    没有越过它。前一半只看炼档里记下的东西，改了炼档里的读数或结局而记录没动，前一半看不出来，这里看得出来。
+    返回对不上的地方；空表即通过。"""
+    errors: list[str] = []
+    seen: set[str] = set()
+    for i, h in enumerate(g.get("history") or []):
+        no = h.get("dossier") or h.get("reverts")
+        d = dossiers.get(str(no)) if no is not None else None
+        if d is None or str(no) in seen or not needs_plan(d):
+            continue  # 指不到炼档的行归前一半报；划线之前的炼档没有试火记录
+        seen.add(str(no))
+        where = f"品阶史第 {i + 1} 行指向的炼档 {no}"
+        record = records.get(str(no))
+        if record is None:
+            errors.append(f"{where}：没有试火记录的原件，重算不了")
+            continue
+        try:
+            again = system_outcome(d, record)
+        except StepError as e:
+            errors.append(f"{where}：{e}")
+            continue
+        v = d.get("verdict") or {}
+        if again != v.get("system"):
+            errors.append(
+                f"{where}：按记录原件重算的结局是{OUTCOMES[again]}，"
+                f"裁决里记的系统结局是{OUTCOMES.get(str(v.get('system')), '没有记')}"
+            )
+        elif v.get("outcome") != again and RANK.get(str(v.get("outcome")), len(RANK)) >= RANK[again]:
+            errors.append(f"{where}：裁决的结局越过了按记录原件重算出的{OUTCOMES[again]}")
     return errors
 
 

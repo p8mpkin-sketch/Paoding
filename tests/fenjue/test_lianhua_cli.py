@@ -289,6 +289,25 @@ def test_the_commands_carry_the_trial_plan_and_record(cli, tmp_path):
     md = (dossiers / f"{no}-result-first.md").read_text(encoding="utf-8")
     assert d["status"] == "adopted" and d["verdict"]["system"] == "helian" and md == lh.render(d)
     assert "试火计划（登记之后不能改" in md and "读数出自试火记录" in md and "| 系统判出的结局 | 合炼 |" in md
+    # 品阶史核对的后一半：定阶时原件存了一份，拿它把结局重算一遍
+    kept = dossiers / "records" / f"{no}.json"
+    assert json.loads(kept.read_text(encoding="utf-8")) == record
+    g = json.loads((pkg / "gongfa.json").read_text(encoding="utf-8"))
+    assert g["history"][-1]["dossier"] == no and mod.main(["history"]) == 0
+    assert lh.recheck_history(g, {no: d}, {no: record}) == []
+    assert "没有试火记录的原件" in lh.recheck_history(g, {no: d}, {})[0]
+    other = {**record, "items": [{**it, "passed": it["arm"] != "F"} for it in record["items"]]}
+    assert "不是出结局的那一份记录" in lh.recheck_history(g, {no: d}, {no: other})[0]  # 换了一份记录
+    forged = {**d, "trial_record": {**d["trial_record"], "hash": shihuo.digest(other)}}
+    assert "重算的结局是" in lh.recheck_history(g, {no: forged}, {no: other})[0]  # 连炼档里的哈希一起改：结局对不上
+    raised = {**d, "verdict": {**d["verdict"], "outcome": "huolian"}}
+    assert "越过了按记录原件重算出的合炼" in lh.recheck_history(g, {no: raised}, {no: record})[0]  # 炼档里的结局被抬高
+    ds = {x["dossier"]: x for x in (json.loads(f.read_text(encoding="utf-8")) for f in dossiers.glob("0*-*.json"))}
+    assert lh.check_history(g, ds) == [] and lh.check_history(g, {**ds, no: forged}) == []  # 这一种前一半看不出来
+    assert lh.recheck_history(g, ds, {no: record}) == [] and lh.recheck_history(g, {**ds, no: forged}, {no: other})
+    kept.unlink()
+    with pytest.raises(SystemExit):  # 原件没了：核对不过
+        mod.main(["history"])
 
 
 def test_the_archive_only_grows(cli):
