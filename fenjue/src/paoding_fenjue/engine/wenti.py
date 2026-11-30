@@ -3,7 +3,8 @@
 题目原话在这里第一次进流程。模型只在三处出场，都在 `dati.py`：把问句换成检索词、从对方仓库的真实名字里挑词、
 读一段原文。这里全是纯函数：同一份快照、同一组词，排出来的阅读顺序逐字节相同。
 
-- `questions`：题面里有没有点名。有「怎么、如何、怎样」引出的问句才算点名；没有就返回空列表，流程走原路径。
+- `questions`：题面里有没有点名。带问法标志（`ASK`、`ASK_HEAD` 两张表）的一段，或后面紧跟着问号的一段，才算点名；
+  没有就返回空列表，流程走原路径。
 - `search`、`vocabulary`、`overview`、`rank`：检索词在路径、符号、标题、正文里的命中，加一份不靠检索词的目录概览
   （对方仓库自己的叫法不在检索词里时，挑词那一步靠它找到实现所在的目录）→ 每个子问的文件排序。
 - `parts`：把一个文件切成整段可读的部分（不超过 PART_LINES 行；过长的在顶层定义处下刀）。
@@ -22,8 +23,22 @@ from typing import Any
 
 from . import survey, text
 
-ASK = ("怎么", "如何", "怎样", "how ", "how to")  # 问句的标志（按折叠后的小写比对）
-_SPLIT = re.compile(r"[、，,；;。？?\n]+")
+# 问法的标志（按折叠后的小写比对），一段里出现就算一问。一行一类：
+ASK = (
+    "怎么", "如何", "怎样", "how ", "how to",  # 怎么做
+    "是否", "是不是", "whether ",  # 是否
+    "为什么", "为何", "why ",  # 为什么
+    "在哪", "哪里", "哪儿", "where ",  # 在哪里
+    "是什么", "什么是", "什么", "what is ", "what are ",  # 是什么
+    "哪个", "哪一个", "哪一种", "哪些", "which ",  # 哪个、哪些
+    "区别", "不同", "差别", "差异", "difference",  # 有什么区别
+    "吗", "有没有", "多少", "几个", "几种", "能否", "能不能", "可否", "会不会",  # 是非与数量
+)  # fmt: skip
+# 英文里这些词在句子中间太常见（this is、retry when），只有一段以它起头才算一问
+ASK_HEAD = ("what ", "when ", "who ", "does ", "do ", "is ", "are ", "can ", "should ")
+_CUT = re.compile(r"([、，,；;。？?\n]+)")  # 切分处连同切下来的标点：问号要看
+_CLOSING = ("有什么", "有哪些", "what ")  # 收尾问的起头
+_COMPARE = ("区别", "不同", "差别", "差异")  # 「有什么区别」是点名的一问，不是收尾问
 _LEAD = re.compile(
     r"^(?:请|帮我|麻烦)?(?:看看|看一下|看下|分析一下|分析|研究一下|研究)?(?:这个|该|此)?(?:仓库|项目|系统|代码库|框架)?(?:里面|里|中)?(?:的)?"
 )
@@ -41,16 +56,27 @@ READABLE = ("python", "javascript", "typescript", "markdown", "toml", "yaml", "j
 
 
 def questions(statement: str) -> list[dict[str, str]]:
-    """题面里点名的子问。规则（确定的，不调模型）：按顿号、逗号、分号切开；带问句标志的一段起一个子问，
-    它后面不带标志的段是它的补充，并进去；从「有什么…」起的收尾问（值得集成什么）不算子问——那一问每道题都有。
-    一个标志都没有 → 空列表：题面没有点名，走通用勘察。"""
-    clauses = [c.strip() for c in _SPLIT.split(statement) if c.strip()]
+    """题面里点名的子问。规则（确定的，不调模型）：按顿号、逗号、分号、句号、问号切开；一段里有问法的标志，
+    或这一段后面紧跟着问号，就起一个子问；它后面不带标志的段是它的补充，并进去。
+
+    收尾问（值得集成什么）不算子问，那一问每道题都有，从它起后面全不要。收尾问只认提到「值得」的：以「有什么、
+    有哪些」起头并且提到「值得」的一段，或提到「值得我们、值得集成」的一段。「有什么区别、有什么不同」是点名的
+    一问，不截断它后面的子问。
+
+    一问都没有 → 空列表：题面没有点名，走通用勘察。陈述句、命令句、感叹句都不是点名：问号只让它前面紧挨着的
+    那一段算一问，前面别的段不算。"""
+    pieces = _CUT.split(statement)
     out: list[str] = []
-    for c in clauses:
+    for i in range(0, len(pieces), 2):
+        c = pieces[i].strip()
+        if not c:
+            continue
+        sep = pieces[i + 1] if i + 1 < len(pieces) else ""
         f = text.fold(c)
-        if f.startswith(("有什么", "有哪些", "what ")) or "值得我们" in f or "值得集成" in f:
+        closing = f.startswith(_CLOSING) and not any(w in f for w in _COMPARE)
+        if (closing and "值得" in f) or "值得我们" in f or "值得集成" in f:
             break
-        if any(a in f for a in ASK):
+        if any(a in f for a in ASK) or f.startswith(ASK_HEAD) or "？" in sep or "?" in sep:
             out.append(c)
         elif out:
             out[-1] = f"{out[-1]}、{c}"

@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import threading
 from pathlib import Path
@@ -70,6 +71,83 @@ def test_question_marks_decide_the_route_and_fixture_statements_have_none():
     ]
     assert wenti.questions("有什么值得我们集成的做法") == []
     assert len(wenti.questions("、".join(f"第{i}件事怎么做" for i in range(9)))) == wenti.MAX_QUESTIONS
+
+
+def _asked(statement: str) -> list[str]:
+    return [q["text"] for q in wenti.questions(statement)]
+
+
+@pytest.mark.parametrize(
+    "ask",
+    ["是否支持断点续传", "为什么要分两层缓存", "配置在哪里读取", "入口是什么", "哪个模块负责重试", "两种队列有什么区别"]
+    + ["支持流式输出吗", "有没有限流", "用了哪些存储后端", "重试多少次", "分几个阶段", "能否热加载"]
+    + ["why is the cache split in two", "where is the config loaded", "which module retries", "whether it resumes"]
+    + ["what happens on overflow", "does it support streaming", "is the queue bounded", "can it hot reload"],
+)  # fmt: skip
+def test_every_way_of_asking_in_the_table_names_a_question(ask):
+    """问法表里的每一类都认得出点名；以前只认「怎么、如何、怎样、how」，别的问法在第一步就掉到通用勘察去了。"""
+    assert _asked(ask) == [ask]
+    assert _asked(f"分析这个仓库，{ask}，有什么值得我们集成的做法") == [ask]
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "这个仓库用 Rust 写的，支持插件。",  # 纯陈述句
+        "调度器每五秒轮询一次；失败的任务进死信队列",
+        "分析这个仓库的架构，列出主要模块。",  # 命令句
+        "请把它的重试策略整理成一张表",
+        "这个设计太漂亮了！",  # 感叹句
+        "真快！",
+        "This is a scheduler written in Go.",  # 英文陈述句：is、when、can 在句子中间不是问法
+        "Retry when the upstream fails, and log what you can.",
+        "List the modules that are loaded at startup",
+    ],
+)
+def test_plain_statements_commands_and_exclamations_name_no_question(statement):
+    """防误报：寻常的话不是点名，照旧走通用勘察。"""
+    assert _asked(statement) == []
+
+
+def test_a_question_mark_makes_only_the_clause_right_before_it_a_question():
+    assert _asked("缓存分两层。淘汰策略？") == ["淘汰策略"]  # 没有问法的词，问号也算一问；前面的陈述句不算
+    assert _asked("它用了两层缓存，淘汰策略？超时又是多少？") == ["淘汰策略", "超时又是多少"]
+    assert _asked("the eviction policy? and the timeout?") == ["the eviction policy", "the timeout"]
+    assert _asked("淘汰策略！") == []
+
+
+def test_only_a_clause_about_what_is_worth_taking_closes_the_questions():
+    """收尾问只认提到「值得」的。「有什么区别」是点名的一问，不再把它后面的子问一起截掉。"""
+    got = _asked("两种队列有什么区别，各自在哪里用，丢消息时怎么办？有什么值得我们集成的做法，怎么集成")
+    assert got == ["两种队列有什么区别", "各自在哪里用", "丢消息时怎么办"]
+    assert _asked("有什么区别？有哪些不同的实现？") == ["有什么区别", "有哪些不同的实现"]
+    assert _asked("有哪些存储后端，怎么选") == ["有哪些存储后端", "怎么选"]  # 以「有哪些」起头而没提「值得」：是一问
+    for closing in ("有什么值得我们集成的做法", "有哪些值得借鉴的地方", "哪些设计值得我们学", "这里面值得集成的是什么"):
+        assert _asked(closing) == [] and _asked(f"重试怎么做，{closing}，为什么") == ["重试怎么做"]
+
+
+# 起点轮 15 道题上识别规则改前改后的对照：题号、随题备好的子问数、改前认出的子问数、改后认出的子问数。
+# 只有题号与个数，题面不进仓库。改前七道题一问都认不出（走通用勘察），改后没有；认出的个数与随题的子问数
+# 相同的，改前一道，改后九道。
+QIDIAN = {
+    "S0-q01": (3, 1, 4), "S0-q02": (3, 0, 4), "S0-q03": (3, 0, 3), "S0-q04": (3, 1, 3), "S0-q05": (3, 0, 3),
+    "S0-q06": (3, 0, 3), "S0-q07": (2, 2, 4), "S0-q08": (3, 0, 4), "S0-q09": (3, 1, 3), "S0-q10": (3, 1, 4),
+    "S0-q11": (4, 1, 4), "S0-q12": (3, 1, 3), "S0-q13": (2, 0, 2), "S0-q14": (3, 0, 3), "S0-q15": (3, 1, 4),
+}  # fmt: skip
+
+
+def test_the_fifteen_starting_round_questions_before_and_after():
+    """对照表自己对得上账；题集文件在手边时（环境变量 `FENJUE_QIDIAN_QUESTIONS` 指着它），拿现在的规则逐题再数一遍。
+    题集不在仓库里，持续集成里只核表；逐题那一半在有题集的机器上跑。"""
+    assert len(QIDIAN) == 15 and all(after <= wenti.MAX_QUESTIONS for _, _, after in QIDIAN.values())
+    assert [sum(not row[i] for row in QIDIAN.values()) for i in (1, 2)] == [7, 0]  # 认不出点名的题数
+    assert [sum(row[i] == row[0] for row in QIDIAN.values()) for i in (1, 2)] == [1, 9]  # 个数与随题的子问数相同
+    assert all(after >= before for _, before, after in QIDIAN.values())  # 没有一道题改后认出的更少
+    path = os.environ.get("FENJUE_QIDIAN_QUESTIONS")
+    if path:
+        doc = json.loads(Path(path).read_text(encoding="utf-8"))
+        got = {str(q["id"]): len(wenti.questions(str(q["text"]))) for q in doc["questions"]}
+        assert got == {k: after for k, (_, _, after) in QIDIAN.items()}
 
 
 def test_a_statement_without_questions_replays_the_old_recording_and_says_so(tmp_path):
