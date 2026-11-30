@@ -142,7 +142,7 @@ export function ExecGraph({ data, vm, seq, live, onLocate }: { data: TraceData; 
                 {selNode.entry.dur !== undefined && selNode.entry.dur !== null && <span>耗时 {dur(selNode.entry.dur)}</span>}
                 {selNode.entry.cost && <span>花费 {usd(selNode.entry.cost.usd_milli)}</span>}
               </p>
-              <div className="xg-body-d"><EntryBody x={selNode.entry} h={{ onEvidence: setEv, pendingScope: new Set(vm.todo.filter((t) => t.why === "scope_request").map((t) => t.target)), expandAll: true }} open /></div>
+              <div className="xg-body-d"><EntryBody x={selNode.entry} h={{ onEvidence: setEv, pendingScope: new Set(vm.todo.filter((t) => t.why === "scope_request").map((t) => t.target)) }} /></div>
               <div className="xg-acts">
                 <button type="button" className={btnClass("bare", "sm")} data-action="xg-locate" onClick={() => onLocate(selNode.entry.key)}>在过程里定位</button>
                 <button type="button" className={btnClass("bare", "sm")} onClick={() => setSel(null)}>收起</button>
