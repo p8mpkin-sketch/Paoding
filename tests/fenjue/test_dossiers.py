@@ -140,6 +140,8 @@ def test_grade_history_matches_the_verdicts():
     """品阶史里带档号的每一阶，都是那份档裁决的品阶；只追加（test_fenjue 另核 0..jie 连续）。"""
     ds = dossiers()
     assert lh.check_history(gongfa(), ds) == []  # 每一行都指向一份裁决；过了试火划线的指向带试火记录的炼档
+    kept = {p.stem: load(p) for p in sorted((DOSSIERS / "records").glob("*.json"))}  # 试火记录的原件
+    assert lh.recheck_history(gongfa(), ds, kept) == []  # 后一半：要试火的炼档拿原件重算，结局与裁决对得上
     for h in gongfa()["history"]:
         if "dossier" in h:
             d = ds.get(h["dossier"])
