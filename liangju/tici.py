@@ -63,6 +63,9 @@ class Attempt:
     gongfa: str | None = None  # 开题时的功法摘要
     settings: str | None = None  # 开题时的设置摘要
     own: dict[str, Any] = field(default_factory=dict)
+    # 试火台到时限去停这道题的经过（asked、why、result、detail、seconds、late_delivery）。没到时限就交付的题次没有
+    # 这一栏。result 是 failed 时这道题可能还在跑：`cost_is_floor` 为真，花费是提交关题那一刻读到的数，只是下限
+    stop: dict[str, Any] | None = None
     answer: str | None = None  # 不写进 attempt.json，单独放 answer.md
 
     @property
@@ -109,6 +112,8 @@ def save(root: Path, a: Attempt) -> Path:
     d = root / "attempts" / a.arm / a.question / str(a.rep)
     doc = asdict(a)
     doc.pop("answer")
+    if doc["stop"] is None:
+        doc.pop("stop")
     doc["v"] = 1
     doc["has_answer"] = a.answer is not None
     write_json(d / "attempt.json", doc)

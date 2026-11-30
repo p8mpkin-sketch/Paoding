@@ -197,6 +197,29 @@ def test_summary_carries_no_content(tmp_path, monkeypatch):
     assert "## 批次头" in md and "## 成对比较" in md and "盲判三段的版本" in md
 
 
+def test_stops_are_counted_and_failed_ones_are_named_without_the_raw_words(tmp_path, monkeypatch):
+    """到时限去停的、中止时去停的各几个；停失败的报题次、实例、题号与哪一种，实例回的原话不进汇总。"""
+    atts = [attempt("B", "q1", 1, GOOD), attempt("B2", "q1", 1, None, status="watchdog")]
+    bdir, qpath = judged(tmp_path, monkeypatch, atts)
+    assert huizong.build(bdir, qpath)["量具自检"]["到时限去停的题次数"] == 0  # 没有 stops.json 的旧批次照常
+    row = {"arm": "B2", "question": "q1", "rep": 1, "instance": "http://127.0.0.1:8200", "late_delivery": False}
+    write_json(
+        bdir / "stops.json",
+        [
+            {**row, "key": "B/q1/2", "pid": "t-a", "why": "watchdog", "result": "stopped", "failure": None},
+            {**row, "key": "B2/q1/1", "pid": "t-b", "why": "watchdog", "result": "failed", "failure": "refused"}
+            | {"detail": "关题被拒：SENTINEL 原话"},
+            {**row, "key": "B2/q1/2", "pid": "t-c", "why": "total-cap", "result": "stopped", "failure": None},
+        ],
+    )
+    check = huizong.build(bdir, qpath)["量具自检"]
+    assert check["到时限去停的题次数"] == 2 and check["试火中止时去停的在途题次数"] == 1
+    (failed,) = next(v for k, v in check.items() if k.startswith("停失败的题次"))
+    assert failed == "B2/q1/1（实例 http://127.0.0.1:8200，题号 t-b）：关题被拒"
+    assert huizong.main(["--batch", str(bdir), "--questions", str(qpath)]) == 0
+    assert "SENTINEL" not in (bdir / "summary.md").read_text(encoding="utf-8")
+
+
 def test_unregistered_arm_and_empty_batch_are_refused(tmp_path, monkeypatch):
     bdir, qpath = judged(tmp_path, monkeypatch, [attempt("B", "q1", 1, GOOD)])
     write_json(bdir / "batch.json", {**read_json(bdir / "batch.json"), "arms": {"B2": ARMS["B2"]}})
