@@ -7,7 +7,8 @@
     python -m liangju.shihuotai run --batch <批次目录> --questions questions.json --config <引擎用的配置文件> \\
         --instance <地址>,<数据目录>[,<令牌文件>] [--arm F=<地址>,<数据目录>[,<令牌文件>]]... \\
         [--yuanxing yuanxing.json] [--reuse B=<来源批次目录>@<功法摘要>]... \\
-        [--judge judge.json] [--mode dry_run|formal] [--usd 20] [--watchdog-s 秒]
+        [--judge judge.json] [--mode dry_run|formal] [--usd 20] [--total-usd 总额] [--watchdog-s 秒] \\
+        [--limit-usd F=<美元>]
     python -m liangju.shihuotai record --batch <批次目录> --questions questions.json --plan plan.json \\
         --out record.json [--reading 维名=统计]...
 
@@ -29,10 +30,12 @@
 **跑的时候核对。** 每个题次读回的模型标识要与登记的相同：不同的那个题次作废、重跑一次；重跑仍然不同，整条臂
 不符，试火中止。每个题次有看门狗的时限（批次头里的，没有计划时用 `--watchdog-s`）：到了记「看门狗」，这个题次
 不过线。带计划的批次有总花费上限：各题次的花费加起来到了上限，不再开新的题次，试火中止，结局未判。
+没有计划的批次可以用 `--total-usd` 给一个总额，到了同样不再开新的题次。
 
 **金丝雀（9.3）。** 档号写作 canary 的计划登记出来的批次是金丝雀的批次：只有它可以换一个臂名来复用
 （`--reuse F:B1=…` 安慰剂的合火复用同火对照，`--reuse A0:B=…` 封顶的原形臂拿本火充当）。`record --reading
-维名=统计` 把试火台自己算得出的各臂读数写进记录；记录里的 `bench` 是这一版试火台的标识。
+维名=统计` 把试火台自己算得出的各臂读数写进记录；记录里的 `bench` 是这一版试火台的标识。`--limit-usd 臂名=美元`
+把一条臂每个题次的预算单独压低（封顶那一只的限制），也只有金丝雀的批次可以。
 
 **复用（4.6，N11）。** `--reuse 臂=来源批次目录@摘要`：这条臂不跑，从来源批次搬题次记录。我们自己的臂按「功法
 摘要、题集摘要、模型」三样核，原形臂按「对象版本、题集摘要、模型」核（`@` 后面给现在的功法摘要或对象版本）：
@@ -59,7 +62,7 @@ import time
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -281,6 +284,7 @@ class Bench:
     usd_milli: int
     total_cap: int | None
     mode: str
+    limits: dict[str, int] = field(default_factory=dict)  # 臂名 → 这条臂每个题次的预算（毫美元）；只有金丝雀的批次有
 
     @property
     def run_arms(self) -> list[str]:
@@ -401,6 +405,22 @@ def preflight(a: argparse.Namespace) -> Bench:
         raise Refused("带计划的批次，每个题次的花费上限用计划里的，不另给 --usd")
     watchdog = batch.get("watchdog_s") or (float(a.watchdog_s) if a.watchdog_s else DEFAULT_WATCHDOG_S)
     per = caps.get("per_question_usd_milli") or int(float(a.usd or DEFAULT_USD) * 1000)
+    total = caps.get("total_usd_milli")
+    if getattr(a, "total_usd", None):
+        if planned:
+            raise Refused("带计划的批次，总花费上限用计划里的，不另给 --total-usd")
+        total = int(float(a.total_usd) * 1000)
+        if total <= 0:
+            raise Refused("--total-usd 要是正数")
+    limits: dict[str, int] = {}
+    for name, usd in _pairs(getattr(a, "limit_usd", None), "--limit-usd").items():
+        if not batch.get("canary"):
+            raise Refused("--limit-usd（单给一条臂压低每个题次的预算）只许金丝雀的批次用")
+        if name not in instances:
+            raise Refused(f"--limit-usd 里的 {name} 不是这一批要跑的、我们自己的臂")
+        limits[name] = int(float(usd) * 1000)
+        if not 0 < limits[name] < per:
+            raise Refused(f"--limit-usd {name}：要是正数，并且低于这一批每个题次的上限（{per} 毫美元）")
     if a.judge:  # 盲判的门在花钱之前过：模型与各臂不同、与计划登记的相同、自检记录合格
         cfg = JudgeModel.load(read_json(Path(a.judge)))
         if cfg.name in {str(x.get("model") or "") for x in arms.values()}:
@@ -419,8 +439,9 @@ def preflight(a: argparse.Namespace) -> Bench:
         reuse,
         float(watchdog),
         int(per),
-        caps.get("total_usd_milli"),
+        total,
         a.mode,
+        limits,
     )
 
 
@@ -460,7 +481,8 @@ class Runner:
             data = self.archives[job.question]
         began = time.monotonic()
         if not any(e.get("kind") == "open_problem" for e in self._events_or_none(inst, pid)):
-            open_problem(inst, pid, str(q["text"]), data, self.b.usd_milli, self.b.mode)
+            usd_milli = self.b.limits.get(job.arm, self.b.usd_milli)
+            open_problem(inst, pid, str(q["text"]), data, usd_milli, self.b.mode)
         state = wait(inst, pid, self.b.watchdog_s, self.halt)
         row = {"pid": pid, "state": state, "seconds": round(time.monotonic() - began, 1)}
         if state == "halted":
@@ -557,7 +579,7 @@ class Runner:
             self.spent += att.cost_usd_milli
             over = self.b.total_cap is not None and self.spent >= self.b.total_cap
         if over:
-            self.abort(f"花费合计 {self.spent} 毫美元到了计划登记的总上限 {self.b.total_cap}：账说停，试火中止")
+            self.abort(f"花费合计 {self.spent} 毫美元到了总上限 {self.b.total_cap}：账说停，试火中止")
 
     def run(self, jobs: list[Job], parallel: int) -> None:
         with ThreadPoolExecutor(max_workers=max(1, parallel)) as pool:
@@ -748,6 +770,8 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--jobs", default=4, help="盲判并行几路")
     r.add_argument("--mode", default="dry_run")
     r.add_argument("--usd", help="没有计划的批次：每个题次的预算（美元）")
+    r.add_argument("--total-usd", help="没有计划的批次：这一轮的总花费上限（美元），到了就不再开新的题次")
+    r.add_argument("--limit-usd", action="append", help="金丝雀的批次：臂名=<美元>，这条臂每个题次的预算压到这么低")
     r.add_argument("--watchdog-s", help="没有计划的批次：每个题次的时限（秒）")
     c = sub.add_parser("record", help="带计划的批次：写出试火记录")
     for name in ("batch", "questions", "plan", "out"):

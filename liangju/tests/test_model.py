@@ -3,11 +3,13 @@
 import json
 import threading
 import time
+import types
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 from lj_rig import CANARY
 
+from liangju import model
 from liangju.common import Refused
 from liangju.model import TOOLS, HttpClient, JudgeModel, Ledger, ModelError, Toolbox, ToolCall, with_tools
 
@@ -152,7 +154,7 @@ def test_bad_endpoint_answers_are_model_errors(server, monkeypatch):
         }
     )
     with pytest.raises(ModelError):
-        HttpClient(dead, timeout=2, pause=0).chat("s", [{"role": "user", "text": "u"}])
+        HttpClient(dead, timeout=2, pause=0.01, retry_for=0.2).chat("s", [{"role": "user", "text": "u"}])
 
 
 def test_registration_and_key(server, monkeypatch):
@@ -244,7 +246,7 @@ STREAMS = {"anthropic": A_STREAM, "openai": O_STREAM}
 
 
 def quick(server, wire, **kw):
-    return HttpClient(cfg(server, wire), pause=0, **kw)
+    return HttpClient(cfg(server, wire), **{"pause": 0.01, "retry_for": 5.0, **kw})
 
 
 def ask(client):
@@ -286,7 +288,7 @@ def test_waiting_on_the_network_has_its_own_short_limit_and_is_retried(server, m
     assert time.monotonic() - began < 3 and client.network_retries == 1 and len(server["seen"]) == 2
     server["replies"] = [[*stream[:2], 5]] * 2  # 每次都挂住：试够了才算没做成，错误里带试了几次
     with pytest.raises(ModelError, match="等网络超过了 0.3 秒") as e:
-        ask(quick(server, wire, idle=0.3, retries=1))
+        ask(quick(server, wire, idle=0.3, retry_for=0.45))
     assert (e.value.network, e.value.tries, e.value.final) == (True, 2, True)
 
 
@@ -300,7 +302,7 @@ def test_a_model_that_writes_slowly_is_not_a_network_wait_but_the_whole_call_sti
     assert ask(client).text == "查一下" and client.network_retries == 0
     server["replies"] = [[": ping", 0.1] * 100]  # 一直有字节来，但整次调用有上限
     with pytest.raises(ModelError, match="整次调用超过了 0.5 秒的上限"):
-        ask(quick(server, "anthropic", timeout=0.5, idle=0.3, retries=0))
+        ask(quick(server, "anthropic", timeout=0.5, idle=0.3, retry_for=0))
 
 
 def test_which_errors_are_retried_and_which_are_not(server, monkeypatch):
@@ -311,6 +313,12 @@ def test_which_errors_are_retried_and_which_are_not(server, monkeypatch):
         assert ask(client).text == "查一下" and client.network_retries == 1
     for wire, half in (("anthropic", A_STREAM[:-1]), ("openai", O_STREAM[:4])):  # 回答收到一半：重试
         server["replies"], server["seen"][:] = [list(half), list(STREAMS[wire])], []
+        client = quick(server, wire)
+        assert ask(client).text == "查一下" and client.network_retries == 1
+    for wire in ("anthropic", "openai"):  # 一行收到一半就断了：也是回答只收到一半，重试，不算「回的不是 JSON」
+        whole = STREAMS[wire]
+        cut = "data: " + json.dumps(whole[1], ensure_ascii=False)[:-7]
+        server["replies"], server["seen"][:] = [[whole[0], cut], list(whole)], []
         client = quick(server, wire)
         assert ask(client).text == "查一下" and client.network_retries == 1
     busy = {"type": "error", "error": {"type": "overloaded_error", "message": "忙"}}
@@ -325,7 +333,40 @@ def test_which_errors_are_retried_and_which_are_not(server, monkeypatch):
     with pytest.raises(ModelError):
         ask(quick(server, "anthropic"))
     assert len(server["seen"]) == 1
-    server["replies"] = [503] * 4  # 一直不行：试 1 + RETRIES 次
+    server["replies"] = [503] * 200  # 一直不行：试到时间的上限才放弃
+    began = time.monotonic()
     with pytest.raises(ModelError) as e:
-        ask(quick(server, "anthropic"))
-    assert e.value.tries == 4 and e.value.final
+        ask(quick(server, "anthropic", retry_for=0.5, pause=0.02))
+    assert e.value.tries >= 4 and e.value.final and 0.5 <= time.monotonic() - began < 3
+
+
+def test_retries_are_capped_by_time_not_by_count_even_for_errors_that_come_back_at_once(monkeypatch):
+    """解析不了域名、连接被拒这样立刻报错的，也要等到同一个上限：端点坏上几分钟，不能十来秒就放弃。"""
+    monkeypatch.setenv("LIANGJU_TEST_KEY", "sk-test")
+    dead = JudgeModel.load(
+        {"name": "m", "version": "v", "wire": "openai", "url": "http://127.0.0.1:1", "key_env": "LIANGJU_TEST_KEY",
+         "max_tokens": 64}
+    )  # fmt: skip
+    began = time.monotonic()
+    with pytest.raises(ModelError) as e:  # 真的连一个没人听的端口：立刻被拒
+        HttpClient(dead, retry_for=1.0, pause=0.02).chat("s", [{"role": "user", "text": "u"}])
+    assert e.value.network and e.value.final and e.value.tries >= 5 and 1.0 <= time.monotonic() - began < 4
+
+    # 缺省的上限是几分钟。用假的钟走一遍：每次立刻报错，一共等到 RETRY_FOR 秒，两次之间越等越久、至多 PAUSE_MAX
+    now, slept = [0.0], []
+
+    def sleep(seconds: float) -> None:
+        slept.append(seconds)
+        now[0] += seconds
+
+    def refused(*a, **kw):
+        raise ModelError("解析不了域名", network=True)
+
+    monkeypatch.setattr(model, "time", types.SimpleNamespace(monotonic=lambda: now[0], sleep=sleep))
+    client = HttpClient(dead)
+    monkeypatch.setattr(client, "_once", refused)
+    with pytest.raises(ModelError) as e:
+        client.chat("s", [{"role": "user", "text": "u"}])
+    assert model.RETRY_FOR >= 180 and sum(slept) == pytest.approx(model.RETRY_FOR)
+    assert slept[:5] == [2.0, 4.0, 8.0, 16.0, 30.0] and max(slept) == model.PAUSE_MAX
+    assert e.value.tries == len(slept) + 1 == client.network_retries + 1

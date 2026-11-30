@@ -356,7 +356,10 @@ def test_selfcheck_tells_not_done_from_judged_wrong_and_names_the_cap(tmp_path, 
         "stage": "pandu",
         "why": doc["results"][name]["why"],
         "seconds": doc["results"][name]["seconds"],
+        "search_timeouts": None,  # 没做成的样本不知道搜索超时了几次：不记 0
     }
+    done = [r for n, r in doc["results"].items() if n != name]
+    assert done and all(r["search_timeouts"] == 0 for r in done)  # 判了的样本各记各的
     assert "第 1 次到输出上限、第 2 次到输出上限" in doc["results"][name]["why"]
     assert f"{name}：没做成（判读：到输出上限，当时的输出上限 4096）" in said and "判错" not in said.split("其中")[0]
     assert "其中 1 份是没做成，不是判错；没做成不算通过" in said and "自检没有通过" in said

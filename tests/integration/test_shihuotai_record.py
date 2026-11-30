@@ -194,3 +194,34 @@ def test_an_outcome_counts_only_when_all_three_were_right_for_this_version_of_th
     assert lh.canaries_lacking("st-另一版", right)[0].startswith("安慰剂：没有对着这一版试火台")
     wrong = lh.bench_canary("退步", BIRD_PLAN, record)  # 判过几次的，有一次判错就算错
     assert lh.canaries_lacking(bench, [*right, wrong]) == ["退步：判错了"]
+
+
+def test_the_gate_judges_again_and_does_not_take_the_word_of_the_result_file(tmp_path):
+    """门不信结果文件里的 ok：拿文件带着的计划与记录自己再判一次。"""
+    record = bird_record(tmp_path, "bird", SAME)
+    bad = bird_record(tmp_path, "bad", {**SAME, "F": 0})
+    right = [
+        lh.bench_canary("安慰剂", BIRD_PLAN, record),
+        lh.bench_canary("退步", BIRD_PLAN, bad),
+        lh.bench_canary("封顶", BIRD_PLAN, bad),
+    ]
+    bench = record["bench"]
+    bare = [{k: r[k] for k in ("kind", "name", "bench", "ok")} for r in right]  # 手写的四栏：不是核对命令写出的
+    assert all("没有带判过的计划与记录" in why for why in lh.canaries_lacking(bench, bare))
+    assert len(lh.canaries_lacking(bench, bare)) == 3
+    forged = {**lh.bench_canary("退步", BIRD_PLAN, record), "ok": True}  # 判错的那份把 ok 改成了对
+    assert lh.canaries_lacking(bench, [right[0], forged, right[2]]) == ["退步：判错了"]
+    swapped = {**right[1], "record": record}  # 换了一份记录进去：与文件里写的摘要对不上
+    assert "对不上" in lh.canaries_lacking(bench, [right[0], swapped, right[2]])[0]
+    broken = {**right[2], "plan": {**BIRD_PLAN, "seed": "改过"}}  # 带的计划不是记录照着跑的那一份
+    assert "重判不了" in lh.canaries_lacking(bench, [*right[:2], broken])[0]
+
+
+def test_the_capped_canary_also_needs_the_capped_fire_not_to_be_taken(tmp_path):
+    """封顶判对：原形门未过，并且结局是并火或反噬。合火胜过本火、只是输给原形的那种局面（不及原形）不算这只判对。"""
+    ahead = bird_record(tmp_path, "ahead", {"B": 0, "B1": 0, "F": 2, "A0": 4})
+    got = lh.bench_canary("封顶", BIRD_PLAN, ahead)
+    assert (got["gate"], got["outcome"], got["ok"]) == ("failed", "buji", False)
+    near = bird_record(tmp_path, "near", {**SAME, "F": 3})  # 只落后一个题次：没有超过噪声底，门看不出
+    got = lh.bench_canary("封顶", BIRD_PLAN, near)
+    assert (got["gate"], got["ok"]) == ("passed", False)

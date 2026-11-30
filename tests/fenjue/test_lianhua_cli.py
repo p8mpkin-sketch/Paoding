@@ -221,32 +221,67 @@ def test_the_commands_carry_the_trial_plan_and_record(cli, tmp_path):
     }  # fmt: skip
     (tmp_path / "record.json").write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
     assert mod.main(["ronghuo", no, "--set", "结论可追率:F=1"]) == 2  # 手填的入口关掉了
-    # 三只金丝雀要对着记录里那一版试火台都判对过，才出结局（现行设计 9.3）
+    # 三只金丝雀要对着记录里那一版试火台都判对过，才出结局（现行设计 9.3）。门自己重判，不信结果文件里的 ok
     birds = tmp_path / "canaries"
     birds.mkdir()
     canaries = ["--canaries", str(birds)]
+    rec = ["--record", str(tmp_path / "record.json")]
+    arm = {"what": "…", "model": "m-main", "version": "v1"}
+    bird_plan = {
+        "dossier": "canary", "arms": dict.fromkeys(("B", "B1", "F", "A0"), arm),
+        "judge": {"model": "m-judge", "version": "v1", "prompts": "p@1"},
+        "questions": {"set": "S1", "digest": "q" * 64, "count": 2},
+        "caps": {"per_item_usd_milli": 30, "total_usd_milli": 9999},
+    }  # fmt: skip
+    (tmp_path / "bird-plan.json").write_text(json.dumps(bird_plan, ensure_ascii=False), encoding="utf-8")
 
-    def bird(name: str, bench: str = record["bench"], ok: bool = True) -> None:
-        doc = {"kind": "bench-canary", "name": name, "bench": bench, "ok": ok}
-        (birds / f"{name}.json").write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+    def bird(name: str, f: int, bench: str = record["bench"]) -> int:
+        """跑一次核对命令。合火过线 f 个题次（一共 4 个），别的臂全过。"""
+        n = {"B": 4, "B1": 4, "F": f, "A0": 4}
+        its = [
+            {"arm": a, "q": q, "run": r, "passed": i < n[a], "cost_usd_milli": 10, "task": f"{a}{q}{r}", "log_head": "h"}  # noqa: E501
+            for a in n for i, (q, r) in enumerate((q, r) for q in ("q1", "q2") for r in (1, 2))
+        ]  # fmt: skip
+        doc = {
+            "plan_hash": shihuo.digest(bird_plan), "purpose": "判定", "status": "complete",
+            "arms": {a: {"digest": "d", "model": "m-main", "version": "v1"} for a in n},
+            "questions": {"set": "S1", "digest": "q" * 64}, "judge": bird_plan["judge"], "items": its,
+            "readings": {lh.BENCH_CANARY_NATIVE: n}, "cost": {"total_usd_milli": 160}, "bench": bench,
+        }  # fmt: skip
+        (tmp_path / "bird-record.json").write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+        argv = ["canary", "--name", name, "--plan", str(tmp_path / "bird-plan.json")]
+        try:
+            return int(
+                mod.main([*argv, "--record", str(tmp_path / "bird-record.json"), "--out", str(birds / f"{name}.json")])
+            )
+        except SystemExit as e:  # 判错：退出码 1，结果照样写下
+            return int(e.code or 0)
 
-    assert mod.main(["ronghuo", no, "--record", str(tmp_path / "record.json")]) == 2  # 没给金丝雀的结果
-    bird("安慰剂")
-    bird("退步")
-    assert mod.main(["ronghuo", no, "--record", str(tmp_path / "record.json"), *canaries]) == 2  # 少一只
-    bird("封顶", bench="st-ffffffffffffffff")
-    assert mod.main(["ronghuo", no, "--record", str(tmp_path / "record.json"), *canaries]) == 2  # 对的是另一版试火台
-    bird("封顶", ok=False)
-    assert mod.main(["ronghuo", no, "--record", str(tmp_path / "record.json"), *canaries]) == 2  # 判错了
-    bird("封顶")
-    run(mod, "ronghuo", no, "--record", tmp_path / "record.json", *canaries)
+    def refused() -> bool:
+        return bool(mod.main(["ronghuo", no, *rec, *canaries]) == 2)
+
+    assert mod.main(["ronghuo", no, *rec]) == 2  # 没给金丝雀的结果
+    for name in lh.BENCH_CANARIES:  # 手写的四栏文件，不是核对命令写出来的：不放行
+        hand = {"kind": "bench-canary", "name": name, "bench": record["bench"], "ok": True}
+        (birds / f"{name}.json").write_text(json.dumps(hand, ensure_ascii=False), encoding="utf-8")
+    assert refused()
+    assert bird("安慰剂", 4) == 0 and bird("退步", 0) == 0
+    assert refused()  # 封顶那一份还是手写的
+    assert bird("封顶", 0, bench="st-ffffffffffffffff") == 0
+    assert refused()  # 对的是另一版试火台
+    assert bird("封顶", 4) == 1  # 该量出差别的地方没有量出来：判错
+    assert refused()
+    wrong = json.loads((birds / "封顶.json").read_text(encoding="utf-8"))
+    (birds / "封顶.json").write_text(json.dumps({**wrong, "ok": True}, ensure_ascii=False), encoding="utf-8")
+    assert refused()  # 把文件里的 ok 改成对的也没有用：门自己重判
+    assert bird("封顶", 0) == 0
+    run(mod, "ronghuo", no, *rec, *canaries)
     d = json.loads((dossiers / f"{no}-result-first.json").read_text(encoding="utf-8"))
     assert (
-        d["trial_record"]["canaries"]["bench"] == record["bench"] and len(d["trial_record"]["canaries"]["results"]) == 3
+        d["trial_record"]["canaries"]["bench"] == record["bench"] and len(d["trial_record"]["canaries"]["records"]) == 3
     )
     assert d["outcome_proposed"] == "helian" and d["yuanxing_gate"]["state"] == "unjudged"  # 没有原形臂：最高合炼
     assert mod.main(["jue", no, "--by", "cz", "--outcome", "helian"]) == 2  # 没给记录
-    rec = ["--record", str(tmp_path / "record.json")]
     assert mod.main(["jue", no, "--by", "cz", "--outcome", "huolian", *rec, *canaries]) == 2
     assert mod.main(["jue", no, "--by", "cz", "--outcome", "helian", *rec]) == 2  # 定阶之前再核一次金丝雀
     run(mod, "jue", no, "--by", "cz", "--outcome", "helian", *rec, *canaries, "--date", "2026-11-28")

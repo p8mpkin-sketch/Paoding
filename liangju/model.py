@@ -117,8 +117,12 @@ class Client(Protocol):
 
 IDLE = 60.0  # 等网络的上限（秒）：连上端点、等到应答头、两次收到字节之间，各自至多等这么久
 TOTAL = 600.0  # 整次调用的上限（秒）：模型慢慢写也算在内，到了就断开
-RETRIES = 3  # 网络层的错误再试几次（之间等 PAUSE、2×PAUSE……秒）
+# 网络层的错误重试到什么时候：按时间，不按次数。从这一次调用开始算，过了 RETRY_FOR 秒还不行才放弃。立刻报错的
+# 错误（解析不了域名、连接被拒）与卡住半天才报的错误（握手不回）等的是同一个上限：端点坏上几分钟是常事，十来秒
+# 就放弃会把一整份样本记成没做成。两次之间等 PAUSE、2×PAUSE、4×PAUSE……秒，至多 PAUSE_MAX 秒
+RETRY_FOR = 300.0
 PAUSE = 2.0
+PAUSE_MAX = 30.0
 RETRY_STATUS = frozenset({408, 425, 429, 500, 502, 503, 504, 529})  # 这些状态码算网络层的错误，重试
 
 
@@ -220,8 +224,10 @@ class HttpClient:
     """直接连登记的端点。回答按流式收（`stream`）：两次收到字节之间的间隔才是「等网络」，与模型本身写得慢分得开。
 
     三个时间：等网络的上限 `idle`（连上端点、等到应答头、两次收到字节之间，各自至多这么久）；整次调用的上限
-    `timeout`（模型慢慢写也算在内）。网络层的错误在这里重试 `retries` 次，之间等 `pause`、2×`pause`……秒；
-    4xx（限流与请求超时除外）与应答形状不对的不重试。重试了几次记在 `network_retries` 上。端点不认流式、照旧
+    `timeout`（模型慢慢写也算在内）。网络层的错误在这里重试，按时间不按次数：从这次调用开始算，`retry_for` 秒之内
+    出了网络层的错误就等一等再试（等 `pause`、2×`pause`、4×`pause`……秒，至多 `PAUSE_MAX`，也不等过那个上限），
+    过了还不行才放弃；`retry_for` 给 0 就是不重试。4xx（限流与请求超时除外）与应答形状不对的不重试。
+    重试了几次记在 `network_retries` 上。端点不认流式、照旧
     一次回一个 JSON 对象的，也照常读。"""
 
     def __init__(
@@ -230,10 +236,10 @@ class HttpClient:
         timeout: float = TOTAL,
         *,
         idle: float = IDLE,
-        retries: int = RETRIES,
+        retry_for: float = RETRY_FOR,
         pause: float = PAUSE,
     ) -> None:
-        self.cfg, self.timeout, self.idle, self.retries, self.pause = cfg, timeout, idle, retries, pause
+        self.cfg, self.timeout, self.idle, self.retry_for, self.pause = cfg, timeout, idle, retry_for, pause
         key = os.environ.get(cfg.key_env, "")
         if not key:
             raise Refused(f"环境变量 {cfg.key_env} 里没有密钥：盲判不启动")
@@ -265,7 +271,10 @@ class HttpClient:
                         if data == b"[DONE]":
                             finished = True
                         elif data:
-                            got = json.loads(data)
+                            try:
+                                got = json.loads(data)
+                            except ValueError:  # 流里有一行没有收全（连接在一行的半中间断了）：与回答只收到一半同一种
+                                raise ModelError("回答只收到一半：流里有一行没有收全", network=True) from None
                             if isinstance(got, dict):
                                 events.append(got)
                     elif not events and not line.startswith((b"event:", b":", b"id:", b"retry:")):
@@ -289,17 +298,20 @@ class HttpClient:
         return doc
 
     def chat(self, system: str, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None = None) -> Turn:
-        """一次调用。网络层的错误重试；试够了还不行，抛出去的错误带着一共试了几次。"""
-        for attempt in range(self.retries + 1):
+        """一次调用。网络层的错误重试到 `retry_for` 秒；到了还不行，抛出去的错误带着一共试了几次。"""
+        give_up = time.monotonic() + self.retry_for
+        attempt = 0
+        while True:
+            attempt += 1
             try:
                 return self._once(system, messages, tools)
             except ModelError as e:
-                if not e.network or attempt == self.retries:
-                    raise ModelError(str(e), network=e.network, tries=attempt + 1, final=True) from None
+                left = give_up - time.monotonic()
+                if not e.network or left <= 0:
+                    raise ModelError(str(e), network=e.network, tries=attempt, final=True) from None
                 with self._lock:
                     self.network_retries += 1
-                time.sleep(self.pause * (attempt + 1))
-        raise AssertionError("走不到这里")
+                time.sleep(min(self.pause * 2 ** (attempt - 1), PAUSE_MAX, left))
 
     def _once(self, system: str, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None = None) -> Turn:
         return (
