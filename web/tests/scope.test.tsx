@@ -80,12 +80,15 @@ describe("扩权卡", () => {
     expect(await asks(r)).not.toContain(q9);
   });
 
-  it("拒绝要写理由；只可上调：申请里最高档以下的选项不出现", async () => {
+  it("拒绝要写理由；风险表里没有的地址：可标 r1 或 r2，缺省选中 r2，r0 不出现", async () => {
     const r = rig();
     const [mirror] = await asks(r);
     const { container } = card(r, mirror);
     await waitFor(() => expect(container.querySelector('[data-action="deny"]')).not.toBeNull());
-    expect([...container.querySelector<HTMLSelectElement>('[data-action="risk"]')!.options].map((o) => o.value)).toEqual(["r2"]);
+    const sel = container.querySelector<HTMLSelectElement>('[data-action="risk"]')!;
+    expect([...sel.options].map((o) => o.value)).toEqual(["r1", "r2"]);
+    expect(sel.value).toBe("r2");
+    expect(container.querySelector("[data-risk-label]")!.textContent).toContain("由你标注");
     const deny = container.querySelector<HTMLButtonElement>('[data-action="deny"]')!;
     expect(deny.disabled).toBe(true);
     fireEvent.change(container.querySelector(".deny textarea")!, { target: { value: "镜像不可信" } });
@@ -95,6 +98,31 @@ describe("扩权卡", () => {
     expect(after.display.decision).toMatchObject({ decision: "deny", reason: { value: "镜像不可信" } });
   });
 
+  it("风险表里没有的地址，批准的人标成 r1：提交带 risk，规则按 r1 进范围；标 r0 服务端拒", async () => {
+    const r = rig();
+    const [mirror] = await asks(r);
+    const before = await r.api.card<ScopeCardFields, ScopeDisplay>(PID, "scope", mirror);
+    expect(before.display.risk_rows).toEqual([null]);
+    expect(before.display.risk_floors).toEqual(["r1"]);
+    const seen = { seq: before.as_of, card_hash: before.card_hash };
+    await expect(r.api.propose(PID, [ops.grantScope(mirror, seen, ["r0"])], newIdemKey())).rejects.toMatchObject({ code: "schema_error" });
+    const { container } = card(r, mirror);
+    await waitFor(() => expect(container.querySelector('[data-action="approve"]')).not.toBeNull());
+    fireEvent.change(container.querySelector('[data-action="risk"]')!, { target: { value: "r1" } });
+    fireEvent.click(container.querySelector('[data-action="approve"]')!);
+    await waitFor(() => expect(container.querySelector("[data-done]")).not.toBeNull());
+    const st = await r.api.status(PID);
+    expect(st.problem.scope.at(-1)).toMatchObject({ risk: "r1", granted: { request: mirror } });
+  });
+  it("风险表里有的地址照旧只可上调：下限就是表给的那一档", async () => {
+    const r = rig();
+    const [, q9] = await asks(r);
+    const c = await r.api.card<ScopeCardFields, ScopeDisplay>(PID, "scope", q9);
+    expect(c.display.risk_floors).toEqual(c.card.fields.rules.map((x) => x.risk));
+    const { container } = card(r, q9);
+    await waitFor(() => expect(container.querySelector('[data-action="risk"]')).not.toBeNull());
+    expect(container.querySelector("[data-risk-label]")).toBeNull();
+  });
   it("卡片在查看期间变了：禁用批准，列出变了的字段；服务端以 stale_view 兜底", async () => {
     const r = rig();
     const [mirror] = await asks(r);

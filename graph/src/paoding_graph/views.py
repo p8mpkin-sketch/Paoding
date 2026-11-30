@@ -19,7 +19,7 @@ from . import levels as lv
 from . import refmodel as rm
 from . import work as wk
 from .parse import BadBody, Obj
-from .reducer import Config
+from .reducer import Config, grants
 from .reducer import curate as cu
 from .reducer import review as rv
 from .reducer.common import _rule
@@ -890,6 +890,11 @@ def card(state: State, pid: str, kind: str, target: str, cfg: Config | None = No
             "profile": _scope_profiles(p, x["rules"], cfg) if cfg is not None and x["status"] == "pending" else None,
             # 人只可上调风险（runtime-grants §7.1），可选的下限是申请里最高的那一档
             "risk_choices": [k for k in ("r0", "r1", "r2") if int(k[1]) >= int(top[1])],
+            # 逐条：批准的人可以取的最低一档。表命中的就是表给的（只可上调）；表未命中的由人标注，
+            # 低于申请里记的缺省 r2（host-loopback §5.3）。没给 cfg 时按申请里记的，不放宽
+            "risk_floors": grants.risk_floors(x, cfg.risk_table)
+            if cfg is not None
+            else [r["risk"] for r in x["rules"]],
             "approve_enabled": x["status"] == "pending" and not x.get("intent") and not p.get("closed"),
             "decision": None
             if x["status"] == "pending"

@@ -69,6 +69,11 @@ type Hint = { id: string; seq: number; ts: number; author: string; text: string;
 type Lease = { id: string; kind: string; target?: string; holder: string; reserve: Budget; issued_seq: number; expires_at: number; ended_seq?: number; outcome?: string };
 type Req = { id: string; seq: number; target: string; judge_id: string; candidate?: string; verdict_seq?: number };
 type Verdict = { seq: number; request: string; target: string; result: "pass" | "fail" | "inconclusive"; evidence: string[]; judge: string; version: string; grade: Predicate["grade"]; candidate?: string };
+/** 批准时每条规则可取的最低风险：风险表命中的只可上调；未命中的由批准的人标注，最低 r1（host-loopback §5.3）。 */
+function riskFloors(r: { rules: ScopeRule[]; riskRows: (number | null)[] }): Risk[] {
+  return r.rules.map((x, k) => (r.riskRows.length > k && r.riskRows[k] === null && RISK_RANK[x.risk] > RISK_RANK.r1 ? "r1" : x.risk));
+}
+
 /** 运行时扩权的申请（runtime-grants §4.1）；风险已由“图服务”查表填好，riskRows 是命中的行号（从 1 起）。 */
 type ScopeReq = {
   id: string; seq: number; rules: ScopeRule[]; why: string; auto: boolean; blockers: string[]; by: string; session?: string; role?: string;
@@ -495,6 +500,7 @@ function card(s: State, pid: string, kind: CardKind, id: string): { card: { kind
       auto: r.auto, blockers: r.blockers, risk_rows: r.riskRows,
       profile: r.status === "pending" ? { before: deriveProfile(now, jid), after: deriveProfile([...now, ...r.rules], jid), overridden: [] } : null,
       risk_choices: (["r0", "r1", "r2"] as Risk[]).filter((k) => RISK_RANK[k] >= RISK_RANK[top]),
+      risk_floors: riskFloors(r),
       approve_enabled: r.status === "pending" && !r.intent && !closed(s),
       decision: r.decided ? {
         decision: r.status === "granted" ? "approve" : "deny", by: r.decided.by, seq: r.decided.seq,
@@ -705,7 +711,8 @@ export function createMock(opts: { autoplayMs?: number } = {}) {
         }
         const rules = r.rules.map((x, k) => {
           const want = (b.risk as Risk[] | undefined)?.[k] ?? x.risk;
-          if (RISK_RANK[want] < RISK_RANK[x.risk]) throw new Rejected("schema_error", `${x.pattern} 的风险只可上调`);
+          const floor = riskFloors(r)[k];
+          if (RISK_RANK[want] < RISK_RANK[floor]) throw new Rejected("schema_error", floor === x.risk ? `${x.pattern} 的风险只可上调` : `${x.pattern} 不在风险表里，只可标 ${floor} 或更高`);
           return { ...x, risk: want };
         });
         const derived = deriveProfile([...activeScope(s.problem.scope), ...rules], (s.problem.goal.check ?? NO_CHECK).judge_id);

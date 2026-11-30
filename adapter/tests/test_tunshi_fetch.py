@@ -56,7 +56,7 @@ def test_an_address_source_is_fetched_once_access_is_approved(trig, site):  # no
     # 申请写明是哪个来源、只下载不执行；规则只有这一个 host:port 的 connect
     (req,) = rig.requests()
     assert req["status"] == "granted" and req["rules"] == [
-        {"resource": "net", "pattern": site.target, "actions": ["connect"], "risk": "r1"}
+        {"resource": "host", "pattern": site.target, "actions": ["connect"], "risk": "r1"}
     ]
     assert "来源 1" in req["why"] and "只下载、不执行" in req["why"] and req["session"] == lid
     assert site.seen == ["/alpha.tar.gz"]  # 批准之前一个字节都没取；批准之后只取了一次
@@ -148,7 +148,7 @@ def test_an_address_already_in_scope_needs_no_request(trig, site):  # noqa: F811
     rig = trig(cases.recording("alpha", "code"), local_exec=True)
     scope = [
         {"resource": "workspace", "pattern": "", "actions": ["read", "write"], "risk": "r0"},
-        {"resource": "net", "pattern": site.target, "actions": ["connect"], "risk": "r1"},
+        {"resource": "host", "pattern": site.target, "actions": ["connect"], "risk": "r1"},
     ]
     rig.open(intake=repo(f"{site.url}/alpha.tar.gz"), scope=scope)
     lid, rec = rig.session()
@@ -167,7 +167,7 @@ def test_a_failed_or_odd_download_blocks_with_the_reason(trig, files, redirects,
     s = Site(files, redirects)
     try:
         rig = trig(cases.recording("alpha", "code"), local_exec=True)
-        scope = [{"resource": "net", "pattern": s.target, "actions": ["connect"], "risk": "r1"}]
+        scope = [{"resource": "host", "pattern": s.target, "actions": ["connect"], "risk": "r1"}]
         rig.open(intake=repo(f"{s.url}/alpha.tar.gz"), scope=scope)
         lid, rec = rig.session()
         d = rig.deliveries()[-1]
@@ -185,7 +185,7 @@ def test_a_redirect_within_the_same_site_is_followed(trig):  # noqa: F811
     s.redirects["/alpha.tar.gz"] = f"{s.url}/real.tar.gz"
     try:
         rig = trig(cases.recording("alpha", "code"), local_exec=True)
-        scope = [{"resource": "net", "pattern": s.target, "actions": ["connect"], "risk": "r1"}]
+        scope = [{"resource": "host", "pattern": s.target, "actions": ["connect"], "risk": "r1"}]
         rig.open(intake=repo(f"{s.url}/alpha.tar.gz"), scope=scope)
         lid, rec = rig.session()
         assert rig.deliveries()[-1]["outcome"] == "partial" and s.seen == ["/alpha.tar.gz", "/real.tar.gz"]
@@ -208,7 +208,7 @@ def test_a_service_source_is_probed_by_the_approved_plan_only(trig):  # noqa: F8
             "url": s.url,
             "probe_plan": "\n".join(f"GET {it['path']}" for it in plan["items"]),
         }
-        scope = [{"resource": "net", "pattern": s.target, "actions": ["connect"], "risk": "r1"}]
+        scope = [{"resource": "host", "pattern": s.target, "actions": ["connect"], "risk": "r1"}]
         rig.open(intake={**cases.intake("alpha", "service"), "sources": [src]}, scope=scope)
         lid, rec = rig.session()
         assert sorted(s.seen) == sorted(files)  # 只发了计划里的那几条 GET

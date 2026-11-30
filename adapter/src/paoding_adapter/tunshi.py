@@ -33,6 +33,7 @@ from paoding_fenjue.contract import analysis, digest, materials, source_refusal
 from paoding_graph.contract import BadBody, Obj
 
 from . import creds
+from .access import rule_for
 
 if TYPE_CHECKING:
     from .tools import ToolHost
@@ -339,7 +340,8 @@ def fetch_plan(source: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _rule(target: str) -> dict[str, Any]:
-    return {"resource": "net", "pattern": target, "actions": ["connect"]}
+    """要连 target 得有的那条规则：回环地址（来源就在用户自己的电脑上）登记成 host，其余是 net。"""
+    return rule_for(target)
 
 
 def _same(a: Mapping[str, Any], b: Mapping[str, Any]) -> bool:
@@ -386,7 +388,7 @@ def _access(h: ToolHost, target: str, no: int, url: str) -> tuple[str, str]:
 def _ready(h: ToolHost, target: str) -> str | None:
     """批下来的地址在这个会话的沙箱里是不是真的开了。开了返回 None，否则是原因。"""
     hot = h.access() if h.access else None
-    if not h._compiled(target):
+    if not h._compiled(_rule(target)):
         return f"{target} 已批准，但它的风险高于本会话的风险上限，沙箱里不开"
     if hot is not None and hot.get("unsupported"):
         return f"{target} 已批准，但执行层开不了这个出站目标（{hot['unsupported']}）。{UPLOAD_INSTEAD}"

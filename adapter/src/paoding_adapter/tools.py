@@ -43,6 +43,7 @@ from paoding_graph.contract import (
 )
 
 from . import creds, tunshi
+from .access import rule_for
 
 MAX_SAME_REJECT = 3
 KB_SEARCH_MAX = 40  # 每个会话至多检索 40 次、读 200 段（资料库设计“执行中检索”：检索不花钱，但占上下文）
@@ -191,7 +192,7 @@ class ToolHost:
         if creds.mask(target, self.s.secrets)[1]:
             raise BadBody("target 里带着原话里的凭据：地址只写 host:port，凭据只在执行的命令里用")
         why, masked = creds.mask(why, self.s.secrets)  # 扩权卡给人看、进事件账：凭据不上卡
-        rule = {"resource": "net", "pattern": target, "actions": ["connect"]}
+        rule = rule_for(target)  # 回环写法归一成 host 127.0.0.1:<端口>；其余是 net，原样
         st = self.reader.state
         if any(_same(r, rule) for r in st["problems"][self.s.pid]["scope"] if "revoked" not in r):
             return self._granted(None, target)
@@ -225,17 +226,18 @@ class ToolHost:
         if rid:
             self._asked[rid] = "granted"
         ready = self.access() if self.access else None
+        want = rule_for(target)
         rule = next(
             r
             for r in reversed(self.reader.state["problems"][self.s.pid]["scope"])
-            if r["pattern"] == target and "revoked" not in r
+            if _same(r, want) and "revoked" not in r
         )
         out: dict[str, Any] = {"status": "granted", "target": target, "risk": rule["risk"]}
         if rid:
             out["request"] = rid
         if not self.s.sandbox_id:
             out["detail"] = "已批准；本会话没有执行容器，之后的任务起沙箱时带上它"
-        elif not self._compiled(target):
+        elif not self._compiled(want):
             out["detail"] = "已批准，但它的风险高于本任务的风险上限，本任务的沙箱里不开"
         elif ready is None:
             out["detail"] = "已批准；本执行器不支持热加，下一个任务起沙箱时生效"
@@ -243,7 +245,8 @@ class ToolHost:
             out["detail"] = f"已批准，但执行层开不了这个出站目标：{ready['unsupported']}"
         return out
 
-    def _compiled(self, target: str) -> bool:
+    def _compiled(self, want: Mapping[str, Any]) -> bool:
+        """这条规则在本会话的沙箱里会不会编入：已批未撤，且风险不高于本会话的上限。"""
         lease = self.reader.state["leases"].get(self.s.lease_id)
         iid = lease.get("target") if lease else None
         ceiling = (
@@ -253,7 +256,7 @@ class ToolHost:
         )
         rank = {"r0": 0, "r1": 1, "r2": 2}
         return any(
-            r["pattern"] == target and "revoked" not in r and rank[r["risk"]] <= rank[ceiling]
+            _same(r, want) and "revoked" not in r and rank[r["risk"]] <= rank[ceiling]
             for r in self.reader.state["problems"][self.s.pid]["scope"]
         )
 

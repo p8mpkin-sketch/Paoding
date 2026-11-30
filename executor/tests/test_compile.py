@@ -152,3 +152,45 @@ def test_only_compiles_the_validated_touches():
     assert compile_spec("s", SCOPE, ENV, "r1", False, "/w", only=None) == compile_spec(
         "s", SCOPE, ENV, "r1", False, "/w"
     )
+
+
+# ---------- host：宿主回环端口（docs/design/host-loopback/ §2.1） ----------
+
+HOST_SCOPE = [
+    {"resource": "workspace", "pattern": "", "actions": ["read", "write"], "risk": "r0"},
+    {"resource": "host", "pattern": "127.0.0.1:8810", "actions": ["connect"], "risk": "r1"},
+    {"resource": "host", "pattern": "127.0.0.1:5432", "actions": ["connect"], "risk": "r2"},
+    {"resource": "net", "pattern": "t0:80", "actions": ["connect"], "risk": "r0"},
+]
+
+
+def test_host_rules_compile_apart_from_egress():
+    """host 规则编成 host_rules（端口, 动作），不进出站地址：它的上游不是容器。照旧过风险上限、r2 批准、撤销。"""
+    r0 = compile_spec("s", HOST_SCOPE, ENV, "r0", False, "/w")
+    assert r0.host_rules == () and r0.egress_allow == ("t0:80",)
+    r1 = compile_spec("s", HOST_SCOPE, ENV, "r1", False, "/w")
+    assert r1.host_rules == ((8810, ("connect",)),)
+    assert r1.egress_allow == ("t0:80",) and r1.egress_rules == (("t0:80", ("connect",)),)
+    assert compile_spec("s", HOST_SCOPE, ENV, "r2", False, "/w").host_rules == ((8810, ("connect",)),)
+    both = compile_spec("s", HOST_SCOPE, ENV, "r2", True, "/w").host_rules
+    assert both == ((5432, ("connect",)), (8810, ("connect",)))
+    revoked = [dict(r, revoked=9) if r["pattern"].endswith("8810") else r for r in HOST_SCOPE]
+    assert compile_spec("s", revoked, ENV, "r1", False, "/w").host_rules == ()
+    assert compile_spec("s", HOST_SCOPE, ENV, "r1", False, "/w", only=frozenset({0, 3})).host_rules == ()
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    ["localhost:8810", "127.0.0.2:8810", "127.0.0.1", "127.0.0.1:0", "127.0.0.1:08810", "127.0.0.1:70000", "t0:80"],
+)
+def test_host_takes_only_the_canonical_pattern(pattern):
+    scope = [{"resource": "host", "pattern": pattern, "actions": ["connect"], "risk": "r0"}]
+    with pytest.raises(ScopeError):
+        compile_spec("s", scope, ENV, "r0", False, "/w")
+
+
+def test_kinds_match_the_registry():
+    from paoding_executor.compile import RESOURCE_KINDS
+    from paoding_graph.contract import RESOURCE_EXTERNAL
+
+    assert set(RESOURCE_KINDS) == set(RESOURCE_EXTERNAL) and RESOURCE_KINDS["host"].external is True

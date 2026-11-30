@@ -391,19 +391,20 @@ def test_scope_list_grant_revoke(home):
     (rid,) = local.graph.state["scope_requests"]
     code, out = pd(home, "--pid", "p1", "scope", "list")
     assert code == 0 and well_formed(out) and f"扩权申请 {rid}：pending" in out and "新增 net q7.lab:8443" in out
+    # 没有风险表：缺省 r2；批准的人可以标 r1 或 r2，r0 只由风险表事先给（host-loopback §5.3 的裁决）
+    code, out = pd(home, "--pid", "p1", "scope", "grant", rid, "--risk", "r0", "--yes")
+    assert code == 1 and "不在风险表里，只可标 r1 或更高" in out
     code, out = pd(home, "--pid", "p1", "scope", "grant", rid, "--risk", "r1", "--yes")
-    assert code == 1 and "只可上调" in out  # 没有风险表：按 r2，不能往下改
-    code, out = pd(home, "--pid", "p1", "scope", "grant", rid, "--yes")
     assert code == 0 and f"已批准 {rid}" in out
     st = Local(home / "data", {"kind": "human", "id": "cz"}).graph.state
     k = len(st["problems"]["p1"]["scope"]) - 1
-    assert st["problems"]["p1"]["scope"][k]["risk"] == "r2"
+    assert st["problems"]["p1"]["scope"][k]["risk"] == "r1"
     with pytest.raises(SystemExit):
         pd(home, "--pid", "p1", "scope", "revoke", str(k))
     code, out = pd(home, "--pid", "p1", "scope", "revoke", str(k), "--reason", "用完了", "--yes")
     assert code == 0 and f"已撤销 {k}" in out
     code, out = pd(home, "--pid", "p1", "scope", "list")
-    assert f"规则 {k} net q7.lab:8443 connect r2（已撤销）" in out
+    assert f"规则 {k} net q7.lab:8443 connect r1（已撤销）" in out
 
 
 # ---------- 人工验收（设计 02 §3.3） ----------

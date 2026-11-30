@@ -625,7 +625,9 @@ def parser() -> argparse.ArgumentParser:
         x.add_argument("--yes", action="store_true")
         x.add_argument("--reason", required=(name != "grant"))
         if name == "grant":
-            x.add_argument("--risk", help="逐条上调风险，逗号分隔（只可上调）")
+            x.add_argument(
+                "--risk", help="逐条给风险，逗号分隔：风险表里有的只可上调；表里没有的可标 r1 或 r2，不给即 r2"
+            )
     kaiti.add_parser(sp)
     connector.add_parser(sp)
     st = sp.add_parser("settings").add_subparsers(dest="sub", required=True)

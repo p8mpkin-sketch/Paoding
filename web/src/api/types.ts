@@ -454,6 +454,8 @@ export type ScopeDisplay = {
   /** 批准前后的画像（与开题同一个推导函数）；已决定的申请为 null。 */
   profile: { before: Profile; after: Profile; overridden: string[] } | null;
   risk_choices: Risk[];
+  /** 逐条：批准时可以取的最低风险。风险表命中的是表给的值（只可上调）；未命中的由批准的人标注，可低于规则上记的缺省 r2。批准时不带 risk 即照规则上记的。 */
+  risk_floors: Risk[];
   approve_enabled: boolean;
   decision: ScopeDecision | null;
   /** 命中只读白名单（地图 Q36）时的白名单戳；没命中不出现 */

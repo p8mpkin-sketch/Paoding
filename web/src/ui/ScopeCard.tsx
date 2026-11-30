@@ -1,7 +1,8 @@
 // 扩权卡（runtime-grants §7；宪章 04 的 Q19 提前到 L1）。字段由图服务投影，前端只排版。
 // - 差异视图：新增规则与现有范围并排，不让人读整份 scope；风险的来源照写（风险表第几条，或未命中按缺省 r2）。
 // - 批准绑定 card_hash，与审批卡同法：卡片在打开期间变了，标出差异并要求重新确认；服务端以 stale_view 兜底。
-// - 风险只可上调：可选的档位由服务端给（display.risk_choices），前端不自己算下限。
+// - 风险：每条规则可取的最低一档由服务端给（display.risk_floors），前端不自己算。风险表里有的只可上调；
+//   表里没有的由批准的人标 r1 或 r2，不选即 r2（host-loopback §5.3 的裁决）。
 // - 原文对照只是字面查找，帮人读，不替人判；理由是申请方（模型）写的，不作证据。
 import { useEffect, useRef, useState } from "react";
 import { ApiError } from "../api/client";
@@ -17,6 +18,7 @@ import { rejectText, useProposal } from "./useProposal";
 
 type SCard = CardResponse<ScopeCardFields, ScopeDisplay>;
 const isCard = (v: unknown): v is SCard => typeof v === "object" && v !== null && "card_hash" in v && "card" in v && "display" in v;
+const RISKS: Risk[] = ["r0", "r1", "r2"];
 const ruleText = (r: ScopeRule) => `${r.resource}  ${r.pattern || "—"}  ${r.actions.join(",")}`;
 const ROLE: Record<string, string> = { bootstrap: "摸底会话", reason: "推理会话", explore: "探索会话" };
 const AXIS: Record<string, string> = { info: "信息", judge: "判定", reversibility: "可逆性" };
@@ -169,11 +171,13 @@ export function ScopeCard({ pid, requestId, head, canWrite, statementRef }: { pi
               {f.rules.map((r, k) => (
                 <label key={k}>{r.pattern} 风险
                   <select data-action="risk" value={chosen[k]} disabled={blocked} onChange={(e) => { const next = [...chosen]; next[k] = e.target.value as Risk; setRisks(next); }}>
-                    {d.risk_choices.filter((x) => Number(x[1]) >= Number(r.risk[1])).map((x) => <option key={x} value={x}>{x}{x === r.risk ? "" : "（上调）"}</option>)}
+                    {RISKS.filter((x) => Number(x[1]) >= Number(d.risk_floors[k][1])).map((x) => <option key={x} value={x}>{x}{x === r.risk ? "" : Number(x[1]) > Number(r.risk[1]) ? "（上调）" : "（你标注）"}</option>)}
                   </select>
                 </label>
               ))}
-              <span className="t2">只可上调</span>
+              {f.rules.some((r, k) => d.risk_floors[k] !== r.risk)
+                ? <span className="t2" data-risk-label>风险表里没有的地址由你标注：r1 或 r2，不选即 r2。标 r2 时，风险上限低于 r2 的任务不会在执行环境里开通它。风险表里有的只可上调。</span>
+                : <span className="t2">只可上调</span>}
             </div>
             <button
               type="button" className={btnClass("zhu")} data-action="approve" disabled={blocked || !d.approve_enabled}
