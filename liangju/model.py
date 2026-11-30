@@ -152,7 +152,7 @@ def _from_anthropic_events(events: list[dict[str, Any]]) -> dict[str, Any]:
     doc: dict[str, Any] = {"model": "", "usage": {}, "content": [], "stop_reason": None}
     blocks: dict[int, dict[str, Any]] = {}
     partial: dict[int, str] = {}
-    done = False
+    done = final = False
     for e in events:
         kind = e.get("type")
         if kind == "error":
@@ -174,7 +174,12 @@ def _from_anthropic_events(events: list[dict[str, Any]]) -> dict[str, Any]:
                 partial[i] = partial.get(i, "") + str(d.get("partial_json", ""))
         elif kind == "message_delta":
             doc["stop_reason"] = (e.get("delta") or {}).get("stop_reason") or doc["stop_reason"]
-            doc["usage"].update({k: v for k, v in (e.get("usage") or {}).items() if v is not None})
+            given = {k: v for k, v in (e.get("usage") or {}).items() if v is not None}
+            doc["usage"].update(given)
+            # 输出的数只认末尾这个事件给的：开头的事件里也有一个输出的数（刚开始写时的占位），不是这次调用的用量
+            final = final or (
+                isinstance(given.get("output_tokens"), int) and not isinstance(given["output_tokens"], bool)
+            )
         elif kind == "message_stop":
             done = True
     if not done:
@@ -187,6 +192,7 @@ def _from_anthropic_events(events: list[dict[str, Any]]) -> dict[str, Any]:
                 got = {}
             b["input"] = got if isinstance(got, dict) else {}
         doc["content"].append(b)
+    doc["usage_final"] = final  # 末尾的事件有没有真的给过输出的数：没有就是没有给用量
     return doc
 
 
@@ -364,7 +370,8 @@ class HttpClient:
             },
             model=str(doc.get("model", "")),
             stop=stop_reason(doc.get("stop_reason"), int(u.get("output_tokens", 0)), self.cfg.max_tokens),
-            usage_known=_counted(u, "input_tokens", "output_tokens"),
+            # 流式：还要末尾的事件真的给过输出的数（开头事件里的那个数会把「两个键都在」哄过去）
+            usage_known=_counted(u, "input_tokens", "output_tokens") and doc.get("usage_final", True) is True,
         )
 
     def _openai(self, system: str, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None) -> Turn:

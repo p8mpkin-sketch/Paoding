@@ -372,15 +372,22 @@ def test_retries_are_capped_by_time_not_by_count_even_for_errors_that_come_back_
     assert e.value.tries == len(slept) + 1 == client.network_retries + 1
 
 
-STOP = {"stop_reason": "tool_use"}
+STOP = {"type": "message_delta", "delta": {"stop_reason": "tool_use"}}
+# 真的端点在开头的事件里就带着输入的数与一个占位的输出数：「两个键都在」不等于给了用量
+A_START = {"type": "message_start", "message": {"model": "j-1", "usage": {"input_tokens": 10, "output_tokens": 1}}}
 NO_USAGE = {
     # OpenAI 格式：有结束原因，但带用量的那一片到达之前连接断了
     "用量的那一片没到就断了": ("openai", O_STREAM[:-2]),
     # OpenAI 格式：端点不理会要用量的那个选项，流以 [DONE] 正常收尾，从头到尾没有用量
     "正常收尾但从头到尾没有用量": ("openai", [*O_STREAM[:-2], O_STREAM[-1]]),
     # Anthropic 格式：末尾的事件只带停止原因、不带用量
-    "末尾的事件不带用量": ("anthropic", [*A_STREAM[:-2], {"type": "message_delta", "delta": STOP}, A_STREAM[-1]]),
-}  # fmt: skip
+    "末尾的事件不带用量": ("anthropic", [*A_STREAM[:-2], STOP, A_STREAM[-1]]),
+    "末尾的事件不带用量而开头的事件带着输入与占位的输出": ("anthropic", [A_START, *A_STREAM[1:-2], STOP, A_STREAM[-1]]),
+    "末尾的事件带的用量里没有输出的数": (
+        "anthropic",
+        [A_START, *A_STREAM[1:-2], {**STOP, "usage": {"input_tokens": 10}}, A_STREAM[-1]],
+    ),
+}
 
 
 @pytest.mark.parametrize("case", list(NO_USAGE))
@@ -404,3 +411,26 @@ def test_an_answer_that_ends_without_usage_is_not_booked_as_zero(server, monkeyp
     assert "usd_micro" not in row and "usd_micro_peak" not in row
     t = jiage.tally(ledger.rows)
     assert (t["converted_usd_milli"], t["actual_usd_milli"], t["no_usage"], t["calls"]) == (None, None, 1, 2)
+
+
+@pytest.mark.parametrize(
+    ("wire", "reply", "known"),
+    [
+        ("anthropic", {"stop_reason": "end_turn", "usage": {"input_tokens": 9, "output_tokens": 5}, "content": []}, True),  # noqa: E501
+        ("anthropic", {"stop_reason": "end_turn", "usage": {"input_tokens": 9}, "content": []}, False),  # 缺输出那一半
+        ("anthropic", {"stop_reason": "end_turn", "usage": {"output_tokens": 5}, "content": []}, False),
+        ("anthropic", {"stop_reason": "end_turn", "content": []}, False),
+        ("openai", {"usage": {"prompt_tokens": 9, "completion_tokens": 5}, "choices": [{"message": {"content": "好"}}]}, True),  # noqa: E501
+        ("openai", {"usage": {"prompt_tokens": 9}, "choices": [{"message": {"content": "好"}}]}, False),
+        ("openai", {"choices": [{"message": {"content": "好"}}]}, False),
+    ],
+)  # fmt: skip
+def test_a_whole_answer_that_is_not_streamed_is_held_to_the_same_rule(server, monkeypatch, wire, reply, known):
+    """端点不认流式、一次回一个对象的：正文有了而用量缺了一半或全缺，同样是没有给用量，不记成 0。"""
+    monkeypatch.setenv("LIANGJU_TEST_KEY", "sk-test")
+    server["replies"] = [reply]
+    turn = ask(quick(server, wire))
+    assert turn.usage_known is known
+    ledger = Ledger(None, jiage.Pricing(jiage.load(), "deepseek-flash"))
+    ledger.add("段", "盲号", turn)
+    assert ledger.rows[0].get("no_usage", False) is (not known) and ("usd_micro" in ledger.rows[0]) is known
