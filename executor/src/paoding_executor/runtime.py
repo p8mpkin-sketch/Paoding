@@ -1,9 +1,10 @@
 """执行层运行时（§3.6.2）：Docker 容器、出站白名单、exec 的容器外采集与登记。
 
 隔离（M0）：
-- 每个沙箱一张 `--internal` 的 Docker 网络 `<sid>-net`，没有出站路由，上面只有执行容器与出站闸门。
+- 每个沙箱一张 `--internal` 且隔离网关的 Docker 网络 `<sid>-net`：没有出站路由，也到不了宿主在网桥上的
+  网关地址（否则宿主上监听全部接口的服务不经授权、不经闸门就连得上）。上面只有执行容器与出站闸门。
   闸门（gate.py，每台授权主机一个容器 `<sid>-gate-N`）在这张网络上顶着目标的主机名，只为授权规则写明的
-  host:port 开转发；目标容器接在另一张内部网络 `<sid>-up-net` 上，只有闸门到得了。
+  host:port 开转发；目标容器接在另一张内部网络 `<sid>-up-net`（同样隔离网关）上，只有闸门到得了。
   所以执行容器只能连到白名单里的 host:port：同一目标的其他端口、目标的真实地址、模型端点、外网都不通
   （3.6.4 的 1、4）。闸门只认执行容器的源地址，别的容器即使接进 `<sid>-net` 也过不了闸门。
 - 容器 `--cap-drop ALL`、`no-new-privileges`、资源上限；不传任何环境变量，不挂任何密钥。
@@ -48,6 +49,9 @@ ROLE = "paoding.role"  # sandbox（执行容器）| gate（出站闸门）| env�
 GATE_IMAGE = "python:3.12-slim"  # 闸门只要一个带 Python 标准库的镜像；与题目、与执行容器的镜像无关
 GATE_SOURCE = Path(__file__).with_name("gate.py").read_text(encoding="utf-8")
 GATE_READY_S = 20.0
+# 隔离网关：网桥在宿主上的网关地址不对容器开放（Docker 27.1 起）。只加 `--internal` 时容器没有出站路由，
+# 但仍连得到网关地址，也就连得到宿主上监听全部接口（0.0.0.0）的服务。与 adapter/container.py 的同名选项同义。
+ISOLATED = "com.docker.network.bridge.gateway_mode_ipv4=isolated"
 OWNER = "paoding.owner"  # 属主：<主机名>:<pid>:<进程启动时刻>，孤儿清扫只清属主已不存活的
 LOG = logging.getLogger("executor")
 
@@ -202,6 +206,7 @@ class DockerExecutor:
         self._book = threading.Lock()  # 护着 _doomed 与 _launching
         self._rebuild = threading.Lock()  # 重建（同名再起）与复查互斥：复查不删正在重建的沙箱
         self._clock = time.monotonic
+        self._isolated: bool | None = None  # 这台机器的 Docker 认不认隔离网关：None 还没试过
 
     # ---------- 生命周期 ----------
 
@@ -239,9 +244,9 @@ class DockerExecutor:
         net, up = f"{sid}-net", f"{sid}-up-net"
         labels = ["--label", f"{LABEL}={sid}", "--label", f"{OWNER}={self.owner}"]
         hosts = _by_host(spec)
-        _docker("network", "create", "--internal", *labels, net)
+        self._network(net, labels)
         if hosts:
-            _docker("network", "create", "--internal", *labels, up)
+            self._network(up, labels)
         for host in hosts:
             if _docker("inspect", "--type", "container", host, check=False).returncode != 0:
                 raise ScopeError(f"M0 只支持本机题目容器作为出站目标：{host!r} 不是容器")
@@ -297,6 +302,31 @@ class DockerExecutor:
             }
         return sid
 
+    def _network(self, net: str, labels: list[str]) -> None:
+        """建一张 `--internal` 且隔离网关的网络：容器既没有出站路由，也到不了宿主在网桥上的网关地址。
+
+        老版本 Docker 不认隔离网关时退回普通的 `--internal`（仍无出站；宿主上监听全部接口的服务可达），
+        并记一条警告：这是一处照实说的降级，不是悄悄的。认过一次之后再失败就是别的毛病，照常抛出。"""
+        if self._isolated is not False:
+            p = _docker("network", "create", "--internal", "-o", ISOLATED, *labels, net, check=False)
+            if p.returncode == 0:
+                self._isolated = True
+                return
+            if self._isolated:
+                raise subprocess.CalledProcessError(p.returncode, p.args, p.stdout, p.stderr)
+            # 第一次就失败：可能是不认这个选项，也可能是别的毛病。不带选项再建一次来分辨——
+            # 那一次也失败就照常抛出（别的毛病），成功才记成“这台机器不认隔离网关”。
+            _docker("network", "rm", net, check=False)
+            _docker("network", "create", "--internal", *labels, net)
+            self._isolated = False
+            LOG.warning(
+                "这台机器的 Docker 不认隔离网关（%s）：沙箱网络退回普通的内部网络，"
+                "宿主上监听全部接口的服务对沙箱可达。升级到 Docker 27.1 或更新的版本可消除",
+                p.stderr.decode("utf-8", "replace").strip()[-200:],
+            )
+            return
+        _docker("network", "create", "--internal", *labels, net)
+
     def reconcile(self, sid: str, spec: ExecSpec) -> dict[str, list[str]]:
         """运行时扩权（docs/design/runtime-grants/ §5）：把在跑的沙箱的出站闸门对齐到新编出的 spec。
 
@@ -319,7 +349,7 @@ class DockerExecutor:
         if add:
             up = info["up"] or f"{sid}-up-net"
             if info["up"] is None:
-                _docker("network", "create", "--internal", *info["labels"], up)
+                self._network(up, info["labels"])
                 info["up"] = up
             for host in add:
                 if host in old:

@@ -139,7 +139,7 @@
 .xg-legend-b .lg.you { border-color: var(--zhu); background: var(--zhu-soft); }
 .xg-legend-b .lg.done { border-color: var(--qing); background: var(--qing); }
 /* 画布的高度：窗口高减去吸顶的标签条、结构切换条、工具栏与底部的时间轴和输入条；不低于 480。 */
-.xg-stage { position: relative; height: max(480px, calc(100dvh - 330px)); min-height: 0; border: 1px solid var(--rule); border-radius: var(--r); background: var(--paper-2); overflow: hidden; }
+.xg-stage { position: relative; height: max(280px, calc(100dvh - 330px)); min-height: 0; border: 1px solid var(--rule); border-radius: var(--r); background: var(--paper-2); overflow: hidden; }
 .xg-loading { padding: 16px; }
 .xg-flow { position: absolute; inset: 0; }
 .xg-flow .react-flow { --xy-background-color: transparent; background: transparent; }
@@ -261,3 +261,122 @@
   .tr-gists { display: none; }
 }
 .chip > .k-mono { margin-left: 6px; }
+
+/* ── 过程：工作记录（ui/TaskStory.tsx）。叙述是正文，动作是灰色的一行，没有表格线，没有逐行的时刻列 ── */
+.st { --st-fs: var(--fs-read); min-width: 0; }
+.st-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--dai); animation: tk-pulse 1.4s ease-in-out infinite; }
+.st-dot.off { background: var(--ink-4); animation: none; }
+.st-warn { color: var(--zhu-ink); font-weight: 600; white-space: nowrap; }
+.st-live { color: var(--dai); font-weight: 600; white-space: nowrap; }
+/* 进度带：吸在标签条下面，始终看得见 */
+.st-band { position: sticky; top: 37px; z-index: 3; display: flex; align-items: center; gap: 4px 12px; min-height: 40px; max-height: 56px; margin: -18px -32px 12px; padding: 6px 32px; background: var(--paper-2); border-bottom: 1px solid var(--rule); font-size: var(--fs-sm); }
+.st-band-s { white-space: nowrap; }
+.st-band-r { color: var(--ink-2); white-space: nowrap; }
+.st-band-d { flex: 1; min-width: 0; padding: 0; border: 0; background: none; color: var(--ink); font: inherit; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
+.st-band-d.static { color: var(--ink-3); cursor: default; }
+.st-band-d:not(.static):hover { text-decoration: underline; }
+.st-band-n { display: inline-flex; gap: 12px; color: var(--ink-2); font-size: var(--fs-xs); white-space: nowrap; }
+.st-band-x { white-space: nowrap; font-size: var(--fs-xs); }
+.st-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 8px; }
+.st-tools .grow { flex: 1; }
+/* 列表：段落之间空 14 像素；动作行与叙述之间空 4 像素 */
+.st-list, .st-acts, .st-heads, .st-points, .st-mark-l { list-style: none; margin: 0; padding: 0; }
+.st-list { max-width: 880px; }
+.st-p { position: relative; margin: 14px 0 0; padding: 2px 8px 2px 12px; border-left: 2px solid transparent; border-radius: 0 var(--r-sm) var(--r-sm) 0; min-width: 0; scroll-margin-top: 96px; }
+.st-p.sel { border-left-color: var(--ink); background: var(--sel); }
+/* 搜索时没命中的段落变淡：换成次要的字色而不是调透明度，淡下去以后仍然读得清（对比度照样过线） */
+.st-p.dim, .st-p.dim * { color: var(--ink-3) !important; font-weight: 400 !important; }
+.st-p.dim.you { border-left-color: var(--rule); }
+.st-p.hit { border-left-color: var(--ink-3); }
+.st-say { margin: 0; font-size: var(--st-fs); line-height: 1.6; color: var(--ink); overflow-wrap: anywhere; white-space: pre-wrap; }
+.st-say + .st-say { margin-top: 6px; }
+.st-tm { float: right; margin-left: 12px; color: var(--ink-3); font-size: var(--fs-xs); line-height: 24px; opacity: 0; }
+.st-p:hover .st-tm, .st-p.sel .st-tm, .st-p:focus-within .st-tm { opacity: 1; }
+/* 人的操作：左侧蓝线，字号略大 */
+.st-p.you { border-left-color: var(--dai); }
+.st-you { display: flex; align-items: baseline; gap: 8px; margin-bottom: 4px; font-size: var(--fs-lg); line-height: 1.6; color: var(--ink); }
+.st-you > svg { flex: none; width: 15px; height: 15px; align-self: center; color: var(--dai); }
+.st-you-k { flex: none; color: var(--dai); font-size: var(--fs-sm); font-weight: 600; }
+.st-you-body { flex: 1; min-width: 0; font-weight: 500; overflow-wrap: anywhere; }
+.st-you-body .reg, .st-you-body p, .st-you-body div, .st-ev-body .reg, .st-ev-body p, .st-ev-body div, .st-ch-t .reg, .st-points .reg { display: inline; margin: 0; padding: 0; border: 0; background: none; font: inherit; quotes: none; }
+.st-you .st-tm { float: none; flex: none; }
+/* 动作行：13 像素、灰色、图标加文字；箭头悬停才出现 */
+.st-line { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 12px; margin-top: 4px; font-size: var(--fs-sm); color: var(--ink-3); min-height: 24px; }
+.st-line .st-tm { margin-left: auto; float: none; }
+.st-sum { display: inline-flex; align-items: center; gap: 6px; min-height: 24px; padding: 0 4px 0 0; border: 0; background: none; color: var(--ink-3); font: inherit; cursor: pointer; border-radius: var(--r-sm); text-align: left; }
+.st-sum.static { cursor: default; }
+.st-sum > svg, .st-ev-l > svg { flex: none; width: 14px; height: 14px; }
+.st-sum:not(.static):hover { color: var(--ink); }
+.st-chev { flex: none; width: 14px; height: 14px; opacity: 0; transition: transform .12s; }
+.st-sum:hover .st-chev, .st-sum:focus-visible .st-chev, .st-act-b:hover .st-chev, .st-act-b:focus-visible .st-chev, [aria-expanded="true"] > .st-chev { opacity: 1; }
+[aria-expanded="true"] > .st-chev { transform: rotate(90deg); }
+.st-mark, .st-heads-b { padding: 0; border: 0; background: none; font: inherit; cursor: pointer; white-space: nowrap; }
+.st-mark { color: var(--zhu-ink); font-weight: 600; }
+.st-mark.quiet { color: var(--ink-3); font-weight: 500; text-decoration: underline dotted; text-underline-offset: 3px; }
+.st-mark:hover, .st-heads-b:hover { text-decoration: underline; }
+.st-heads-b { color: var(--ink-3); font-size: var(--fs-xs); }
+.st-heads-b.faint { opacity: 0; }
+.st-p:hover .st-heads-b.faint, .st-p.sel .st-heads-b.faint, .st-heads-b.faint:focus-visible, .st-heads-b.faint[aria-expanded="true"] { opacity: 1; }
+.st-mark-l { margin: 4px 0 2px 20px; font-size: var(--fs-xs); color: var(--ink-3); }
+.st-mark-i { display: flex; align-items: baseline; gap: 10px; width: 100%; min-width: 0; padding: 2px 0; border: 0; background: none; color: var(--ink-2); font: inherit; text-align: left; cursor: pointer; }
+.st-mark-i:hover .st-cmd { text-decoration: underline; }
+.st-heads { margin: 6px 0 2px 20px; font-size: var(--fs-sm); color: var(--ink-2); }
+.st-heads li { margin: 4px 0; }
+.st-think { display: flex; gap: 8px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
+.st-think > svg { flex: none; width: 14px; height: 14px; margin-top: 3px; color: var(--ink-3); }
+.st-turn { font-size: var(--fs-xs); color: var(--ink-3); }
+/* 动作清单：一条一行，不画框 */
+.st-acts { margin: 4px 0 2px 20px; }
+.st-acts.in { margin-left: 22px; }
+.st-act-b { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; min-height: 28px; padding: 0 4px; border: 0; border-radius: var(--r-sm); background: none; color: var(--ink-2); font: inherit; font-size: var(--fs-sm); text-align: left; cursor: pointer; }
+.st-act-b.static { cursor: default; }
+.st-act-b:not(.static):hover { background: var(--hover); color: var(--ink); }
+.st-act-b > svg:first-child { flex: none; width: 14px; height: 14px; color: var(--ink-3); }
+.st-act-b > b { flex: none; font-weight: 600; font-size: var(--fs-sm); }
+.st-cmd { flex: 1; min-width: 0; font-size: var(--fs-sm); line-height: 18px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; background: none; padding: 0; }
+.st-times { flex: none; color: var(--ink-3); font-size: var(--fs-xs); font-weight: 600; }
+.st-act-m { flex: none; display: inline-flex; align-items: center; gap: 10px; font-size: var(--fs-xs); color: var(--ink-3); }
+.st-act.bad > .st-act-b > svg:first-child { color: var(--zhu); }
+.st-act.hit > .st-act-b { box-shadow: inset 2px 0 0 var(--ink-3); }
+/* 原始面板：命令在上、输出在下，同一个面板 */
+.st-raw { margin: 4px 0 10px 26px; min-width: 0; }
+.st-code { border-radius: 6px; background: var(--paper-2); overflow: hidden; }
+.st-p.sel .st-code { background: var(--sheet); }
+.st-code pre { margin: 0; padding: 10px 12px; max-height: 18em; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--fs-sm); line-height: 18px; color: var(--ink); }
+.st-code .st-out { border-top: 1px solid var(--rule-2); color: var(--ink-2); }
+.st-raw-f { display: flex; flex-wrap: wrap; gap: 2px 14px; margin: 6px 0 0; font-size: var(--fs-xs); color: var(--ink-3); }
+/* 单独一行的事件 */
+.st-ev { margin-top: 10px; }
+.st-ev-l { display: flex; align-items: center; gap: 8px; min-height: 24px; font-size: var(--fs-sm); color: var(--ink-3); }
+.st-ev-body { min-width: 0; overflow-wrap: anywhere; }
+.st-ev-l .st-tm { margin-left: auto; float: none; }
+.st-ev.warn .st-ev-l { color: var(--zhu-ink); }
+/* 章节标题：会话起止、交付、判定 */
+.st-ch { margin: 28px 0 0; padding: 0 8px 0 14px; }
+.st-ch:first-child { margin-top: 4px; }
+.st-ch-h { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; font-size: var(--fs-sm); color: var(--ink-2); }
+.st-ch-t { min-width: 0; }
+.st-ch-t b { color: var(--ink); font-weight: 600; }
+.st-ch.done .st-ch-t { color: var(--qing); font-weight: 600; }
+.st-ch-m { margin-left: auto; color: var(--ink-3); font-size: var(--fs-xs); white-space: nowrap; }
+/* 要点 */
+.st-points { margin: 8px 0 0; }
+.st-points li { display: flex; align-items: baseline; gap: 10px; margin: 4px 0; font-size: var(--st-fs); line-height: 1.6; color: var(--ink); }
+.st-points b { font-weight: 600; }
+.st-pt-k { flex: none; width: 2.6em; color: var(--ink-3); font-size: var(--fs-xs); }
+.st-pt-b { padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.st-pt-b:hover { text-decoration: underline; }
+@media (max-width: 720px) {
+  /* 手机：折成两行——状态、轮次、读数一行；正在做什么与入口一行 */
+  .st-band { top: 37px; flex-wrap: wrap; gap: 2px 8px; margin: -18px -16px 10px; padding: 6px 16px; max-height: none; }
+  .st-band-d { flex: 1 1 calc(100% - 96px); order: 5; }
+  .st-band-x { order: 6; }
+  .st-band-n { margin-left: auto; gap: 6px; }
+  .st-p { padding-left: 10px; padding-right: 2px; }
+  .st-acts, .st-heads, .st-mark-l { margin-left: 4px; }
+  .st-raw { margin-left: 4px; }
+  .st-tm { display: none; }
+  .st-ch { padding-left: 12px; }
+}
+.tr-to-story { flex-basis: 100%; text-align: left; font-size: var(--fs-xs); }
+.st-you-body .reg-label, .st-ev-body .reg-label, .st-points .reg-label, .st-ch-t .reg-label { display: none; }

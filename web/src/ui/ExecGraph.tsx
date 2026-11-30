@@ -59,6 +59,13 @@ export function ExecGraph({ data, vm, seq, live, onLocate, focus }: {
   // 宽高比只在这几个时刻量：第一次打开、进出全屏、点“适应窗口”。平时窗口变了不重排。
   const drawn = g !== null;
   useLayoutEffect(() => { measure(); }, [measure, full, drawn]);
+  // 打开执行图的那一下把画布整个带进页面的可见范围：在画布上滚轮是平移图，不该还要先滚页面才看得全
+  // （整栏贴着滚动区的底：标签条吸在顶上，工具栏与画布正好都在）
+  useEffect(() => {
+    if (!drawn) return;
+    const pane = stage.current?.closest('[role="tabpanel"]');
+    if (pane) pane.scrollIntoView?.({ block: "end" }); else stage.current?.scrollIntoView?.({ block: "nearest" });
+  }, [drawn]);
   useEffect(() => {
     if (!full) return;
     const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setFull(false); };

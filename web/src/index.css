@@ -80,7 +80,7 @@
   --sans: "Geist Sans", "Noto Sans SC", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
   --mono: "Geist Mono", ui-monospace, "SF Mono", Menlo, monospace;
   /* 字号阶梯：说明小字 / 次要正文 / 正文 / 小节标题 / 卡片大数 / 页面标题 */
-  --fs-xs: 12px; --fs-sm: 13px; --fs-md: 14px; --fs-lg: 16px; --fs-xl: 20px; --fs-2xl: 30px;
+  --fs-xs: 12px; --fs-sm: 13px; --fs-md: 14px; --fs-read: 15px; --fs-lg: 16px; --fs-xl: 20px; --fs-2xl: 30px;
   --r-sm: 6px; --r: 8px; --r-lg: 12px;
   --side-w: 244px;
 }

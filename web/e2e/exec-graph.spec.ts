@@ -1,6 +1,6 @@
 // 执行图（结构栏）在真浏览器里的行为：第一次打开整张图收进画布；滚轮平移、按住 Ctrl 滚轮缩放；
 // 用户动过之后图再长视角也不动；在做的那一步不在视野里时边上有标可以过去；检视是抽屉、不盖住选中的节点；
-// 可全屏；节点里的字不竖排、不把页面撑宽。假后端 demo-9 是一场长会话（三段连续同类、出错、截断、人的指导、在途）。
+// 可全屏；节点里的字不竖排、不把页面撑宽。假后端 demo-10 是同规模的示例（两个会话、81 次模型调用、61 次工具调用，带出错、人的指导、在途）。
 import { expect, test, type Page } from "@playwright/test";
 
 const TOKEN = "mock-human-token";
@@ -12,7 +12,7 @@ test.beforeEach(async ({ page, request }) => {
   }, TOKEN);
 });
 
-async function openGraph(page: Page, pid: string | null = "demo-9") {
+async function openGraph(page: Page, pid: string | null = "demo-10") {
   if (pid) {
     await page.goto(`/p/${pid}`);
     await expect(page.locator("[data-conn-label]")).toHaveText("实时");
@@ -35,8 +35,11 @@ for (const [name, width, height] of [["宽屏", 1360, 900], ["中等宽度", 100
     await page.setViewportSize({ width, height });
     await openGraph(page);
     const stage = await stageOf(page);
-    expect(stage.h).toBeGreaterThanOrEqual(480);                    // 不再是底部一条
+    expect(stage.h).toBeGreaterThanOrEqual(height - 331);                    // 不再是底部一条
     expect(stage.w).toBeGreaterThan(width * (width > 1100 ? 0.6 : 0.85));
+    // 打开的那一下画布整个在页面的可见范围里，不用先滚页面
+    const port = (await rects(page, "[data-task-scroll]"))[0];
+    expect(inside(stage, port, 2)).toBe(true);
     const nodes = await rects(page, "[data-exec-graph] [data-node]");
     expect(nodes.length).toBeGreaterThan(20);
     for (const n of nodes) expect(inside(n, stage), n.t).toBe(true);
@@ -172,11 +175,28 @@ test("画布连同图库单独成一块：不打开结构就不取", async ({ pa
   await page.goto("/p/demo-9");
   await expect(page.locator("[data-conn-label]")).toHaveText("实时");
   await page.locator('[data-task-tab="steps"]').click();
-  await expect(page.locator("[data-trace]")).toBeVisible();
+  await expect(page.locator("[data-story]")).toBeVisible();
   expect(got).toEqual([]);
   await page.locator('[data-task-tab="struct"]').click();
   await expect(page.locator("[data-exec-graph] [data-node]").first()).toBeVisible();
   expect(got).toHaveLength(1);
   // 那行图库的署名小字关掉了
   await expect(page.locator(".react-flow__attribution")).toHaveCount(0);
+});
+
+test("两头定位：过程里一段“在执行图里看”，图上那个节点被选中、带进视野；检视里“在过程里定位”落到执行轨迹的那一条", async ({ page }) => {
+  await page.goto("/p/demo-10");
+  await expect(page.locator("[data-conn-label]")).toHaveText("实时");
+  await page.locator('[data-task-tab="steps"]').click();
+  const to = page.locator('[data-story] [data-action="story-to-graph"]').nth(5);
+  await to.scrollIntoViewIfNeeded();
+  await to.click();
+  await expect(page.locator("[data-exec-graph]")).toHaveAttribute("data-inspect", "node");
+  const stage = await stageOf(page), insp = page.locator("[data-exec-inspect]");
+  await expect(insp).toBeVisible();
+  const drawer = (await rects(page, "[data-exec-inspect]"))[0];
+  await expect.poll(async () => { const s = (await rects(page, '[data-node][aria-pressed="true"]'))[0]; return !!s && inside(s, stage) && s.x + s.w <= drawer.x + 1; }).toBe(true);
+  await page.locator('[data-action="xg-locate"]').click();
+  await expect(page.locator('[data-action="struct-trace"]')).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator('[data-trace] [data-step][data-selected="true"]').first()).toBeVisible();
 });

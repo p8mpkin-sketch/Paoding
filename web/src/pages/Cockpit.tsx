@@ -27,6 +27,7 @@ import { terminalWord } from "../model/levels";
 import type { ViewModel } from "../model/viewmodel";
 import { FeedbackButtons, HaltButton, TaskDock } from "../ui/TaskActions";
 import { TaskFiles } from "../ui/TaskLog";
+import { TaskStory } from "../ui/TaskStory";
 import { TaskTrace, TraceSummary, useTrace } from "../ui/TaskTrace";
 import { ExecGraph } from "../ui/ExecGraph";
 import type { Filter } from "../model/trace";
@@ -95,7 +96,11 @@ function CockpitView({ session, pid, asOf, node }: { session: ProblemSession; pi
   // 过程的筛选（概要条的数字点过来会套上）与执行图“在过程里定位”的条目
   const [filter, setFilter] = useState<Filter>("all");
   const [focus, setFocus] = useState<string | null>(null);
-  const [structView, setStructView] = useState<"exec" | "reason" | null>(node ? "reason" : null);
+  /** 从过程定位到执行图：那一条所在的节点被带进视野并选中。 */
+  const [graphFocus, setGraphFocus] = useState<string | null>(null);
+  const [structView, setStructView] = useState<"exec" | "trace" | "reason" | null>(node ? "reason" : null);
+  // 工作记录里要定位的条目或段落；执行图上要定位的条目或组（执行图支持定位后传给它）
+  const [storyFocus, setStoryFocus] = useState<string | null>(null);
 
   // H 打开“给出指导”，Esc 收起卡片；焦点在输入框里时不抢键
   useEffect(() => {
@@ -144,7 +149,15 @@ function CockpitView({ session, pid, asOf, node }: { session: ProblemSession; pi
   const openLease = (id: string) => { setPickLease(id); setActOpen(true); requestAnimationFrame(() => actRef.current?.scrollIntoView?.({ block: "nearest" })); };
   const elapsed = vm.budget.wallSpent;
   // 结构：开放道只有执行图；严格判定缺省推理图（原来的前沿与图），可切到执行图
-  const sview = open ? "exec" : structView ?? "reason";
+  const sview: "exec" | "trace" | "reason" = structView === "trace" ? "trace" : open ? "exec" : structView ?? "reason";
+  // 统一的定位：思考、模型调用、自述、工具调用在“结构 → 执行轨迹”里逐条看；人的操作、交付、判定、会话起止在“过程”的工作记录里
+  const toExec = (key: string | null, f: Filter = "all") => { setFocus(key); setFilter(f); setTab("struct"); setStructView("trace"); };
+  const toStory = (key: string) => { setStoryFocus(key); setTab("steps"); };
+  const toGraph = (key: string) => { setGraphFocus(key); setTab("struct"); setStructView("exec"); };
+  const locate = (key: string) => {
+    const x = tr.trace?.entries.find((e) => e.key === key);
+    if (!x || ["think", "turn", "cost", "say", "call", "end", "file"].includes(x.kind)) toExec(key); else toStory(key);
+  };
   const openScope = (rid: string) => { const t = vm.todo.find((x) => x.why === "scope_request" && x.target === rid); if (t) { countUsage("todo"); setSheet({ kind: "todo", key: todoKey(t) }); } };
   const dock = open && !vm.closed && asOf === null;
   const replyInDock = () => document.getElementById("tk-dock-in")?.focus();
@@ -213,7 +226,7 @@ function CockpitView({ session, pid, asOf, node }: { session: ProblemSession; pi
           </div>
           <Flow steps={flowOf(flowIn)} live={flowLive(flowIn)} />
           <p className="tk-said" data-said><span className="t2">你说的：</span><Plain text={vm.goal.statement.value} /></p>
-          <TraceSummary trace={tr.trace} spent={vm.budget.spent} onPick={(f) => { setFilter(f); setFocus(null); setTab("steps"); }} />
+          <TraceSummary trace={tr.trace} spent={vm.budget.spent} onPick={(f) => toExec(null, f)} />
         </header>
 
         {cards.length > 0 && (
@@ -262,17 +275,19 @@ function CockpitView({ session, pid, asOf, node }: { session: ProblemSession; pi
           {/* 每一栏包一层错误边界：一栏排不出来，只换掉这一栏，标题、别的栏与输入框照常可用 */}
           <Boundary resetKey={`${cur}@${vm.seq}`} fallback={(e) => <div className="tk-broken" role="alert" data-pane-broken={cur}><b>“{TAB_WORD[cur]}”这一栏显示不出来</b><p>原因：<Plain text={e.message || e.name} /></p><p className="t2">别的栏、时间轴与输入框照常可用；任务有新进展时会自动再试一次。</p></div>}>
           {cur === "result" && <TaskResult vm={vm} onReply={dock ? replyInDock : undefined} />}
-          {cur === "steps" && <TaskTrace data={tr} vm={vm} seq={vm.seq} live={live && asOf === null} filter={filter} onFilter={setFilter} focus={focus} onScope={openScope} />}
+          {cur === "steps" && <TaskStory data={tr} vm={vm} seq={vm.seq} live={live && asOf === null} focus={storyFocus} onExec={(k) => toExec(k)} onGraph={toGraph} onScope={openScope} />}
           {cur === "files" && <TaskFiles pid={pid} seq={vm.seq} />}
           {cur === "struct" && (
             <nav className="tabs ws-tabs tk-structnav" aria-label="结构">
               <button type="button" aria-pressed={sview === "exec"} data-action="struct-exec" onClick={() => setStructView("exec")}>执行图</button>
+              <button type="button" aria-pressed={sview === "trace"} data-action="struct-trace" onClick={() => setStructView("trace")}>执行轨迹</button>
               {!open && <button type="button" aria-pressed={sview === "reason"} data-action="struct-reason" onClick={() => setStructView("reason")}>推理图</button>}
               <span className="grow" />
-              <span className="t2">{sview === "exec" ? "会话是框，轮是框里的框；连续同类的几步并成一段，点开看每一步；在做的节点闪动" : "事实、计划与前沿：严格判定任务的推理结构"}</span>
+              <span className="t2">{sview === "exec" ? "会话是框，轮是框里的框；连续同类的几步并成一段，点开看每一步；在做的节点闪动" : sview === "trace" ? "逐条的完整记录：每次思考、模型调用、命令与输出" : "事实、计划与前沿：严格判定任务的推理结构"}</span>
             </nav>
           )}
-          {cur === "struct" && sview === "exec" && <ExecGraph data={tr} vm={vm} seq={vm.seq} live={live && asOf === null} onLocate={(k) => { setFocus(k); setFilter("all"); setTab("steps"); }} />}
+          {cur === "struct" && sview === "exec" && <ExecGraph data={tr} vm={vm} seq={vm.seq} live={live && asOf === null} onLocate={locate} focus={graphFocus} />}
+          {cur === "struct" && sview === "trace" && <TaskTrace data={tr} vm={vm} seq={vm.seq} live={live && asOf === null} filter={filter} onFilter={setFilter} focus={focus} onScope={openScope} onStory={toStory} />}
           {cur === "struct" && sview === "reason" && (
             <div className="tk-struct">
               <div className="main">
