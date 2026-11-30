@@ -35,11 +35,14 @@ for (const [name, width, height] of [["宽屏", 1360, 900], ["中等宽度", 100
     await page.setViewportSize({ width, height });
     await openGraph(page);
     const stage = await stageOf(page);
-    expect(stage.h).toBeGreaterThanOrEqual(height - 331);                    // 不再是底部一条
+    expect(stage.h).toBeGreaterThanOrEqual(height - (width > 1100 ? 331 : 393));                    // 不再是底部一条
     expect(stage.w).toBeGreaterThan(width * (width > 1100 ? 0.6 : 0.85));
     // 打开的那一下画布整个在页面的可见范围里，不用先滚页面
     const port = (await rects(page, "[data-task-scroll]"))[0];
     expect(inside(stage, port, 2)).toBe(true);
+    // 也不被底下浮着的输入条盖住
+    const dock = await page.locator("#tk-dock-in").boundingBox();
+    if (dock && dock.y < height) expect(stage.y + stage.h).toBeLessThanOrEqual(dock.y);
     const nodes = await rects(page, "[data-exec-graph] [data-node]");
     expect(nodes.length).toBeGreaterThan(20);
     for (const n of nodes) expect(inside(n, stage), n.t).toBe(true);

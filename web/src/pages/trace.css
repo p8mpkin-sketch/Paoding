@@ -149,6 +149,11 @@
 /* 全屏：铺满整个窗口，Esc 退出 */
 .xg.full { position: fixed; inset: 0; z-index: 60; padding: 12px 16px 16px; background: var(--paper); }
 .xg.full .xg-stage { flex: 1; height: auto; }
+/* 手机：整页自己滚，输入条浮在底上；画布让出工具栏折成的几行与输入条，打开时停在输入条上面 */
+@media (max-width: 1100px) {
+  .xg-stage { height: max(280px, calc(100dvh - 392px)); }
+  [role="tabpanel"]:has(.xg) { scroll-margin-bottom: 52px; }
+}
 /* 框 */
 .xg-box { width: 100%; height: 100%; box-sizing: border-box; border-radius: 12px; }
 .xg-box.session { border: 1px solid var(--rule-2); background: var(--sheet); }
