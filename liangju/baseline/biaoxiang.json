@@ -1,5 +1,5 @@
 {
- "digest": "b124f4ab77d57f64583e34075c78fca6c1aa33bb3c7ea282f0379520aee8129c",
+ "digest": "4f3996a142e722a62a484ffae6cd6706d820aa253f0113cd25ee3ea97f498806",
  "files": {
   "adapter/prompts/tunshi-blind.md": {
    "提示词里的硬规则": 4
@@ -193,7 +193,7 @@
   },
   "fenjue/src/paoding_fenjue/engine/wenti.py": {
    "正则": 11,
-   "词表条目": 15,
+   "词表条目": 65,
    "门槛常量": 8
   }
  },
@@ -201,7 +201,7 @@
  "totals": {
   "提示词里的硬规则": 130,
   "正则": 52,
-  "词表条目": 1532,
+  "词表条目": 1582,
   "门槛常量": 158
  },
  "v": 1

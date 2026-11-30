@@ -88,16 +88,21 @@ def test_ci_runs_the_check_against_the_committed_baseline():
     ],
 )
 def test_ci_step_goes_red_when_any_category_grows(tmp_path, capsys, where, added, category):
-    """变红的自测：把引擎与提示词原样抄一份，往里加一条，同一条命令就非零退出，并说出是哪一类多了。"""
+    """变红的自测：把引擎与提示词原样抄一份，往里加一条，同一条命令就非零退出，并说出是哪一类多了。
+
+    对着的初值是给这份抄件现数的，不是仓库里提交的那一份：抬初值是单独的一个合并请求，它先合进来的那一段时间里
+    提交的初值比引擎实际的数多，拿它来量「加一条就红」会量不出来。提交的初值本身过不过，另有一条测试管。"""
     for rel in (biaoxiang.ENGINE, biaoxiang.PROMPTS):
         shutil.copytree(biaoxiang.ROOT / rel, tmp_path / rel)
-    assert biaoxiang.main(["--root", str(tmp_path), "--check", str(BASELINE)]) == 0
+    assert biaoxiang.main(["--root", str(biaoxiang.ROOT), "--check", str(BASELINE)]) == 0  # 提交的初值，仓库过得去
+    assert biaoxiang.main(["--root", str(tmp_path), "--write", str(tmp_path / "base.json")]) == 0
+    assert biaoxiang.main(["--root", str(tmp_path), "--check", str(tmp_path / "base.json")]) == 0
     if where == "engine":
         (tmp_path / biaoxiang.ENGINE / "liangju_selftest_extra.py").write_text(added, encoding="utf-8")
     else:
         f = sorted((tmp_path / biaoxiang.PROMPTS).glob("tunshi*.md"))[0]
         f.write_text(f.read_text(encoding="utf-8") + added, encoding="utf-8")
     capsys.readouterr()
-    assert biaoxiang.main(["--root", str(tmp_path), "--check", str(BASELINE)]) == 1
+    assert biaoxiang.main(["--root", str(tmp_path), "--check", str(tmp_path / "base.json")]) == 1
     err = capsys.readouterr().err
     assert "表项增加了" in err and category in err
