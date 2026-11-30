@@ -269,7 +269,7 @@ function CockpitView({ session, pid, asOf, node }: { session: ProblemSession; pi
               <button type="button" aria-pressed={sview === "exec"} data-action="struct-exec" onClick={() => setStructView("exec")}>执行图</button>
               {!open && <button type="button" aria-pressed={sview === "reason"} data-action="struct-reason" onClick={() => setStructView("reason")}>推理图</button>}
               <span className="grow" />
-              <span className="t2">{sview === "exec" ? "会话、模型调用、工具调用与留档，按时间从左到右；在做的节点闪动" : "事实、计划与前沿：严格判定任务的推理结构"}</span>
+              <span className="t2">{sview === "exec" ? "会话是框，轮是框里的框；连续同类的几步并成一段，点开看每一步；在做的节点闪动" : "事实、计划与前沿：严格判定任务的推理结构"}</span>
             </nav>
           )}
           {cur === "struct" && sview === "exec" && <ExecGraph data={tr} vm={vm} seq={vm.seq} live={live && asOf === null} onLocate={(k) => { setFocus(k); setFilter("all"); setTab("steps"); }} />}

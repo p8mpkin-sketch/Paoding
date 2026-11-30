@@ -268,7 +268,7 @@ function Meta({ x, h }: { x: Entry; h: Handlers }) {
   );
 }
 
-function kindOf(x: Entry): { word: string; Icon: LucideIcon } {
+export function kindOf(x: Entry): { word: string; Icon: LucideIcon } {
   if (byHuman(x)) return { word: stepOf(x.ev!)?.k ?? "你", Icon: User };
   const s = x.ev && !x.item ? stepOf(x.ev) : null;
   if (x.kind === "call") return { word: s?.k ?? (isExec(x) ? "命令" : "工具"), Icon: isExec(x) ? Terminal : Wrench };
@@ -278,7 +278,7 @@ function kindOf(x: Entry): { word: string; Icon: LucideIcon } {
 type RowProps = { x: Entry; t0: number; h: Handlers; sel: boolean; open: boolean; onSel: () => void; onToggle: () => void };
 
 /** 一条一行：时刻、种类、一句话摘要，右侧是标记、状态与用时；点开才有全文。 */
-function Row({ x, t0, h, sel, open, onSel, onToggle }: RowProps) {
+export function Row({ x, t0, h, sel, open, onSel, onToggle }: RowProps) {
   const { word, Icon } = kindOf(x);
   const flags = flagsOf(x);
   const hot = flags.some((f) => f === "truncated" || f === "cut" || f === "refused" || f === "abnormal");

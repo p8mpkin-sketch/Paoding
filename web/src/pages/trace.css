@@ -119,64 +119,110 @@
 .tk-structnav { margin-bottom: 12px; }
 .tk-structnav .grow { flex: 1; }
 
-/* 执行图 */
-.xg { display: grid; gap: 10px; }
-.xg-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+/* 执行图：工具栏一行，下面是占满面板的画布；检视是盖在画布右侧的抽屉。节点、框与连线的位置都来自布局函数（model/execgraph.ts）。 */
+.xg { display: flex; flex-direction: column; gap: 10px; min-width: 0; --xg-mini-box: color-mix(in srgb, var(--ink-4) 28%, transparent); --xg-mini-node: var(--ink-3); --xg-mini-mask: color-mix(in srgb, var(--paper) 72%, transparent); }
+.xg-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
 .xg-bar .grow { flex: 1; }
-.xg-legend { display: inline-flex; flex-wrap: wrap; gap: 4px 12px; }
-.xg-legend span { display: inline-flex; align-items: center; gap: 4px; }
+.xg-bar .tr-seg button, .xg-bar .tr-follow { display: inline-flex; align-items: center; gap: 5px; }
+.xg-bar svg { width: 14px; height: 14px; }
+.xg-bar .tr-follow[aria-pressed="true"] { color: var(--ink); border-color: var(--ink-3); }
+.xg-legend { position: relative; font-size: var(--fs-xs); }
+.xg-legend summary { height: 26px; line-height: 26px; padding: 0 10px; border: 1px solid var(--rule-2); border-radius: 999px; background: var(--sheet); color: var(--ink-2); cursor: pointer; list-style: none; font-weight: 500; }
+.xg-legend summary::-webkit-details-marker { display: none; }
+.xg-legend-b { position: absolute; right: 0; top: 32px; z-index: 8; width: min(340px, 86vw); display: grid; gap: 6px; padding: 12px 14px; border: 1px solid var(--rule); border-radius: var(--r); background: var(--sheet); box-shadow: var(--shadow); }
+.xg-legend-b span { display: flex; align-items: center; gap: 8px; line-height: 1.5; }
+.xg-legend-b .lg { flex: none; width: 18px; height: 12px; border-radius: 4px; border: 1.5px solid var(--ink-3); background: var(--sheet); }
+.xg-legend-b .lg.run { border-color: var(--ink-2); background: var(--paper-2); box-shadow: 2px 2px 0 var(--rule-2); }
+.xg-legend-b .lg.now { border-color: var(--dai); background: var(--dai-soft); }
+.xg-legend-b .lg.bad { border-color: var(--zhe); background: var(--zhe-soft); }
+.xg-legend-b .lg.warn { border-color: var(--zhu); background: var(--sheet); }
+.xg-legend-b .lg.you { border-color: var(--zhu); background: var(--zhu-soft); }
+.xg-legend-b .lg.done { border-color: var(--qing); background: var(--qing); }
+/* 画布的高度：窗口高减去吸顶的标签条、结构切换条、工具栏与底部的时间轴和输入条；不低于 480。 */
+.xg-stage { position: relative; height: max(480px, calc(100dvh - 330px)); min-height: 0; border: 1px solid var(--rule); border-radius: var(--r); background: var(--paper-2); overflow: hidden; }
+.xg-loading { padding: 16px; }
+.xg-flow { position: absolute; inset: 0; }
+.xg-flow .react-flow { --xy-background-color: transparent; background: transparent; }
+.xg-flow .react-flow__node { cursor: grab; }
+.xg-flow .react-flow__node.xg-inert { pointer-events: none; }
+.xg-flow .react-flow__minimap { margin: 10px; border: 1px solid var(--rule); border-radius: var(--r-sm); overflow: hidden; box-shadow: var(--shadow); }
+/* 全屏：铺满整个窗口，Esc 退出 */
+.xg.full { position: fixed; inset: 0; z-index: 60; padding: 12px 16px 16px; background: var(--paper); }
+.xg.full .xg-stage { flex: 1; height: auto; }
+/* 框 */
+.xg-box { width: 100%; height: 100%; box-sizing: border-box; border-radius: 12px; }
+.xg-box.session { border: 1px solid var(--rule-2); background: var(--sheet); }
+.xg-box.session.on { border-color: var(--dai); box-shadow: 0 0 0 3px var(--dai-soft); }
+.xg-box.round { border: 1px dashed var(--rule-2); border-radius: 10px; background: var(--paper); }
+.xg-box-h { display: flex; align-items: center; gap: 10px; height: 34px; padding: 0 14px; font-size: var(--fs-xs); color: var(--ink-3); white-space: nowrap; overflow: hidden; }
+.xg-box.round .xg-box-h { height: 26px; padding: 0 12px; }
+.xg-box-h b { font-size: var(--fs-sm); color: var(--ink); }
+.xg-box.round .xg-box-h b { font-size: var(--fs-xs); color: var(--ink-2); }
+.xg-box-h .pulse { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--dai); box-shadow: 0 0 0 3px var(--dai-soft); }
+.xg-box-h .pulse.off { background: var(--ink-3); box-shadow: none; }
+.xg-box-sum { margin-left: auto; }
+/* 连线 */
+.xg-wires { display: block; overflow: visible; }
+.xg-e { fill: none; stroke: var(--ink-4); stroke-width: 1.5; }
+.xg-e.wrap { stroke-dasharray: 4 3; }
+.xg-arrowhead { fill: var(--ink-4); }
+/* 节点：两行，种类加名字一行，一句话一行 */
+.xg-n { position: relative; width: 100%; height: 100%; pointer-events: auto; }
+.xg-n-b { position: relative; display: flex; flex-direction: column; justify-content: center; gap: 1px; width: 100%; height: 100%; box-sizing: border-box; padding: 0 10px; border: 1.5px solid var(--ink-3); border-radius: 9px; background: var(--sheet); color: var(--ink); font: inherit; text-align: left; cursor: pointer; overflow: hidden; }
+.xg-n-b:hover { border-color: var(--ink); }
+/* 选中靠粗边表示：全局的“按下的按钮反色”在这里不适用，底色与字色保持节点自己的 */
+.xg-n-b[aria-pressed="true"] { background: var(--sheet); color: var(--ink); font-weight: inherit; }
+.xg-n-b:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+.xg-n-1 { display: flex; align-items: center; gap: 5px; min-width: 0; font-size: var(--fs-xs); line-height: 18px; white-space: nowrap; }
+.xg-n-1 svg { flex: none; width: 13px; height: 13px; color: var(--ink-3); }
+.xg-k { flex: none; font-weight: 600; color: var(--ink-2); }
+.xg-n-1 b { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
+.xg-more { flex: none; color: var(--ink-3); }
+.xg-marks { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; flex: none; }
+.xg-marks svg { color: var(--zhu-ink); }
+.xg-st { font-weight: 600; }
+.xg-n-2 { display: block; min-width: 0; font-size: var(--fs-xs); line-height: 16px; color: var(--ink-3); white-space: pre; overflow: hidden; text-overflow: ellipsis; }
+.xg-dur { position: absolute; left: 0; bottom: 0; height: 3px; background: var(--ink-4); border-radius: 0 2px 0 0; }
+/* 一段：叠了一层的样子，右上角是次数 */
+.xg-n.run .xg-n-b { border-color: var(--ink-2); background: var(--paper-2); box-shadow: 3px 3px 0 var(--rule-2); padding-right: 54px; }
+.xg-count { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); display: inline-flex; align-items: center; gap: 2px; height: 24px; padding: 0 6px; border: 1px solid var(--rule-2); border-radius: 999px; background: var(--sheet); color: var(--ink); font-size: var(--fs-xs); font-weight: 600; cursor: pointer; }
+.xg-count:hover { border-color: var(--ink); }
+.xg-count svg { width: 12px; height: 12px; color: var(--ink-3); }
+.xg-count.fold { right: auto; left: -9px; top: -9px; transform: none; width: 20px; height: 20px; padding: 0; justify-content: center; }
+.xg-n.in-run .xg-n-b { border-style: dashed; }
+/* 状态 */
+.xg-n.st-now .xg-n-b { border-color: var(--dai); background: var(--dai-soft); }
+.xg-n.st-now .xg-st { color: var(--dai); }
+.xg-n.st-bad .xg-n-b { border-color: var(--zhe); background: var(--zhe-soft); }
+.xg-n.st-bad .xg-st { color: var(--zhe); }
+.xg-n.st-warn .xg-n-b { border-color: var(--zhu); }
+.xg-n.st-you .xg-n-b, .xg-n.st-need .xg-n-b { border-color: var(--zhu); background: var(--zhu-soft); }
+.xg-n.st-you .xg-k, .xg-n.st-need .xg-k, .xg-n.st-need .xg-st { color: var(--zhu-ink); }
+.xg-n.st-done .xg-n-b { border-color: var(--qing); background: var(--qing); }
+.xg-n.st-end .xg-n-b { border-color: var(--ink); background: var(--ink); }
+.xg-n.st-done .xg-n-b *, .xg-n.st-end .xg-n-b * { color: var(--paper); }
+.xg-n.sel .xg-n-b { border-width: 3px; border-color: var(--ink); padding: 0 8.5px; }
+.xg-n.run.sel .xg-n-b { padding-right: 52.5px; }
+.xg-pulse { position: absolute; inset: -1.5px; border: 2px solid var(--dai); border-radius: 9px; pointer-events: none; animation: xg-pulse 1.4s ease-in-out infinite; }
+@keyframes xg-pulse { 0% { opacity: .9; } 50% { opacity: .15; } 100% { opacity: .9; } }
+/* 在做的那一步不在视野里：画布边上一个指过去的标 */
+.xg-away { position: absolute; z-index: 6; transform: translate(-50%, -50%); display: inline-flex; align-items: center; justify-content: center; gap: 6px; width: 148px; box-sizing: border-box; height: 28px; padding: 0; border: 1px solid var(--dai); border-radius: 999px; background: var(--sheet); color: var(--ink); font: 600 var(--fs-xs) var(--sans); box-shadow: var(--shadow); cursor: pointer; white-space: nowrap; }
+.xg-away .tl-dot { background: var(--dai); }
+/* 检视：盖在画布右侧的抽屉，不选节点时不占地方 */
+.xg-insp { position: absolute; z-index: 7; top: 0; right: 0; bottom: 0; width: min(420px, 100%); display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; border-left: 1px solid var(--rule); background: var(--sheet); box-shadow: -8px 0 24px -16px rgb(0 0 0 / .35); font-size: var(--fs-sm); overflow-y: auto; overscroll-behavior: contain; }
+.xg-insp-h { display: flex; align-items: center; gap: 8px; }
+.xg-insp-h .ws-h { flex: 1; min-width: 0; margin: 0; display: flex; align-items: baseline; gap: 8px; }
+.xg-meta { display: flex; flex-wrap: wrap; gap: 2px 10px; margin: 0; }
+.xg-rows { margin: 0; padding: 0; list-style: none; border-top: 1px solid var(--rule); }
+.xg-rows .tr-line { grid-template-columns: 38px 16px minmax(0, 1fr) auto 22px; gap: 0 6px; padding-left: 2px; }
+.xg-rows .tr-kind > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.xg-rows .tr-meta .tr-dim { display: none; }
+.xg-rows .tr-detail { padding: 4px 4px 12px 8px; }
+.xg-acts { display: flex; flex-wrap: wrap; gap: 8px; }
 .lg { display: inline-block; width: 14px; height: 10px; border: 1.5px solid var(--ink-2); background: var(--sheet); }
 .lg.turn { border-radius: 6px; } .lg.exec { border-radius: 1px; } .lg.tool { border-radius: 4px; }
 .lg.done { background: var(--qing); border-color: var(--qing); } .lg.you { border-radius: 6px; border-color: var(--dai); } .lg.file { border-style: dashed; }
-.xg-body { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 16px; align-items: start; }
-.xg[data-inspect="none"] .xg-body { grid-template-columns: minmax(0, 1fr) 220px; }
-.xg-canvas { position: relative; display: grid; grid-template-columns: 128px minmax(0, 1fr); border: 1px solid var(--rule); border-radius: var(--r); background: var(--sheet); overflow: hidden; }
-.xg-lanes { position: relative; list-style: none; margin: 0; padding: 0; border-right: 1px solid var(--rule); background: var(--paper-2); }
-.xg-lane { position: absolute; left: 0; right: 0; display: flex; flex-direction: column; justify-content: center; gap: 1px; padding: 0 10px; border-top: 1px solid var(--rule); font-size: var(--fs-xs); overflow: hidden; }
-.xg-lane:first-child { border-top: 0; }
-.xg-lane b { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-sm); }
-.xg-lane .pulse { width: 7px; height: 7px; border-radius: 50%; background: var(--dai); box-shadow: 0 0 0 3px var(--dai-soft); }
-.xg-lane .pulse.off { background: var(--ink-3); box-shadow: none; }
-.xg-lane.on { background: linear-gradient(90deg, var(--dai-soft), transparent); }
-.xg-scroll { overflow-x: auto; overflow-y: hidden; }
-.xg-scroll svg { display: block; }
-.xg-lane-line { stroke: var(--rule); }
-.xg-e { fill: none; stroke: var(--ink-4); stroke-width: 1.5; }
-.xg-e.relay { stroke: var(--ink-2); stroke-dasharray: 5 4; }
-.xg-e.human { stroke: var(--dai); stroke-dasharray: 2 3; }
-.xg-e.file { stroke: var(--ink-4); stroke-dasharray: 2 2; }
-.xg-arrowhead { fill: var(--ink-2); }
-.xg-n { cursor: pointer; outline: none; }
-.xg-n rect { fill: var(--sheet); stroke: var(--ink-3); stroke-width: 1.5; }
-.xg-n .xg-t { font: 600 var(--fs-xs) var(--sans); fill: var(--ink); }
-.xg-n .xg-s { font: var(--fs-xs) var(--mono); fill: var(--ink-3); }
-.xg-n.turn rect { fill: var(--paper-2); stroke: var(--ink-2); }
-.xg-n.call.exec rect { stroke: var(--ink); }
-.xg-n.think rect, .xg-n.say rect { stroke: var(--rule-2); stroke-dasharray: 3 2; }
-.xg-n.file rect { stroke-dasharray: 3 2; fill: var(--paper); }
-.xg-n.file .xg-t { font: 500 var(--fs-xs) var(--mono); fill: var(--ink-2); }
-.xg-n.human rect { stroke: var(--dai); fill: var(--dai-soft); }
-.xg-n.human .xg-t { fill: var(--dai); }
-.xg-n.need rect { stroke: var(--zhu); fill: var(--zhu-soft); }
-.xg-n.need .xg-t { fill: var(--zhu-ink); }
-.xg-n.deliver rect, .xg-n.done rect { fill: var(--qing); stroke: var(--qing); }
-.xg-n.deliver .xg-t, .xg-n.deliver .xg-s, .xg-n.done .xg-t, .xg-n.done .xg-s { fill: var(--paper); }
-.xg-n.judge rect { stroke: var(--qing); }
-.xg-n.end rect { fill: var(--ink); stroke: var(--ink); }
-.xg-n.end .xg-t, .xg-n.end .xg-s { fill: var(--paper); }
-.xg-n.bad rect { stroke: var(--zhe); fill: var(--zhe-soft); }
-.xg-n.now rect { stroke: var(--dai); fill: var(--dai-soft); }
-.xg-n .xg-pulse { fill: none; stroke: var(--dai); stroke-width: 2; animation: xg-pulse 1.4s ease-in-out infinite; }
-@keyframes xg-pulse { 0% { opacity: .9; } 50% { opacity: .15; } 100% { opacity: .9; } }
 @media (prefers-reduced-motion: reduce) { .xg-n .xg-pulse, .tr-live i, .tr-follow.on .tl-dot, .tr-st.now::after { animation: none; } }
-.xg-n.sel rect, .xg-n:focus-visible rect { stroke-width: 3; stroke: var(--ink); }
-.xg-insp { position: sticky; top: 50px; padding: 12px 14px; border: 1px solid var(--rule); border-radius: var(--r); background: var(--sheet); font-size: var(--fs-sm); min-width: 0; }
-.xg-insp .ws-h { margin: 0 0 8px; }
-.xg-meta { display: flex; flex-wrap: wrap; gap: 2px 10px; margin: 0 0 8px; }
-.xg-body-d { overflow-wrap: anywhere; }
-.xg-body-d .tr-call-h, .xg-body-d .tr-turn { gap: 4px 8px; }
-.xg-acts { display: flex; gap: 6px; margin-top: 10px; }
-
 /* 文件：两栏 */
 .tk-fx { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 18px; align-items: start; }
 .tk-fx-bar { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -196,9 +242,8 @@
 .tk-kv dd { margin: 0; text-align: right; }
 
 @media (max-width: 900px) {
-  .xg-body, .xg[data-inspect="none"] .xg-body, .tk-fx { grid-template-columns: minmax(0, 1fr); }
-  .xg-canvas { grid-template-columns: 84px minmax(0, 1fr); }
-  .xg-insp, .tk-fx-r { position: static; max-height: none; }
+  .tk-fx { grid-template-columns: minmax(0, 1fr); }
+  .tk-fx-r { position: static; max-height: none; }
   .tr-tools { margin-left: 0; }
   .tr-search input { width: 100%; min-width: 0; }
   .tr-search { flex: 1; }

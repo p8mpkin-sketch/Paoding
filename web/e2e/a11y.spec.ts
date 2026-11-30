@@ -308,3 +308,36 @@ for (const theme of THEMES) {
   });
 }
 
+
+// 执行图（结构栏）：骨架、全部展开、检视抽屉打开、全屏，各扫一遍；宽屏与手机。
+for (const theme of THEMES) {
+  for (const [name, width, height] of [["宽屏", 1360, 900], ["手机", 390, 844]] as const) {
+    test(`axe：执行图的骨架、展开、检视与全屏，${name}（${theme}）`, async ({ page }) => {
+      await page.setViewportSize({ width, height });
+      await page.addInitScript((t) => localStorage.setItem("paoding.theme", t), theme);
+      const scan = async (what: string) => {
+        await page.waitForTimeout(300);
+        const r = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"]).analyze();
+        expect(r.violations.map((v) => `${what} ${v.id}（${v.impact}）× ${v.nodes.length}：${v.nodes.slice(0, 3).map((n) => n.target.join(" ")).join(" | ")}`)).toEqual([]);
+      };
+      await page.goto("/p/demo-9");
+      await page.locator('[data-task-tab="struct"]').click();
+      await expect(page.locator("[data-exec-graph] [data-node]").first()).toBeVisible();
+      await scan("全部展开");
+      await page.locator('[data-action="xg-fold-all"]').click();
+      await expect(page.locator('[data-exec-graph] [data-node-kind="run"]')).toHaveCount(3);
+      await scan("骨架");
+      await page.locator(".xg-legend summary").click();
+      await scan("图例");
+      await page.locator(".xg-legend summary").click();
+      await page.locator('[data-exec-graph] [data-node-kind="run"]').first().click();
+      await expect(page.locator("[data-exec-inspect]")).toBeVisible();
+      await page.locator("[data-exec-inspect] .tr-line").nth(1).click();
+      await scan("检视");
+      await page.locator('[data-action="xg-insp-close"]').click();
+      await page.locator('[data-action="xg-full"]').click();
+      await expect(page.locator("[data-exec-graph]")).toHaveAttribute("data-full", "true");
+      await scan("全屏");
+    });
+  }
+}

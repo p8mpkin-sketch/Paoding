@@ -3,11 +3,14 @@ import { cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import type { ActItem } from "../src/api/activity-types";
 import type { Event } from "../src/api/types";
-import { buildTrace, dur, layoutGraph, matches, tok } from "../src/model/trace";
+import { layoutExec } from "../src/model/execgraph";
+import { buildTrace, dur, matches, tok } from "../src/model/trace";
 import { Cockpit } from "../src/pages/Cockpit";
 import { renderWith, rig } from "./helpers";
 
 afterEach(cleanup);
+// jsdom 没有 ResizeObserver，执行图的画布（React Flow）要用
+globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
 
 const $ = (c: ParentNode, sel: string) => c.querySelector<HTMLElement>(sel);
 let seq = 0;
@@ -101,15 +104,16 @@ describe("轨迹合并（纯函数）", () => {
     const art2 = ev("register_artifact", { class: "exec", producer: { session: B }, exec: { tool: "http_get", command: "get /2", exit_code: 0 } }, { kind: "executor", id: "x" });
     const tr = buildTrace([a, art, ra, h, b, art2], {});
     expect(tr.sessions.map((g) => g.after)).toEqual([null, A]);
-    const compact = layoutGraph(tr, "compact", () => ({ label: "", sub: "" }));
-    expect(compact.lanes.map((l) => l.key)).toEqual(["you", A, B]);
-    expect(compact.edges.filter((e) => e.kind === "relay")).toHaveLength(1);
-    const hn = compact.nodes.find((n) => n.lane === 0)!;
-    expect(compact.edges.find((e) => e.kind === "human")).toMatchObject({ from: hn.id });
-    expect(compact.nodes.every((n, i, xs) => i === 0 || n.col >= xs[i - 1].col)).toBe(true);
-    const full = layoutGraph(buildTrace([a, art], { [A]: { items: [{ n: 1, round: 1, kind: "call", tool: "exec", gist: "x", id: "c" }, { n: 2, round: 1, kind: "result", id: "c", ok: true, gist: "", artifact: `a_${art.seq}` }], anchored: null, live: false, now: null } }), "full", () => ({ label: "", sub: "" }));
-    expect(full.nodes.filter((n) => n.below)).toHaveLength(1);
-    expect(full.edges.some((e) => e.kind === "file")).toBe(true);
+    // 执行图：两个会话各一个框，先后相接不叠在一列；会话之间人的那条指导是主线上单独的一个节点
+    const g = layoutExec(tr, new Set(), 1.6);
+    const boxes = g.boxes.filter((x) => x.type === "session");
+    expect(boxes.map((x) => x.lease)).toEqual([A, B]);
+    expect(boxes[0].x !== boxes[1].x || boxes[0].y !== boxes[1].y).toBe(true);
+    const hn = g.nodes.find((n) => n.lease === null)!;
+    expect(hn).toMatchObject({ state: "you", type: "step" });
+    expect(hn.entries[0].ev?.kind).toBe("hint");
+    expect(g.nodes.map((n) => n.lease)).toEqual([A, null, B]);
+    expect(g.wires.length).toBeGreaterThanOrEqual(2);
   });
 
   it("短写：token 与耗时", () => {
@@ -159,24 +163,73 @@ describe("任务页：过程追踪、执行图、文件、概要条", () => {
     expect($(rail, "[data-rail-cache]")!.textContent).toMatch(/^\d+%$/);
   });
 
-  it("结构（demo-7）：执行图有你、会话两条泳道；在做的命令闪动；点节点在检视里看详情，“在过程里定位”跳回过程选中那一条", async () => {
+  it("结构（demo-7）：执行图里会话是一个框，在做的命令单独成点；点节点在检视里看详情，“在过程里定位”跳回过程选中那一条", async () => {
     const r = rig();
     const { container } = renderWith(r, <Cockpit pid="demo-7" asOf={null} node={null} />);
     await waitFor(() => expect($(container, '[data-task-tab="struct"]')).not.toBeNull());
     fireEvent.click($(container, '[data-task-tab="struct"]')!);
-    const g = await waitFor(() => { const x = $(container, "[data-exec-graph]"); expect(x?.querySelectorAll("[data-node]").length).toBeGreaterThan(6); return x!; });
-    expect(g.querySelectorAll("[data-lane]")).toHaveLength(2);
-    expect(g.querySelector('[data-node-state="now"]')).not.toBeNull();
-    expect(g.querySelectorAll('[data-node-kind="think"]')).toHaveLength(0); // 紧凑档只画模型调用与工具调用
-    fireEvent.click($(g, '[data-action="xg-full"]')!);
-    await waitFor(() => expect(g.querySelectorAll('[data-node-kind="think"]').length).toBe(2));
-    expect(g.querySelectorAll('[data-node-kind="file"]').length).toBe(3); // 两次 exec 的留档挂在下面，加上你给的原话
+    const g = await waitFor(() => { const x = $(container, "[data-exec-graph]"); expect(x?.querySelectorAll("[data-node]").length).toBeGreaterThan(3); return x!; });
+    expect(g.querySelectorAll('[data-box^="b:"][data-lane]')).toHaveLength(1);                 // 一个会话一个框，没有泳道标签栏
+    expect(g.querySelector(".xg-lanes")).toBeNull();
     const node = $(g, '[data-node-state="now"]')!;
+    expect(node.getAttribute("data-node-name")).toContain("git checkout 71aa03b");
+    expect(node.getAttribute("data-node-name")).toContain("在做");
+    expect($(g, "[data-exec-inspect]")).toBeNull();                                              // 不选节点时检视不占地方
     fireEvent.click(node);
     await waitFor(() => expect($(g, "[data-exec-inspect]")!.textContent).toContain("git checkout 71aa03b"));
-    fireEvent.click($(g, '[data-action="xg-locate"]')!);
+    expect(node.getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click($(g, '[data-action="xg-insp-close"]')!);
+    await waitFor(() => expect($(g, "[data-exec-inspect]")).toBeNull());
+    fireEvent.click(node);
+    fireEvent.click(await waitFor(() => { const b = $(g, '[data-action="xg-locate"]'); expect(b).not.toBeNull(); return b!; }));
     const trace = await waitFor(() => { const t = $(container, "[data-trace]"); expect(t).not.toBeNull(); return t!; });
     await waitFor(() => expect($(trace, '[data-step][data-selected="true"]')?.textContent).toContain("git checkout 71aa03b"));
+  });
+
+  it("结构（demo-9）：段可以收成骨架、再展开；点一段，检视里一行一条列出它的成员；全屏按 Esc 退出", async () => {
+    const r = rig();
+    const { container } = renderWith(r, <Cockpit pid="demo-9" asOf={null} node={null} />);
+    await waitFor(() => expect($(container, '[data-task-tab="struct"]')).not.toBeNull());
+    fireEvent.click($(container, '[data-task-tab="struct"]')!);
+    const g = await waitFor(() => { const x = $(container, "[data-exec-graph]"); expect(x?.querySelectorAll("[data-node]").length).toBeGreaterThan(10); return x!; });
+    // 不多：缺省全部展开，没有段节点；展开的段的头一步上有收起的把手
+    const full = Number(g.getAttribute("data-nodes"));
+    expect(g.getAttribute("data-runs-folded")).toBe("0");
+    expect(g.querySelectorAll('[data-node-kind="run"]')).toHaveLength(0);
+    expect(g.querySelectorAll('[data-action="xg-run-close"]')).toHaveLength(3);
+    // 收成骨架：三段各一个节点，带次数
+    fireEvent.click($(g, '[data-action="xg-fold-all"]')!);
+    await waitFor(() => expect(g.querySelectorAll('[data-node-kind="run"]')).toHaveLength(3));
+    expect(Number(g.getAttribute("data-nodes"))).toBeLessThan(full);
+    expect([...g.querySelectorAll('[data-action="xg-run-open"]')].map((b) => b.textContent)).toEqual(["×10", "×3", "×3"]);
+    expect($(g, "[data-exec-count]")!.textContent).toContain("3 段收着");
+    // 出错的、在做的没有被并进段里
+    expect(g.querySelectorAll('[data-node-state="bad"]').length).toBeGreaterThanOrEqual(2);
+    expect(g.querySelectorAll('[data-node-state="now"]')).toHaveLength(1);
+    // 点一段：检视里一行一条，十次读文件连同它们的模型调用
+    const run = $(g, '[data-node-kind="run"]')!;
+    expect(run.getAttribute("data-node-name")).toContain("连续 10 次");
+    fireEvent.click(run);
+    const insp = await waitFor(() => { const x = $(g, "[data-exec-inspect]"); expect(x).not.toBeNull(); return x!; });
+    expect(insp.textContent).toContain("连续 10 次");
+    expect(insp.querySelectorAll('[data-row][data-kind="call"]')).toHaveLength(10);
+    expect(insp.querySelectorAll("[data-row-detail]")).toHaveLength(0);                          // 段的成员先一行一条，点开才有全文
+    fireEvent.click(insp.querySelector('[data-row][data-kind="call"] .tr-line')!);
+    await waitFor(() => expect(insp.querySelectorAll("[data-row-detail]")).toHaveLength(1));
+    // 从检视里把这一段在图上展开：段节点没了，换成它的十步
+    fireEvent.click($(insp, '[data-action="xg-insp-open-run"]')!);
+    await waitFor(() => expect(g.querySelectorAll('[data-node-kind="run"]')).toHaveLength(2));
+    expect($(g, "[data-exec-inspect]")).toBeNull();
+    // 头一步上的把手收回去
+    fireEvent.click($(g, '[data-action="xg-run-close"]')!);
+    await waitFor(() => expect(g.querySelectorAll('[data-node-kind="run"]')).toHaveLength(3));
+    fireEvent.click($(g, '[data-action="xg-open-all"]')!);
+    await waitFor(() => expect(Number(g.getAttribute("data-nodes"))).toBe(full));
+    // 全屏
+    fireEvent.click($(g, '[data-action="xg-full"]')!);
+    await waitFor(() => expect(g.getAttribute("data-full")).toBe("true"));
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => expect(g.getAttribute("data-full")).toBe("false"));
   });
 
   it("严格判定（demo-1）：结构缺省是推理图，可以切到执行图", async () => {
@@ -341,7 +394,7 @@ describe("过程列表：一条一行、点开才有全文、关键状态一行�
     const { container } = renderWith(r, <Cockpit pid="demo-9" asOf={null} node={null} />);
     await waitFor(() => expect($(container, '[data-task-tab="struct"]')).not.toBeNull());
     fireEvent.click($(container, '[data-task-tab="struct"]')!);
-    const node = await waitFor(() => { const n = [...container.querySelectorAll<HTMLElement>("[data-exec-graph] [data-node]")].find((x) => x.getAttribute("aria-label")!.includes("src/calendar/ics.py")); expect(n).toBeDefined(); return n!; });
+    const node = await waitFor(() => { const n = [...container.querySelectorAll<HTMLElement>("[data-exec-graph] [data-node]")].find((x) => x.getAttribute("data-node-name")!.includes("src/calendar/ics.py")); expect(n).toBeDefined(); return n!; });
     fireEvent.click(node);
     fireEvent.click(await waitFor(() => { const b = $(container, '[data-action="xg-locate"]'); expect(b).not.toBeNull(); return b!; }));
     const hit = await waitFor(() => { const x = $(container, '[data-trace] [data-step][data-selected="true"]'); expect(x).not.toBeNull(); return x!; });
