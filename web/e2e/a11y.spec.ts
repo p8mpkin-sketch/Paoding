@@ -277,3 +277,34 @@ for (const theme of THEMES) {
     await scan("严格判定");
   });
 }
+
+// 过程列表改成一条一行之后（长会话 demo-9）：收着的行、会话活动面板、全部展开后的全文与输出、点开的组，各扫一遍。
+for (const theme of THEMES) {
+  test(`axe：过程列表一条一行、展开、连续同类的组（${theme}）`, async ({ page }) => {
+    await page.addInitScript((t) => localStorage.setItem("paoding.theme", t), theme);
+    const scan = async (what: string) => {
+      await page.waitForTimeout(200);
+      const r = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"]).analyze();
+      expect(r.violations.map((v) => `${what} ${v.id}（${v.impact}）× ${v.nodes.length}：${v.nodes.slice(0, 3).map((n) => n.target.join(" ")).join(" | ")}`)).toEqual([]);
+    };
+    await page.goto("/p/demo-9");
+    await expect(page.locator("[data-activity] [data-act='call']").first()).toBeVisible();
+    await page.locator('[data-activity] [data-action="act-run-toggle"]').first().click();
+    await page.locator('[data-activity] [data-act="call"][data-state="bad"] [data-action="act-toggle"]').first().click();
+    await scan("会话活动面板");
+    await page.locator('[data-task-tab="steps"]').click();
+    await expect(page.locator("[data-trace] [data-run]")).toHaveCount(3);
+    await scan("过程（收着）");
+    await page.locator('[data-action="trace-follow"]').click();
+    await page.locator("[data-trace] [data-run] .tr-line").first().click();
+    await page.locator('[data-trace] [data-flags~="truncated"] .tr-line').click();
+    await page.locator('[data-trace] [data-flags~="truncated"]').scrollIntoViewIfNeeded();
+    await scan("过程（点开一组与一条出错的命令）");
+    await page.locator('[data-action="trace-expand"]').click();
+    await expect(page.locator("[data-trace] [data-row-detail]").first()).toBeVisible();
+    await scan("过程（全部展开）");
+    await page.locator("[data-task-scroll]").evaluate((e) => { e.scrollTop = e.scrollHeight; });
+    await scan("过程（全部展开，滚到底）");
+  });
+}
+

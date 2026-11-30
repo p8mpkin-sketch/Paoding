@@ -403,8 +403,56 @@ export function staticScripts(): Script[] {
   for (const [u, ti, tc, to] of [[260, 6100, 0, 720], [310, 7400, 5600, 880], [340, 8800, 7000, 1400]] as const)
     w.ev(adapter("S1", "solve"), "cost", (i) => ({ task_id: i.S1, source: "proxy", model: "model-a", tokens_in: ti, tokens_cached: tc, tokens_out: to, usd_milli: u, wall_s: 9, price_table: "prices@1" }));
   w.release("S1", "solve", 280);
-  return [{ pid: b.pid, steps: b.steps }, { pid: c.pid, steps: c.steps }, { pid: d.pid, steps: d.steps }, { pid: e.pid, steps: e.steps }, { pid: o.pid, steps: o.steps }, { pid: r.pid, steps: r.steps }, { pid: w.pid, steps: w.steps }];
+  // demo-9：开放道，一场长的求解会话在跑（过程列表与分组的示例）。连着读十个文件、连着四次 cat、连着三次 sed；
+  // 一次出错且输出被截断的命令、一次模型输出到上限、一次失败的工具调用、会话中途人给的一条指导。
+  const g = new Builder("demo-9");
+  const dig = "查清 parse_date 丢时区的问题影响到哪些调用方，给出修法与要补的测试。";
+  g.input("statement", `${dig}\n`);
+  g.open("示例题：查清丢时区影响到哪里", dig, {
+    goal: { statement: dig, accept: "open" },
+    scope: [{ resource: "workspace", pattern: "", actions: ["read", "write"], risk: "r0" }],
+    budget: { usd_milli: 4000, wall_s: 3600, verify_share: 0.2, bootstrap_share: 0.3 },
+    judges: [], profile: { info: "complete", judge: "none", reversibility: "r0" },
+  });
+  g.lease("S1", "solve");
+  let turns = 0;
+  const bill = (n: number) => {
+    for (; turns < n; turns++) {
+      const k = turns;
+      g.ev(adapter("S1", "solve"), "cost", (i) => ({ task_id: i.S1, source: "proxy", model: "model-a", tokens_in: 4000 + k * 310, tokens_cached: k ? 3600 + k * 290 : 0, tokens_out: 60 + (k % 5) * 45, usd_milli: 18 + (k % 4) * 3, wall_s: 4, price_table: "prices@1" }));
+    }
+  };
+  let seen = 0;
+  LONG_STEPS.forEach((x, n) => {
+    seen++;
+    if (x.hint) g.ev(HUMAN, "hint", () => ({ text: x.hint }), `h${n}`);
+    // 在途的那一次（最后一步）还没有留档
+    if (x.tool === "exec" && n < LONG_STEPS.length - 1) { bill(seen); g.exec(`e${n}`, "S1", "shell", x.gist ?? "", x.out ?? "", x.exit ?? 0, x.truncated ?? false); }
+  });
+  bill(seen);
+  return [{ pid: b.pid, steps: b.steps }, { pid: c.pid, steps: c.steps }, { pid: d.pid, steps: d.steps }, { pid: e.pid, steps: e.steps }, { pid: o.pid, steps: o.steps }, { pid: r.pid, steps: r.steps }, { pid: w.pid, steps: w.steps }, { pid: g.pid, steps: g.steps }];
 }
+
+/** demo-9 的长会话：一步是一次模型调用连同它发起的一次工具调用。剧本的留档、计量与会话活动都从这一份出。 */
+type LongStep = { think?: string; say?: string; tool?: string; gist?: string; out?: string; ok?: boolean; exit?: number; truncated?: boolean; stop?: string; hint?: string };
+const SRC_FILES = ["src/dates.py", "src/calendar/recur.py", "src/calendar/ics.py", "src/api/events.py", "src/api/serializers.py", "src/jobs/reminder.py", "src/jobs/digest.py", "src/export/csv.py", "src/export/ical.py", "src/utils/tz.py"];
+const LONG_STEPS: LongStep[] = [
+  { think: "先摸清仓库结构，再找 parse_date 的全部调用方。调用方多的话逐个读，别凭函数名猜。", say: "先看仓库结构，再找 parse_date 的调用方。", tool: "exec", gist: "ls -la src tests", out: "src:\napi  calendar  dates.py  export  jobs  utils\n\ntests:\ntest_dates.py  test_events.py  test_export.py\n" },
+  { tool: "exec", gist: "rg -n 'parse_date\\(' src --type py | head -40", out: SRC_FILES.map((f, i) => `${f}:${12 + i * 7}:    when = parse_date(raw)`).join("\n") + "\n" },
+  ...SRC_FILES.map((f, i): LongStep => ({ ...(i === 3 ? { think: "api/events.py 把结果直接写进数据库，这里丢了时区就是脏数据，不只是显示问题。继续把剩下的读完。" } : {}), tool: "Read", gist: f, out: `def handler(raw):\n    when = parse_date(raw)  # ${f}\n    return when.isoformat()` })),
+  { say: "十个调用方读完了：api 与 jobs 两处会把结果落库，其余只用于显示。先看落库的两处写了什么。", tool: "exec", gist: "cat src/api/events.py", out: "from dates import parse_date\n\ndef create(raw):\n    return db.insert(parse_date(raw))\n" },
+  { tool: "exec", gist: "cat src/api/serializers.py", out: "class EventOut:\n    starts_at: datetime\n" },
+  { think: "serializers 里没有再处理时区，说明全靠 parse_date 给对。", tool: "exec", gist: "cat src/jobs/reminder.py", out: "def due(now):\n    return [e for e in events() if parse_date(e.raw) <= now]\n" },
+  { tool: "exec", gist: "cat src/jobs/digest.py", out: "def window(day):\n    start = parse_date(day)\n" },
+  { say: "跑一遍全部测试，看现在红了哪些。", tool: "exec", gist: "python -m pytest -q --maxfail=50", out: "..F.F......F...F\n" + "E   AssertionError: assert '2024-03-10T02:30:00' == '2024-03-10T02:30:00-05:00'\n".repeat(12), exit: 1, truncated: true },
+  { hint: "先只看 tests/test_dates.py，别的测试套件太慢。", think: "收到指导：只看 test_dates.py。把失败的断言逐条列出来。", say: "按你的指导，只跑 tests/test_dates.py，并把失败的断言逐条列出来：第一条是带偏移量的输入丢了偏移；第二条是夏令时切换那天的本地时刻；第三条", stop: "max_tokens" },
+  { tool: "exec", gist: "python -m pytest -q tests/test_dates.py", out: "..F.F\n2 failed, 3 passed\n", exit: 1 },
+  { tool: "exec", gist: "sed -n '1,40p' src/dates.py", out: "def parse_date(s):\n    return datetime.strptime(s[:19], \"%Y-%m-%dT%H:%M:%S\")\n" },
+  { tool: "exec", gist: "sed -n '1,60p' tests/test_dates.py", out: "def test_offset():\n    assert parse_date('2024-03-10T02:30:00-05:00').utcoffset() is not None\n" },
+  { tool: "exec", gist: "sed -n '1,30p' src/utils/tz.py", out: "def to_utc(dt):\n    return dt.astimezone(timezone.utc)\n" },
+  { say: "查一下 fromisoformat 在 3.10 上对偏移量的支持，免得修法依赖更高的版本。", tool: "WebFetch", gist: "https://docs.python.org/3.10/library/datetime.html#datetime.datetime.fromisoformat", out: "不在可以访问的范围里：docs.python.org", ok: false },
+  { think: "联不了网就不查文档了，直接在本地的解释器上试。", say: "文档查不了，改成在本地直接试：把旧实现换成 fromisoformat 再跑 test_dates.py。", tool: "exec", gist: "git stash && python - <<'PY'\nfrom datetime import datetime\nprint(datetime.fromisoformat('2024-03-10T02:30:00-05:00').utcoffset())\nPY\npython -m pytest -q tests/test_dates.py" },
+];
 
 /** 复核会话（地图 Q34）的示例活动：读交付里的依据、重跑一条自检、交回读数。 */
 export function reviewActivityDemo(): Record<string, unknown>[] {
@@ -447,6 +495,20 @@ export function activityDemo(live: boolean, pid = ""): Record<string, unknown>[]
       { ...turn(8100, 40, 7300, "end_turn") },
       { kind: "end", ok: true, turns: 9, gist: "success", ms: 41000 },
     ].map((x, i) => ({ n: i + 1, round: 1, ...x }));
+  }
+  if (pid === "demo-9") {
+    const xs: Record<string, unknown>[] = [];
+    LONG_STEPS.forEach((x, n) => {
+      const last = n === LONG_STEPS.length - 1;
+      if (x.think) xs.push({ kind: "think", text: x.think });
+      xs.push({ ...turn(4000 + n * 310, 60 + (n % 5) * 45, n ? 3600 + n * 290 : 0, x.stop ?? "tool_use") });
+      if (x.say) xs.push({ kind: "say", text: x.say });
+      if (!x.tool) return;
+      xs.push({ kind: "call", tool: x.tool, gist: x.gist, id: `g${n}` });
+      if (!last || !live) xs.push({ kind: "result", id: `g${n}`, ok: x.ok ?? !(x.exit ?? 0), gist: (x.out ?? "ok").slice(0, 600), size: (x.out ?? "ok").length * (x.truncated ? 40 : 1) });
+    });
+    if (!live) xs.push({ ...turn(11000, 300, 10400, "end_turn") }, { kind: "end", ok: true, turns: LONG_STEPS.length + 1, gist: "success" });
+    return xs.map((x, i) => ({ n: i + 1, round: 1, ...x }));
   }
   const xs: Record<string, unknown>[] = [
     { kind: "think", text: "变红是相对上一次提交说的。先看最近几次提交改了什么，再整体跑一遍测试，拿到失败名单。" },

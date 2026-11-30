@@ -205,3 +205,163 @@ describe("任务页：过程追踪、执行图、文件、概要条", () => {
     await waitFor(() => expect(files.querySelectorAll("[data-file]")).toHaveLength(1));
   });
 });
+
+describe("过程列表：一条一行、点开才有全文、关键状态一行可见、连续同类合并（假后端 demo-9：一场长会话）", () => {
+  const open9 = async () => {
+    const r = rig();
+    const v = renderWith(r, <Cockpit pid="demo-9" asOf={null} node={null} />);
+    await waitFor(() => expect($(v.container, '[data-task-tab="steps"]')).not.toBeNull());
+    fireEvent.click($(v.container, '[data-task-tab="steps"]')!);
+    const trace = await waitFor(() => { const t = $(v.container, "[data-trace]"); expect(t?.querySelectorAll("[data-run]").length).toBe(3); return t!; });
+    return { ...v, trace };
+  };
+  const line = (row: Element) => row.querySelector<HTMLElement>(":scope > .tr-line")!;
+
+  it("默认每条只有一行摘要：思考取首句、命令取首行；点开才有思考全文、命令全文与输出；再点收起", async () => {
+    const { trace } = await open9();
+    expect(trace.querySelector("[data-row-detail]")).toBeNull();
+    const think = $(trace, '[data-kind="think"]')!;
+    expect(think.textContent).toContain("先摸清仓库结构，再找 parse_date 的全部调用方。");
+    expect(think.textContent).not.toContain("别凭函数名猜");             // 第二句在全文里
+    fireEvent.click(line(think));
+    await waitFor(() => expect($(think, "[data-think-full]")!.textContent).toContain("别凭函数名猜"));
+    expect(think.getAttribute("data-open")).toBe("true");
+    expect($(think, '[data-action="row-toggle"]')!.getAttribute("aria-expanded")).toBe("true");
+    fireEvent.click($(think, '[data-action="row-toggle"]')!);
+    await waitFor(() => expect($(think, "[data-row-detail]")).toBeNull());
+    // 多行的命令：行上只有首行；点开是全文
+    const now = trace.querySelector('[data-call-state="now"]')!.closest("[data-step]")!;
+    expect(line(now).textContent).toContain("git stash && python - <<'PY'");
+    expect(line(now).textContent).not.toContain("fromisoformat");
+    fireEvent.click(line(now));
+    await waitFor(() => expect($(now, "[data-call-command]")!.textContent).toContain("datetime.fromisoformat('2024-03-10T02:30:00-05:00')"));
+    // 有输出的命令：点开看输出与执行记录
+    const ls = [...trace.querySelectorAll<HTMLElement>('[data-tool="exec"]')].find((x) => x.textContent!.includes("ls -la src tests"))!;
+    expect($(ls, "[data-call-output]")).toBeNull();
+    fireEvent.click(line(ls));
+    await waitFor(() => expect($(ls, "[data-call-output]")!.textContent).toContain("test_dates.py"));
+    expect($(ls, '[data-action="trace-evidence"]')).not.toBeNull();
+  });
+
+  it("关键状态在一行里就看得见：出错与退出码、输出被截断、模型输出到上限、人的指导", async () => {
+    const { trace } = await open9();
+    const cut = $(trace, '[data-flags~="truncated"]')!;
+    expect(line(cut).textContent).toContain("python -m pytest -q --maxfail=50");
+    expect($(line(cut), '[data-flag="truncated"]')!.textContent).toBe("输出被截断");
+    expect($(line(cut), '[data-flag="exit"]')!.textContent).toBe("退出码 1");
+    expect($(line(cut), '[data-call-state="bad"]')!.textContent).toBe("出错");
+    const top = $(trace, '[data-flags~="cut"]')!;
+    expect(top.getAttribute("data-kind")).toBe("turn");
+    expect($(line(top), '[data-flag="cut"]')!.textContent).toBe("到输出上限");
+    const web = $(trace, '[data-tool="WebFetch"]')!;
+    expect(web.classList.contains("bad")).toBe(true);
+    expect($(line(web), '[data-call-state="bad"]')).not.toBeNull();
+    const hint = $(trace, '[data-trace-session] [data-flags~="human"][data-kind="human"]')!;
+    expect(hint.classList.contains("you")).toBe(true);
+    expect(line(hint).textContent).toContain("先只看 tests/test_dates.py");
+    expect(trace.querySelectorAll(".tr-row.bad")).toHaveLength(3);          // 两次非零退出、一次没联上网
+  });
+
+  it("连续同类并成一行带计数，点开才逐条看；出错的、在途的、带自述的不并进去", async () => {
+    const { trace } = await open9();
+    const runs = [...trace.querySelectorAll<HTMLElement>("[data-run]")];
+    expect(runs.map((x) => `${x.getAttribute("data-run-sig")}×${x.getAttribute("data-run-count")}`)).toEqual(["Read×10", "exec:cat×3", "exec:sed×3"]);
+    expect($(runs[0], "[data-run-times]")!.textContent).toBe("连续 10 次");
+    expect(line(runs[0]).textContent).toContain("src/dates.py");
+    expect(trace.querySelectorAll('[data-tool="Read"]')).toHaveLength(0);     // 成员收着
+    // 第四次 cat 前面有一段自述，单独一行；出错的 pytest、在途的 exec 也各自一行
+    expect([...trace.querySelectorAll<HTMLElement>('[data-step][data-tool="exec"]')].map((x) => line(x).textContent!).filter((t) => t.includes("cat ")).length).toBe(1);
+    fireEvent.click(line(runs[0]));
+    await waitFor(() => expect(runs[0].querySelectorAll('[data-step][data-tool="Read"]')).toHaveLength(10));
+    expect($(runs[0], "[data-run-members]")!.getAttribute("data-run-members")).toBe("21");   // 十次调用、十次模型调用、中间一段思考
+    expect(runs[0].querySelectorAll('[data-kind="think"]')).toHaveLength(1);
+    // 成员也是一行一条，可以再点开
+    const m = runs[0].querySelector<HTMLElement>('[data-step][data-tool="Read"]')!;
+    fireEvent.click(line(m));
+    await waitFor(() => expect($(m, "[data-call-output]")!.textContent).toContain("parse_date(raw)"));
+    fireEvent.click($(runs[0], '[data-action="run-toggle"]')!);
+    await waitFor(() => expect(runs[0].querySelectorAll("[data-step]")).toHaveLength(0));
+    // 概要档：成员里只剩调用
+    fireEvent.click($(trace, '[data-action="trace-brief"]')!);
+    fireEvent.click(line(runs[0]));
+    await waitFor(() => expect($(runs[0], "[data-run-members]")!.getAttribute("data-run-members")).toBe("10"));
+  });
+
+  it("筛选或搜索时不合并：要找的条目直接排出来；清掉之后又并回去", async () => {
+    const { trace } = await open9();
+    fireEvent.click($(trace, '[data-filter="tool"]')!);
+    await waitFor(() => expect(trace.querySelectorAll("[data-run]")).toHaveLength(0));
+    expect(trace.querySelectorAll('[data-step][data-kind="call"]')).toHaveLength(23);
+    fireEvent.click($(trace, '[data-filter="all"]')!);
+    await waitFor(() => expect(trace.querySelectorAll("[data-run]")).toHaveLength(3));
+    fireEvent.change($(trace, "[data-trace-search]")!, { target: { value: "calendar/ics" } });
+    await waitFor(() => expect(trace.querySelectorAll("[data-step]")).toHaveLength(2));   // rg 的输出里有它，Read 那一次也是
+    expect(trace.querySelectorAll("[data-run]")).toHaveLength(0);
+  });
+
+  it("全部展开：每一行、每一组都开着；全部收起：回到一条一行。单独点过的行也一起归位", async () => {
+    const { trace } = await open9();
+    const expand = $(trace, '[data-action="trace-expand"]') as HTMLButtonElement, collapse = $(trace, '[data-action="trace-collapse"]') as HTMLButtonElement;
+    expect(collapse.disabled).toBe(true);
+    fireEvent.click(line($(trace, '[data-kind="think"]')!));
+    await waitFor(() => expect(collapse.disabled).toBe(false));
+    fireEvent.click(expand);
+    await waitFor(() => expect(trace.querySelectorAll('[data-step][data-tool="Read"]')).toHaveLength(10));
+    const steps = [...trace.querySelectorAll("[data-step]")];
+    expect(steps).toHaveLength(62);
+    expect(steps.every((x) => x.getAttribute("data-open") === "true" && x.querySelector(":scope > [data-row-detail]") !== null)).toBe(true);
+    expect(expand.disabled).toBe(true);
+    fireEvent.click(collapse);
+    await waitFor(() => expect(trace.querySelector("[data-row-detail]")).toBeNull());
+    expect(trace.querySelectorAll("[data-run][data-open='true']")).toHaveLength(0);
+  });
+
+  it("键盘：j/k 在行之间走（组算一行，开着时走进成员），Enter 展开或收起选中的那一行", async () => {
+    const { trace } = await open9();
+    const selected = () => $(trace, '[data-row][data-selected="true"]');
+    const press = (key: string) => fireEvent.keyDown(window, { key });
+    const run = $(trace, "[data-run]")!;
+    for (let i = 0; i < 40 && selected() !== run; i++) press("j");
+    expect(selected()).toBe(run);
+    press("Enter");
+    await waitFor(() => expect(run.getAttribute("data-open")).toBe("true"));
+    press("j");
+    await waitFor(() => expect(selected()?.closest("[data-run]")).toBe(run));
+    expect(selected()!.hasAttribute("data-step")).toBe(true);
+    press("Enter");
+    await waitFor(() => expect(selected()!.getAttribute("data-open")).toBe("true"));
+    press("k");
+    await waitFor(() => expect(selected()).toBe(run));
+    press("Enter");
+    await waitFor(() => expect(run.getAttribute("data-open")).toBe("false"));
+  });
+
+  it("从执行图“在过程里定位”到组里的一条：那一组自己打开，选中的就是那一条", async () => {
+    const r = rig();
+    const { container } = renderWith(r, <Cockpit pid="demo-9" asOf={null} node={null} />);
+    await waitFor(() => expect($(container, '[data-task-tab="struct"]')).not.toBeNull());
+    fireEvent.click($(container, '[data-task-tab="struct"]')!);
+    const node = await waitFor(() => { const n = [...container.querySelectorAll<HTMLElement>("[data-exec-graph] [data-node]")].find((x) => x.getAttribute("aria-label")!.includes("src/calendar/ics.py")); expect(n).toBeDefined(); return n!; });
+    fireEvent.click(node);
+    fireEvent.click(await waitFor(() => { const b = $(container, '[data-action="xg-locate"]'); expect(b).not.toBeNull(); return b!; }));
+    const hit = await waitFor(() => { const x = $(container, '[data-trace] [data-step][data-selected="true"]'); expect(x).not.toBeNull(); return x!; });
+    expect(hit.textContent).toContain("src/calendar/ics.py");
+    expect(hit.closest("[data-run]")!.getAttribute("data-open")).toBe("true");
+  });
+
+  it("顶上的会话活动面板用同一套合并规则：连续同类一行带计数，点开逐条；每次调用一行，点开才有结果", async () => {
+    const { container } = await open9();
+    const panel = await waitFor(() => { const p = $(container, "[data-activity]"); expect(p?.querySelectorAll('[data-act="run"]').length).toBeGreaterThan(0); return p!; });
+    if ($(panel, '[data-action="activity-all"]')) fireEvent.click($(panel, '[data-action="activity-all"]')!);
+    await waitFor(() => expect([...panel.querySelectorAll('[data-act="run"]')].map((x) => x.getAttribute("data-run-count"))).toEqual(["10", "3", "3"]));
+    const run = $(panel, '[data-act="run"]')!;
+    expect(run.querySelectorAll('[data-act="call"]')).toHaveLength(0);
+    fireEvent.click($(run, '[data-action="act-run-toggle"]')!);
+    await waitFor(() => expect(run.querySelectorAll('[data-act="call"][data-tool="Read"]')).toHaveLength(10));
+    const bad = $(panel, '[data-act="call"][data-state="bad"]')!;
+    expect($(bad, "[data-act-out]")).toBeNull();
+    fireEvent.click($(bad, '[data-action="act-toggle"]')!);
+    await waitFor(() => expect($(bad, "[data-act-out]")!.textContent).toContain("AssertionError"));
+  });
+});
+

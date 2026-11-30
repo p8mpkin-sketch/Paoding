@@ -5,9 +5,12 @@
 // 可回放的实时性（焚决首炼，炼档 001）：开放道的活动分段登记进事件账。还没入账的条目标“未入账”；
 // exec 那一行可点开那次执行的留档（证据语域），自述不可点；回放（as_of）时只排那一刻已入账的条目，与当时实时所见相同。
 import { useEffect, useRef, useState } from "react";
+import { ChevronRight } from "lucide-react";
 import type { ActCall, ActItem, ActResult, SessionActivity as Doc } from "../api/activity-types";
 import { useServices } from "../app/context";
 import { btnClass } from "../kit";
+import type { Atom } from "../model/groups";
+import { group, headline, sigOf, sigParts } from "../model/groups";
 import { usd } from "../model/text";
 import { Plain } from "./registers";
 import { LEASE_WORD } from "./Sessions";
@@ -59,45 +62,81 @@ function statusWord(d: Doc): string {
 
 function CallRow({ c, r, now, pending, onEvidence }: { c: ActCall; r: ActResult | undefined; now: boolean; pending: boolean; onEvidence: (id: string) => void }) {
   const state = r ? (r.ok ? "ok" : "bad") : now ? "now" : "gone";
+  const [open, setOpen] = useState(false);
+  const first = headline(c.gist);
+  const more = first !== c.gist.trim() || !!r?.gist;
   return (
-    <li className={`act-call ${state}`} data-act="call" data-tool={c.tool} data-state={state} data-anchored={pending ? "no" : "yes"}>
-      <span className="act-mark" aria-hidden="true">{state === "ok" ? "✓" : state === "bad" ? "✗" : state === "now" ? "…" : "·"}</span>
-      <b className="k-mono act-tool">{c.tool}</b>
-      <code className="act-gist"><Plain text={c.gist} /></code>
-      {state === "bad" && r && <span className="sr-only">出错</span>}
-      {r?.artifact && (
-        <button type="button" className="chip" data-action="act-evidence" data-artifact-ref={r.artifact} onClick={() => onEvidence(r.artifact!)}>看执行记录<span className="k-mono ink3">{r.artifact}</span></button>
-      )}
-      {pending && <span className="tk-tag t2" data-act-pending>未入账</span>}
-      {r && r.gist && (
-        <details className="act-out">
-          <summary className="t2">{r.ok ? "结果" : "出错"}</summary>
-          <pre className="k-mono"><Plain text={r.gist} /></pre>
-        </details>
+    <li className={`act-call ${state}${open ? " is-open" : ""}`} data-act="call" data-tool={c.tool} data-state={state} data-anchored={pending ? "no" : "yes"}>
+      <div className="act-line">
+        <span className="act-mark" aria-hidden="true">{state === "ok" ? "✓" : state === "bad" ? "✗" : state === "now" ? "…" : "·"}</span>
+        <b className="k-mono act-tool">{c.tool}</b>
+        <code className="act-gist"><Plain text={first} /></code>
+        {state === "bad" && <span className="act-flag">出错</span>}
+        {pending && <span className="tk-tag t2" data-act-pending>未入账</span>}
+        {r?.artifact && (
+          <button type="button" className="chip" data-action="act-evidence" data-artifact-ref={r.artifact} onClick={() => onEvidence(r.artifact!)}>看执行记录<span className="k-mono ink3">{r.artifact}</span></button>
+        )}
+        {more ? <button type="button" className="act-chev" aria-expanded={open} aria-label={open ? "收起这一条" : "展开这一条"} data-action="act-toggle" onClick={() => setOpen((v) => !v)}><ChevronRight aria-hidden="true" /></button> : <span className="act-chev" aria-hidden="true" />}
+      </div>
+      {open && (
+        <div className="act-out" data-act-out>
+          {first !== c.gist.trim() && <pre className="k-mono" tabIndex={0}><Plain text={c.gist} /></pre>}
+          {r?.gist ? <><span className="t2">{r.ok ? "结果" : "出错"}</span><pre className="k-mono" tabIndex={0}><Plain text={r.gist} /></pre></> : null}
+        </div>
       )}
     </li>
   );
 }
 
-/** 条目序列：工具调用与它的结果合成一行；自述单列一行；一轮结束是一条分隔。 */
+/** 条目序列：工具调用与它的结果合成一行；自述单列一行；一轮结束是一条分隔。
+ *  连续同类的调用并成一行带计数（规则在 model/groups.ts，与过程列表、执行图是同一套）。 */
 function Items({ items, now, anchored, onEvidence }: { items: ActItem[]; now: ActCall | null; anchored: number | null; onEvidence: (id: string) => void }) {
   const [all, setAll] = useState(false);
-  const pending = (x: ActItem, r?: ActResult) => anchored !== null && Math.max(x.n, r?.n ?? 0) > anchored;
+  const [openRuns, setOpenRuns] = useState<Set<number>>(() => new Set());
   const results = new Map(items.filter((x): x is ActResult => x.kind === "result").map((x) => [x.id, x]));
-  const rows = items.filter((x) => x.kind !== "result");
+  const pending = (x: ActItem) => { const r = x.kind === "call" ? results.get(x.id) : undefined; return anchored !== null && Math.max(x.n, r?.n ?? 0) > anchored; };
+  const atom = (x: ActItem): Atom => (
+    x.kind === "turn" ? { role: "head", plain: x.stop !== "max_tokens" && x.stop !== "refusal" }
+      : x.kind === "think" ? { role: "head", plain: true }
+        : x.kind === "say" ? { role: "say", plain: true }
+          : x.kind === "call" ? { role: "call", sig: sigOf(x.tool, x.tool === "exec" ? x.gist : null), plain: results.get(x.id)?.ok === true }
+            : { role: "loose", plain: true });
+  const seen = (x: ActItem) => x.kind === "call" || x.kind === "say" || x.kind === "end";
+  type VRow = { type: "item"; x: ActItem } | { type: "run"; sig: string; calls: ActCall[] };
+  const rows = group(items.filter((x) => x.kind !== "result"), atom).flatMap((u): VRow[] => (
+    u.type === "run" ? [{ type: "run", sig: u.run.sig, calls: u.run.calls as ActCall[] }] : u.step.items.filter(seen).map((x) => ({ type: "item", x }))));
   const shown = all ? rows : rows.slice(-SHOWN);
+  const one = (x: ActItem) => (
+    x.kind === "call" ? <CallRow key={x.n} c={x} r={results.get(x.id)} now={now?.id === x.id} pending={pending(x)} onEvidence={onEvidence} />
+      : x.kind === "say" ? <li key={x.n} className="act-say" data-act="say" data-anchored={pending(x) ? "no" : "yes"}><Plain text={x.text} />{pending(x) && <span className="tk-tag t2" data-act-pending>未入账</span>}</li>
+        : x.kind === "end" ? <li key={x.n} className="act-end t2" data-act="end">第 {x.round} 轮结束{x.ok ? "" : "（异常）"}</li>
+          : null);
   return (
     <>
       {rows.length > shown.length && (
         <button type="button" className={btnClass("bare", "sm")} data-action="activity-all" onClick={() => setAll(true)}>前面还有 {rows.length - shown.length} 条，展开全部</button>
       )}
       <ol className="act-list" data-act-list>
-        {shown.map((x) =>
-          x.kind === "call" ? <CallRow key={x.n} c={x} r={results.get(x.id)} now={now?.id === x.id} pending={pending(x, results.get(x.id))} onEvidence={onEvidence} />
-            : x.kind === "say" ? <li key={x.n} className="act-say" data-act="say" data-anchored={pending(x) ? "no" : "yes"}><Plain text={x.text} />{pending(x) && <span className="tk-tag t2" data-act-pending>未入账</span>}</li>
-              : x.kind === "end" ? <li key={x.n} className="act-end t2" data-act="end">第 {x.round} 轮结束{x.ok ? "" : "（异常）"}</li>
-                : null,
-        )}
+        {shown.map((v) => {
+          if (v.type === "item") return one(v.x);
+          const key = v.calls[0].n;
+          const open = openRuns.has(key);
+          const { tool, program } = sigParts(v.sig);
+          return (
+            <li key={`run${key}`} className={`act-run${open ? " is-open" : ""}`} data-act="run" data-run-count={v.calls.length}>
+              <div className="act-line">
+                <span className="act-mark ok" aria-hidden="true">✓</span>
+                <b className="k-mono act-tool">{program ?? tool}</b>
+                <span className="act-count">连续 {v.calls.length} 次</span>
+                <code className="act-gist t2"><Plain text={v.calls.slice(0, 6).map((c) => headline(c.gist, false, 60)).join("  ·  ")} /></code>
+                {v.calls.some(pending) && <span className="tk-tag t2">未入账</span>}
+                <button type="button" className="act-chev" aria-expanded={open} aria-label={open ? `收起这 ${v.calls.length} 次` : `逐条看这 ${v.calls.length} 次`} data-action="act-run-toggle"
+                  onClick={() => setOpenRuns((s) => { const n = new Set(s); if (n.has(key)) n.delete(key); else n.add(key); return n; })}><ChevronRight aria-hidden="true" /></button>
+              </div>
+              {open && <ol className="act-list act-run-in">{v.calls.map(one)}</ol>}
+            </li>
+          );
+        })}
       </ol>
     </>
   );

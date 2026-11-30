@@ -3,6 +3,8 @@
 // 模型调用的 token 取活动条目 turn（CLI 流自带的 usage），花费取端点代理的 cost 事件，两者按会话内序号对齐，对不上就各自单列。
 import type { ActCall, ActItem, ActResult, ActThink, ActTurn } from "../api/activity-types";
 import type { Event } from "../api/types";
+import type { Atom } from "./groups";
+import { sigOf } from "./groups";
 
 export type Kind =
   | "think" | "turn" | "cost" | "say" | "call" | "end"
@@ -44,6 +46,9 @@ export type Entry = {
   text: string;
   /** 已入账（活动分段登记进事件账）；null 表示这个会话不入账。 */
   anchored?: boolean | null;
+  /** 执行留档里记的：输出超过执行层的上限被截断；退出码。只有执行类的调用有。 */
+  truncated?: boolean;
+  exit?: number | null;
 };
 
 export type Round = { n: number; entries: Entry[]; turns: number; calls: number; from: number; to: number };
@@ -184,7 +189,8 @@ export function buildTrace(events: Event[], acts: Record<string, ActFeed>): Trac
         const state: CallState = r ? (r.ok ? "ok" : "bad") : feed.live ? "now" : "gone";
         const dur = r && typeof r.t === "number" && typeof c.t === "number" ? Math.max(0, r.t - c.t) : null;
         if (r?.artifact) absorbed.add(r.artifact);
-        out.push({ ...base, kind: "call", tool: c.tool, state, dur, result: r, ...(r?.artifact ? { artifact: r.artifact } : {}), text: `${c.tool} ${c.gist} ${r?.gist ?? ""}` });
+        const ex = r?.artifact ? execOf(evById.get(r.artifact)) : null;
+        out.push({ ...base, kind: "call", tool: c.tool, state, dur, result: r, ...(r?.artifact ? { artifact: r.artifact } : {}), ...(ex ?? {}), text: `${c.tool} ${c.gist} ${r?.gist ?? ""}` });
       }
     }
     if (!paired) {
@@ -221,6 +227,7 @@ export function buildTrace(events: Event[], acts: Record<string, ActFeed>): Trac
       key: `e${e.seq}`, lease: kind === "human" || kind === "scope" || kind === "budget" ? (e.actor.kind === "adapter" ? lease : null) : lease,
       during: null, round: 0, at: e.ts, order: order++, kind, ev: e, text: `${e.kind} ${textOf(b)}`,
       ...(tool ? { tool } : {}), ...(artifact ? { artifact } : {}), ...(kind === "call" ? { state: bad ? "bad" as const : "ok" as const, dur: null } : {}),
+      ...(kind === "call" ? execOf(e) ?? {} : {}),
     });
   }
 
@@ -314,6 +321,13 @@ export function buildTrace(events: Event[], acts: Record<string, ActFeed>): Trac
   return { entries: out, blocks, sessions, counts, totals };
 }
 
+/** 执行留档里的截断标记与退出码；不是执行留档就没有。 */
+function execOf(e: Event | undefined): { truncated: boolean; exit: number | null } | null {
+  const exec = (e?.body as B | undefined)?.exec as B | undefined;
+  if (!e || e.kind !== "register_artifact" || !exec) return null;
+  return { truncated: exec.truncated === true, exit: typeof exec.exit_code === "number" ? exec.exit_code : null };
+}
+
 function costOf(e: Event): Cost {
   const b = e.body as B;
   return { usd_milli: num(b.usd_milli), tokens_in: num(b.tokens_in), tokens_cached: num(b.tokens_cached), tokens_out: num(b.tokens_out), model: str(b.model) };
@@ -339,6 +353,61 @@ export function dur(ms: number | null | undefined): string {
   if (ms < 60_000) return `${(ms / 1000).toFixed(1).replace(/\.0$/, "")}s`;
   const s = Math.round(ms / 1000);
   return `${Math.floor(s / 60)}m${String(s % 60).padStart(2, "0")}s`;
+}
+
+// —— 一行里就要看得见的标记，与分组用的视图（过程列表与执行图共用） ——
+
+export type Flag = "failed" | "gone" | "truncated" | "cut" | "refused" | "abnormal" | "human";
+export const FLAG_WORD: Record<Flag, string> = {
+  failed: "出错", gone: "没等到结果", truncated: "输出被截断", cut: "到输出上限", refused: "拒绝回答", abnormal: "异常结束", human: "你的操作",
+};
+
+/** 一条上要醒目标出的事：失败的调用、被截断的输出、模型输出到上限、拒答、异常结束的一轮、人插手的地方。 */
+export function flagsOf(x: Entry): Flag[] {
+  const f: Flag[] = [];
+  if (x.kind === "call") {
+    if (x.state === "bad") f.push("failed");
+    if (x.state === "gone") f.push("gone");
+    if (x.truncated) f.push("truncated");
+  }
+  if (x.kind === "turn") {
+    const stop = (x.item as ActTurn | undefined)?.stop;
+    if (stop === "max_tokens") f.push("cut");
+    if (stop === "refusal") f.push("refused");
+  }
+  if (x.kind === "end" && !(x.item as { ok?: boolean } | undefined)?.ok) f.push("abnormal");
+  if (x.kind === "alert") f.push("failed");
+  if (byHuman(x)) f.push("human");
+  return f;
+}
+
+/** 人做的：指导、审批、追问、叫停、授权……（事件的发起者是人）。 */
+export function byHuman(x: Entry): boolean {
+  return (x.kind === "human" || x.kind === "scope") && x.ev?.actor.kind === "human";
+}
+
+/** 调用的命令原文：活动条目取 gist；事件来的执行取留档里记的命令。不是调用为 null。 */
+export function commandOf(x: Entry): string | null {
+  if (x.kind !== "call") return null;
+  if (x.item) return (x.item as ActCall).gist;
+  const exec = (x.ev?.body as B | undefined)?.exec as B | undefined;
+  return exec ? str(exec.command) : null;
+}
+
+/** 执行类的调用（命令）：活动里的 exec，或事件来的执行留档。 */
+export function isExec(x: Entry): boolean {
+  return x.kind === "call" && (x.tool === "exec" || (x.ev?.kind === "register_artifact" && !x.item));
+}
+
+/** 分组（model/groups.ts）看一条的方式。 */
+export function entryAtom(x: Entry): Atom {
+  switch (x.kind) {
+    case "think": case "cost": return { role: "head", plain: true };
+    case "turn": return { role: "head", plain: !flagsOf(x).length };
+    case "say": return { role: "say", plain: true };
+    case "call": return { role: "call", sig: sigOf(x.tool ?? "工具", isExec(x) ? commandOf(x) ?? "" : null), plain: x.state === "ok" && !x.truncated, ...(x.item ? {} : { alone: true }) };
+    default: return { role: "loose", plain: true };
+  }
 }
 
 // —— 执行图的布局（§2.3）：一行一个会话，从左到右按轨迹次序；人的操作在单独的“你”泳道 ——
