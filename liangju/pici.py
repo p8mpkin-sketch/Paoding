@@ -51,6 +51,7 @@ PLAN_ARM_FIELDS = ("model", "version", "endpoint", "sampling", "meter", "price_t
 # 原形适配的冒烟记录（评测台的 `paoding_eval/yuanxing.py` 写出）。量具不 import 评测台，这里照同样的规矩另核一遍；
 # 两边由 tests/integration/test_yuanxing_smoke_agree.py 对齐
 SMOKE_KIND = "yuanxing-smoke"
+CANARY = "canary"  # 金丝雀的计划写的档号（与判定那一头合成金丝雀用的是同一个字）
 ADAPTER_ID = re.compile(r"yx-[0-9a-f]{16}")
 SMOKE_CONDITIONS = ("model", "answer", "usage", "unattended", "isolated", "clean")  # 现行设计 6.3 的六条
 
@@ -95,10 +96,15 @@ def smoke_lacks(record: Any, arm: dict[str, Any] | None = None) -> list[str]:
     return out
 
 
-def yuanxing_ready(arms: dict[str, Any], record: Any) -> dict[str, Any] | None:
+def yuanxing_ready(arms: dict[str, Any], record: Any, stand_in: bool = False) -> dict[str, Any] | None:
     """登记了原形臂就要有一份够格的冒烟记录（6.3：六条具备之前原形臂没有读数）。回记进批次头的那几项；没有原形臂回
-    None。六条不具备时拒绝登记：把原形臂从这一批里拿掉再登记，那一批的原形门就是「未判」。"""
+    None。六条不具备时拒绝登记：把原形臂从这一批里拿掉再登记，那一批的原形门就是「未判」。
+
+    金丝雀的批次（`stand_in`，计划里的档号是 `CANARY`）是唯一的例外：封顶那一只拿本火充当原形臂（9.3），不经适配，
+    所以不要冒烟记录；批次头里写明是替身，这样的批次判不了任何一份真的炼档。"""
     names = sorted(n for n, a in arms.items() if a.get("role") == "yuanxing")
+    if stand_in and names and record is None:
+        return {"stand_in": True}
     if not names:
         if record is not None:
             raise Refused("这一批没有登记原形臂，不要给冒烟记录")
@@ -285,7 +291,8 @@ def start(a: argparse.Namespace) -> int:
         if why:
             raise Refused(why)
     smoke = read_json(Path(a.yuanxing_smoke)) if getattr(a, "yuanxing_smoke", None) else None
-    yuanxing = yuanxing_ready(arms, smoke)
+    canary = bool(a.plan) and read_json(Path(a.plan)).get("dossier") == CANARY
+    yuanxing = yuanxing_ready(arms, smoke, stand_in=canary)
     question_set = planned["question_set"] if planned else {"code": a.set_code, "source": a.set_source}
     if not planned and a.questions:  # 没有计划也给了题集文件：摘要与题数照样记下，开判前核
         digest, count = set_digest(read_json(Path(a.questions)))
@@ -307,7 +314,13 @@ def start(a: argparse.Namespace) -> int:
         "watchdog_s": planned["watchdog_s"] if planned else (float(a.watchdog_s) if a.watchdog_s else None),
         "arms": arms,
         "unequal": [],
-        "yuanxing_gate": "可判" if yuanxing else "未判：这一批没有跑原形臂",
+        "yuanxing_gate": (
+            "未判：这一批没有跑原形臂"
+            if not yuanxing
+            else "替身：原形臂由本火充当，只验流程"
+            if yuanxing.get("stand_in")
+            else "可判"
+        ),
         "yuanxing": yuanxing,  # 原形适配：冒烟记录的摘要、适配的标识、参照程序的版本；没有原形臂是 None
         "caps": planned["caps"] if planned else {"per_question_usd_milli": None, "total_usd_milli": None},
         "start": stamp(Path(a.config)),
@@ -316,6 +329,7 @@ def start(a: argparse.Namespace) -> int:
         "added_questions": 0,
         "set_judged_times": 0,
         "reused": [],
+        "canary": canary,  # 金丝雀的批次：验的是试火台自己，判不了任何一份真的炼档
         "reconciliation": {},
     }
     write_json(out, doc)

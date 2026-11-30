@@ -74,3 +74,11 @@ def test_registering_a_prototype_arm_needs_the_record_and_the_header_keeps_its_d
     assert start("没有原形臂") == 0
     doc = read_json(tmp_path / "没有原形臂" / "batch.json")
     assert doc["yuanxing"] is None and doc["yuanxing_gate"].startswith("未判")
+
+
+def test_a_canary_plan_may_register_a_stand_in_prototype_arm_without_a_smoke_record():
+    """封顶那一只拿本火充当原形臂（9.3），不经适配：只有档号写作 canary 的计划可以不给冒烟记录，批次头里写明是替身。"""
+    arms = {"B": ARMS["B"], "A0": A0}
+    assert pici.yuanxing_ready(arms, None, stand_in=True) == {"stand_in": True}
+    assert pici.yuanxing_ready({"B": ARMS["B"]}, None, stand_in=True) is None
+    assert pici.yuanxing_ready(arms, SMOKE, stand_in=True)["adapter"] == ADAPTER  # 给了冒烟记录就照常核

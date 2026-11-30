@@ -217,27 +217,39 @@ def test_the_commands_carry_the_trial_plan_and_record(cli, tmp_path):
         "questions": {"set": "S1", "digest": "q" * 64},
         "judge": {"model": "m-judge", "version": "v1", "prompts": "p@1"},
         "items": items, "readings": {"结论可追率": {"B": 0, "F": 1}}, "cost": {"total_usd_milli": 120},
+        "bench": "st-0123456789abcdef",
     }  # fmt: skip
     (tmp_path / "record.json").write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
     assert mod.main(["ronghuo", no, "--set", "结论可追率:F=1"]) == 2  # 手填的入口关掉了
-    run(mod, "ronghuo", no, "--record", tmp_path / "record.json")
+    # 三只金丝雀要对着记录里那一版试火台都判对过，才出结局（现行设计 9.3）
+    birds = tmp_path / "canaries"
+    birds.mkdir()
+    canaries = ["--canaries", str(birds)]
+
+    def bird(name: str, bench: str = record["bench"], ok: bool = True) -> None:
+        doc = {"kind": "bench-canary", "name": name, "bench": bench, "ok": ok}
+        (birds / f"{name}.json").write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+
+    assert mod.main(["ronghuo", no, "--record", str(tmp_path / "record.json")]) == 2  # 没给金丝雀的结果
+    bird("安慰剂")
+    bird("退步")
+    assert mod.main(["ronghuo", no, "--record", str(tmp_path / "record.json"), *canaries]) == 2  # 少一只
+    bird("封顶", bench="st-ffffffffffffffff")
+    assert mod.main(["ronghuo", no, "--record", str(tmp_path / "record.json"), *canaries]) == 2  # 对的是另一版试火台
+    bird("封顶", ok=False)
+    assert mod.main(["ronghuo", no, "--record", str(tmp_path / "record.json"), *canaries]) == 2  # 判错了
+    bird("封顶")
+    run(mod, "ronghuo", no, "--record", tmp_path / "record.json", *canaries)
     d = json.loads((dossiers / f"{no}-result-first.json").read_text(encoding="utf-8"))
+    assert (
+        d["trial_record"]["canaries"]["bench"] == record["bench"] and len(d["trial_record"]["canaries"]["results"]) == 3
+    )
     assert d["outcome_proposed"] == "helian" and d["yuanxing_gate"]["state"] == "unjudged"  # 没有原形臂：最高合炼
     assert mod.main(["jue", no, "--by", "cz", "--outcome", "helian"]) == 2  # 没给记录
-    assert mod.main(["jue", no, "--by", "cz", "--outcome", "huolian", "--record", str(tmp_path / "record.json")]) == 2
-    run(
-        mod,
-        "jue",
-        no,
-        "--by",
-        "cz",
-        "--outcome",
-        "helian",
-        "--record",
-        tmp_path / "record.json",
-        "--date",
-        "2026-11-28",
-    )
+    rec = ["--record", str(tmp_path / "record.json")]
+    assert mod.main(["jue", no, "--by", "cz", "--outcome", "huolian", *rec, *canaries]) == 2
+    assert mod.main(["jue", no, "--by", "cz", "--outcome", "helian", *rec]) == 2  # 定阶之前再核一次金丝雀
+    run(mod, "jue", no, "--by", "cz", "--outcome", "helian", *rec, *canaries, "--date", "2026-11-28")
     d = json.loads((dossiers / f"{no}-result-first.json").read_text(encoding="utf-8"))
     md = (dossiers / f"{no}-result-first.md").read_text(encoding="utf-8")
     assert d["status"] == "adopted" and d["verdict"]["system"] == "helian" and md == lh.render(d)

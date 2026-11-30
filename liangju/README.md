@@ -238,8 +238,53 @@ python -m liangju.shihuotai record --batch $B --questions questions.json --plan 
 - 没有计划的批次每个题次的预算缺省 20 美元（`--usd`，占位），时限缺省 3600 秒（`--watchdog-s`）；带计划的批次
   这两样都用计划里的，不另给。
 
-**现在还没有的**：三只金丝雀经试火台跑一遍；品阶史核对的后一半（拿记录的原件重算）；试火记录里目标维之外的
-各维读数（`readings` 现在是空表）。看门狗到了时限，试火台只是不再等，实例上那道题不会被它停掉。
+- **目标维之外的读数。** `record --reading 维名=统计`（可重复）把试火台自己算得出的各臂读数写进记录的
+  `readings`：`passed`（过线的题次数）、`unfinished`（没有跑完的题次数）、`cost_median`（每题次折算花费的
+  中位数，毫美元）、`seconds_median`（每题次用时的中位数，秒）。维名要与炼档里预登记的一字不差；不点名的维不写；
+  某条臂上算不出来的不估，拒绝。
+- **试火台的版本。** 记录里的 `bench` 是出读数的那几个文件（`BENCH_FILES`）的内容摘要。金丝雀是对着某一版判对
+  的，这几个文件一改，版本就变，三只都要重跑。
+
+**现在还没有的**：品阶史核对的后一半（拿记录的原件重算）。看门狗到了时限，试火台只是不再等，实例上那道题不会被
+它停掉。三只金丝雀的命令齐了（下一小节），但还没有拿真模型跑过。
+
+### 三只金丝雀（现行设计 9.3）
+
+验的是试火台自己：摆三个已知答案的局面，各跑一个批次，看这一路（跑、盲判、折算、出记录、判定）能不能照实判出
+来。任何一只判错，这一版试火台出的结局不作数。从档号 003 起，`lianhua.py ronghuo` 与 `jue` 要用 `--canaries`
+给出放三份结果的目录，对着记录里那一版试火台没有都判对就不出结局。
+
+| 金丝雀 | 怎么摆 | 应当判出 |
+| --- | --- | --- |
+| 安慰剂 | 合火臂不跑，复用同火对照：`--reuse F:B1=<来源批次>@<功法摘要>` | 结局是并火 |
+| 退步 | 合火臂的实例用削弱了一项本火能力的功法起：`--arm F=…` | 结局是反噬 |
+| 封顶 | 合火臂的实例用故意限制过的功法起；原形臂拿本火充当：`--reuse A0:B=<来源批次>@<功法摘要>` | 原形门未过 |
+
+每一只的做法相同：
+
+```bash
+# 计划的档号写 canary，臂名照常（B、B1、F，封顶另有 A0）；本火与同火对照可以照常用 --reuse 从起点轮搬
+python -m liangju.pici start --batch $C --id C-1 --purpose 判定 --plan canary-plan.json \
+    --questions questions.json --config <引擎用的配置文件>
+python -m liangju.shihuotai run --batch $C --questions questions.json --config <引擎用的配置文件> \
+    --instance … [--arm F=…] [--reuse …]... --judge judge.json
+python -m liangju.shihuotai record --batch $C --questions questions.json --plan canary-plan.json \
+    --reading 过线的题次数=passed --out canary-record.json
+uv run python scripts/lianhua.py canary --name 退步 --plan canary-plan.json --record canary-record.json \
+    --out canaries/退步.json          # 判错时退出码是 1，结果照样写下
+```
+
+几条要知道的：
+
+- 档号写作 `canary` 的计划只能判金丝雀，判不了任何一份真的炼档；换一个臂名来复用（`F:B1`、`A0:B`）也只有这样
+  的批次可以。封顶那一批的原形臂是替身，登记时不要冒烟记录，批次头里写明「替身」，它只能复用、不经适配去跑。
+- 退步靠的是本火维「过线的题次数」：合火比本火少得超过本火与同火对照之差，就是本火维退步。所以出记录时一定要点
+  `--reading 过线的题次数=passed`。
+- 封顶核的是原形门的状态，不是结局那一栏。判定表里「不及原形」要求合火对本火不退、本来够得上收下；真跑的时候合
+  火只是被限制，对本火也退，结局会落在并火或反噬。这一只验的是原形臂那一路走到了门、门看出了落后；「不及原形」
+  这个结局本身由判定函数里合成的那一只验（`lianhua.canaries`）。
+- 削弱与限制用哪团火、怎么起那个实例由人定，写在计划那条臂的 `what` 里。差别要大到盖过噪声底，否则金丝雀会
+  因为摆得不够狠而判错。
 
 ## 花费的两个数：折算与实际计费
 

@@ -8,7 +8,8 @@
         --instance <地址>,<数据目录>[,<令牌文件>] [--arm F=<地址>,<数据目录>[,<令牌文件>]]... \\
         [--yuanxing yuanxing.json] [--reuse B=<来源批次目录>@<功法摘要>]... \\
         [--judge judge.json] [--mode dry_run|formal] [--usd 20] [--watchdog-s 秒]
-    python -m liangju.shihuotai record --batch <批次目录> --questions questions.json --plan plan.json --out record.json
+    python -m liangju.shihuotai record --batch <批次目录> --questions questions.json --plan plan.json \\
+        --out record.json [--reading 维名=统计]...
 
 **各条臂怎么跑。** 批次头里登记了哪些臂就跑哪些臂，角色由批次头定：
 
@@ -29,6 +30,10 @@
 不符，试火中止。每个题次有看门狗的时限（批次头里的，没有计划时用 `--watchdog-s`）：到了记「看门狗」，这个题次
 不过线。带计划的批次有总花费上限：各题次的花费加起来到了上限，不再开新的题次，试火中止，结局未判。
 
+**金丝雀（9.3）。** 档号写作 canary 的计划登记出来的批次是金丝雀的批次：只有它可以换一个臂名来复用
+（`--reuse F:B1=…` 安慰剂的合火复用同火对照，`--reuse A0:B=…` 封顶的原形臂拿本火充当）。`record --reading
+维名=统计` 把试火台自己算得出的各臂读数写进记录；记录里的 `bench` 是这一版试火台的标识。
+
 **复用（4.6，N11）。** `--reuse 臂=来源批次目录@摘要`：这条臂不跑，从来源批次搬题次记录。我们自己的臂按「功法
 摘要、题集摘要、模型」三样核，原形臂按「对象版本、题集摘要、模型」核（`@` 后面给现在的功法摘要或对象版本）：
 来源批次的题集摘要、那条臂登记的模型与版本、它每一个题次记录里的功法摘要（原形臂是程序的版本），有一样不同
@@ -40,6 +45,7 @@
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import hashlib
 import io
 import json
@@ -270,7 +276,7 @@ class Bench:
     questions: dict[str, dict[str, Any]]
     instances: dict[str, Instance]  # 臂名 → 实例（我们自己的臂）
     yuanxing: dict[str, Any] | None
-    reuse: dict[str, tuple[Path, str]]  # 臂名 → （来源批次目录，现在的功法摘要或对象版本）
+    reuse: dict[str, tuple[Path, str, str]]  # 臂名 → （来源批次目录，现在的功法摘要或对象版本，来源批次里的臂名）
     watchdog_s: float
     usd_milli: int
     total_cap: int | None
@@ -291,23 +297,31 @@ def _pairs(specs: list[str] | None, what: str) -> dict[str, str]:
     return out
 
 
-def check_reuse(batch: dict[str, Any], name: str, source: Path, expect: str) -> list[tici.Attempt]:
-    """要复用的臂三样都对得上才搬（4.6）。回来源批次里这条臂的题次记录。"""
+def check_reuse(
+    batch: dict[str, Any], name: str, source: Path, expect: str, src_name: str | None = None
+) -> list[tici.Attempt]:
+    """要复用的臂三样都对得上才搬（4.6）。回来源批次里这条臂的题次记录，臂名已经换成这一批的。
+
+    `src_name` 是来源批次里的臂名，缺省与这一批的同名。不同名只给金丝雀用（安慰剂的合火复用同火对照，封顶的原形臂
+    拿本火充当）：核的还是那三样，按来源那条臂的角色定核功法摘要还是对象版本。"""
+    src_name = src_name or name
     if not (source / "batch.json").exists():
         raise Refused(f"复用 {name} 臂：来源批次 {source} 里没有批次头")
     src = read_json(source / "batch.json")
-    arm, old = batch["arms"][name], (src.get("arms") or {}).get(name)
+    arm, old = batch["arms"][name], (src.get("arms") or {}).get(src_name)
     if not isinstance(old, dict):
-        raise Refused(f"复用 {name} 臂：来源批次 {src.get('id')} 里没有登记这条臂")
+        raise Refused(f"复用 {name} 臂：来源批次 {src.get('id')} 里没有登记 {src_name} 臂")
+    if src_name != name and not batch.get("canary"):
+        raise Refused(f"复用 {name} 臂：换一条臂的名字来复用（{src_name}）只许金丝雀的批次这样做")
     mine, theirs = (batch.get("question_set") or {}).get("digest"), (src.get("question_set") or {}).get("digest")
     if not mine or mine != theirs:
         raise Refused(f"复用 {name} 臂：题集摘要不同（或有一边没有记），拒绝复用")
     if (arm["model"], arm["version"]) != (old.get("model"), old.get("version")):
         raise Refused(f"复用 {name} 臂：模型或版本标识与来源批次登记的不同，拒绝复用")
-    rows = [a for a in tici.load_all(source) if a.arm == name]
+    rows = [dataclasses.replace(a, arm=name) for a in tici.load_all(source) if a.arm == src_name]
     if not rows:
-        raise Refused(f"复用 {name} 臂：来源批次里没有这条臂的题次记录")
-    prototype = arm["role"] == "yuanxing"
+        raise Refused(f"复用 {name} 臂：来源批次里没有 {src_name} 臂的题次记录")
+    prototype = old.get("role") == "yuanxing"
     had = sorted({str((a.own.get("program") or {}).get("version")) if prototype else str(a.gongfa) for a in rows})
     if had != [expect]:
         what = "对象版本" if prototype else "功法摘要"
@@ -334,13 +348,16 @@ def preflight(a: argparse.Namespace) -> Bench:
         if not Path(q["snapshot"]).is_dir():
             raise Refused(f"题 {qid} 的快照目录不在：{q['snapshot']}")
 
-    reuse: dict[str, tuple[Path, str]] = {}
-    for name, spec in _pairs(a.reuse, "--reuse").items():
+    reuse: dict[str, tuple[Path, str, str]] = {}
+    for key, spec in _pairs(a.reuse, "--reuse").items():
+        name, _, src_name = key.partition(":")
         source, sep, expect = spec.rpartition("@")
         if name not in arms or not sep or not source or not expect:
-            raise Refused(f"--reuse 写成 臂名=<来源批次目录>@<功法摘要或对象版本>，臂要在批次头里：{name}={spec}")
-        check_reuse(batch, name, Path(source).expanduser(), expect)
-        reuse[name] = (Path(source).expanduser(), expect)
+            raise Refused(
+                f"--reuse 写成 臂名[:来源臂名]=<来源批次目录>@<功法摘要或对象版本>，臂要在批次头里：{key}={spec}"
+            )
+        check_reuse(batch, name, Path(source).expanduser(), expect, src_name or name)
+        reuse[name] = (Path(source).expanduser(), expect, src_name or name)
 
     given = {n: Instance.parse(s) for n, s in _pairs(a.arm, "--arm").items()}
     stray = sorted(set(given) - set(arms))
@@ -358,6 +375,10 @@ def preflight(a: argparse.Namespace) -> Bench:
                 raise Refused(f"{name} 臂没有去处：用 --instance 或 --arm {name}=… 指一个起好的分析实例")
             instances[name] = inst
         elif arm["role"] == "yuanxing":
+            if (batch.get("yuanxing") or {}).get("stand_in"):
+                raise Refused(
+                    f"{name} 臂在这一批里是替身（本火充当原形）：只能用 --reuse {name}:<本火的臂名>=… 复用，不跑"
+                )
             if not a.yuanxing:
                 raise Refused(f"{name} 是原形臂：用 --yuanxing 给原形适配的设置（{YUANXING_KEYS}）")
             yuanxing = read_json(Path(a.yuanxing))
@@ -546,12 +567,13 @@ class Runner:
 def carry(bench: Bench) -> list[dict[str, Any]]:
     """把要复用的臂的题次记录搬过来，回写进批次头的那几行。"""
     out = []
-    for name, (source, expect) in sorted(bench.reuse.items()):
-        rows = check_reuse(bench.batch, name, source, expect)
+    for name, (source, expect, src_name) in sorted(bench.reuse.items()):
+        rows = check_reuse(bench.batch, name, source, expect, src_name)
         for a in rows:
             if a.question in bench.questions:
                 tici.save(bench.batch_dir, a)
-        out.append({"arm": name, "from": str(read_json(source / "batch.json").get("id")), "matched": expect})
+        row = {"arm": name, "from": str(read_json(source / "batch.json").get("id")), "matched": expect}
+        out.append(row if src_name == name else {**row, "source_arm": src_name})
     return out
 
 
@@ -593,8 +615,53 @@ def run(a: argparse.Namespace) -> int:
 
 # ---------------------------------------------------------------- 试火记录（带计划的批次）
 
+# 试火台自己的版本：出读数的这几个文件的内容摘要。记进试火记录（`bench`）。金丝雀是对着某一版试火台判对的，
+# 试火台一改这个标识就变，原先的金丝雀结果就不再算数（9.3：每次改动试火台都要重跑）
+BENCH_FILES = ("shihuotai.py", "tici.py", "huizong.py", "mangpan.py", "pici.py", "jiage.py", "common.py", "model.py")
 
-def build_record(batch_dir: Path, questions_path: Path, plan: dict[str, Any]) -> dict[str, Any]:
+
+def bench_version() -> str:
+    here = Path(__file__).resolve().parent
+    return "st-" + sha({name: sha((here / name).read_bytes()) for name in BENCH_FILES})[:16]
+
+
+def _median(xs: list[float]) -> float | None:
+    xs = sorted(xs)
+    if not xs:
+        return None
+    mid = len(xs) // 2
+    return xs[mid] if len(xs) % 2 else (xs[mid - 1] + xs[mid]) / 2
+
+
+# 目标维之外，试火台自己从题次记录算得出的各臂读数。哪几维进记录由人在出记录时点名（`--reading 维名=统计`）：
+# 维名要与炼档里预登记的一字不差，判定那一头不收没有预登记的维
+STATS: dict[str, tuple[str, Any]] = {
+    "passed": ("过线的题次数", lambda rows: sum(r.passed for r in rows)),
+    "unfinished": ("没有跑完的题次数", lambda rows: sum(r.a.status != "finished" for r in rows)),
+    "cost_median": ("每题次折算花费的中位数（毫美元）", lambda rows: _median([r.a.cost_usd_milli for r in rows])),
+    "seconds_median": (
+        "每题次用时的中位数（秒；有题次没有记用时就不出这个数）",
+        lambda rows: None if any(r.a.elapsed_s is None for r in rows) else _median([r.a.elapsed_s for r in rows]),
+    ),
+}
+
+
+def readings_of(per_arm: dict[str, list[huizong.Row]], dims: dict[str, str]) -> dict[str, dict[str, Any]]:
+    out: dict[str, dict[str, Any]] = {}
+    for dim, stat in dims.items():
+        if stat not in STATS:
+            raise Refused(f"读数 {dim} 要的统计 {stat} 试火台不会算：只有 {sorted(STATS)}")
+        row = {arm: STATS[stat][1](rows) for arm, rows in sorted(per_arm.items()) if rows}
+        lacks = sorted(arm for arm, v in row.items() if v is None)
+        if lacks:
+            raise Refused(f"读数 {dim}（{STATS[stat][0]}）在 {'、'.join(lacks)} 臂上算不出来：不估，这一维不要点")
+        out[dim] = row
+    return out
+
+
+def build_record(
+    batch_dir: Path, questions_path: Path, plan: dict[str, Any], dims: dict[str, str] | None = None
+) -> dict[str, Any]:
     """照试火记录的形状（`paoding_fenjue/shihuo.py` 的 `RECORD_KEYS`）写出这一批。量具不 import 那个文件，
     两边由 tests/integration/test_shihuotai_record.py 对齐：这里写出的记录要被 `check_record` 收下。
 
@@ -630,7 +697,10 @@ def build_record(batch_dir: Path, questions_path: Path, plan: dict[str, Any]) ->
         rows = per_arm.get(name, [])
         seen = sorted({m for r in rows for m in r.a.models_seen})
         prototype = reg["role"] == "yuanxing"
-        marks = sorted({str((r.a.own.get("program") or {}).get("version") if prototype else r.a.gongfa) for r in rows})
+        # 原形臂记对象版本；金丝雀里拿本火充当的原形臂没有对象，记它的功法摘要
+        marks = sorted(
+            {str(((r.a.own.get("program") or {}).get("version") if prototype else None) or r.a.gongfa) for r in rows}
+        )
         arms[name] = {
             "model": reg["model"] if seen in ([], [reg["model"]]) else "、".join(seen),
             "version": reg["version"],
@@ -647,14 +717,15 @@ def build_record(batch_dir: Path, questions_path: Path, plan: dict[str, Any]) ->
         "questions": {"set": plan["questions"]["set"], "digest": batch["question_set"]["digest"]},
         "judge": {k: judge[k] for k in ("model", "version", "prompts")},
         "items": sorted(items, key=lambda x: (x["arm"], x["q"], x["run"])),
-        "readings": {},
+        "readings": readings_of(per_arm, dims or {}),
         "cost": {"total_usd_milli": sum(i["cost_usd_milli"] for i in items)},
         "reuse": batch.get("reused") or [],
+        "bench": bench_version(),
     }
 
 
 def record(a: argparse.Namespace) -> int:
-    doc = build_record(Path(a.batch), Path(a.questions), read_json(Path(a.plan)))
+    doc = build_record(Path(a.batch), Path(a.questions), read_json(Path(a.plan)), _pairs(a.reading, "--reading"))
     write_json(Path(a.out), doc)
     print(
         f"试火记录写在 {a.out}：{len(doc['items'])} 个题次，状态 {doc['status']}，"
@@ -681,6 +752,7 @@ def main(argv: list[str] | None = None) -> int:
     c = sub.add_parser("record", help="带计划的批次：写出试火记录")
     for name in ("batch", "questions", "plan", "out"):
         c.add_argument(f"--{name}", required=True)
+    c.add_argument("--reading", action="append", help=f"维名=统计，可重复；统计取 {sorted(STATS)}")
     a = ap.parse_args(argv)
     try:
         return {"run": run, "record": record}[a.cmd](a)

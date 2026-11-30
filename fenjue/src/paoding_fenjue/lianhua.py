@@ -541,6 +541,96 @@ def misjudged_canaries() -> list[str]:
     return [name for name, d, want in canaries() if _judge(d, gate=True)[0] != want]
 
 
+# ---------------------------------------------------------------- 经试火台跑的三只金丝雀（现行设计 9.3）
+#
+# 上面那三只是合成的，验的是判定函数。这里的三只是真跑出来的：各自一份档号写作 CANARY 的计划、一个试火台跑完的
+# 批次、一份试火台写出的试火记录，验的是试火台这一路（跑、盲判、折算、出记录）到判定函数能不能把已知的差别照实
+# 判出来。结果是对着某一版试火台（记录里的 bench）判的：试火台一改就要重跑。
+
+CANARY = "canary"  # 金丝雀的计划写的档号
+BENCH_CANARY_TARGET = "留出题上的过线数"  # 吸收目标维：由记录里逐题次的结果重算四格
+BENCH_CANARY_NATIVE = "过线的题次数"  # 本火维：出记录时点名（--reading 过线的题次数=passed）
+# 名字 → (怎么摆, 应当判出什么)。封顶核的是原形门的状态，不是结局这一栏：判定表里「不及原形」要求合火对本火不退、
+# 本来够得上收下；真跑的时候合火只是被限制，对本火也退，结局落在并火或反噬。它验的是原形臂这一路走到了门、门
+# 看出了落后。「不及原形」这个结局本身由上面合成的那一只验。
+BENCH_CANARIES = {
+    "安慰剂": ("合火与本火完全相同（合火臂复用同火对照）", "结局是并火"),
+    "退步": ("合火被故意削弱一项本火能力", "结局是反噬"),
+    "封顶": ("合火被故意限制，原形臂拿本火充当", "原形门未过"),
+}
+
+
+def bench_canary(name: str, plan: Mapping[str, Any], record: Mapping[str, Any]) -> dict[str, Any]:
+    """拿一只金丝雀的计划与试火记录判一次，回一份结果（`ok` 是判对没有）。计划或记录本身不合格时拒绝，那不算判错。"""
+    if name not in BENCH_CANARIES:
+        raise StepError(f"金丝雀只有 {list(BENCH_CANARIES)}")
+    if plan.get("dossier") != CANARY:
+        raise StepError(f"这份计划的档号不是 {CANARY}：金丝雀用它自己的计划，不拿真炼档的计划来充")
+    errors = shihuo.check_record(record, plan)
+    if errors:
+        raise StepError("这份试火记录不能用来判金丝雀：" + "；".join(errors))
+    if not record.get("bench"):
+        raise StepError("记录里没有试火台的版本（bench）：金丝雀是对着某一版试火台判的")
+    if BENCH_CANARY_NATIVE not in record["readings"]:
+        raise StepError(
+            f"记录里没有「{BENCH_CANARY_NATIVE}」这一维：出记录时加上 --reading {BENCH_CANARY_NATIVE}=passed"
+        )
+    arms = plan["arms"]
+    if name == "封顶" and "A0" not in arms:
+        raise StepError("封顶这一只要有原形臂 A0（原形适配还没有的时候拿本火充当）")
+    d: dict[str, Any] = {
+        "dossier": CANARY,
+        "arms": {k: str(v.get("what") or k) for k, v in arms.items()},
+        "parity": {"class": "equal"},
+        "yanti": {"passed": True},
+        "readings": [
+            {
+                "dim": BENCH_CANARY_TARGET,
+                "kind": "异火",
+                "dir": "up",
+                "target": True,
+                "n": plan["questions"]["count"] * shihuo.RUNS,
+            },
+            {"dim": BENCH_CANARY_NATIVE, "kind": "本火", "dir": "up"},
+        ],
+    }
+    try:
+        _fill(d, shihuo.values(record, plan, d))
+    except ValueError as e:
+        raise StepError(str(e)) from e
+    outcome, why = _judge(d, gate=True)
+    gate = d["yuanxing_gate"]["state"]
+    ok = {"安慰剂": outcome == "binghuo", "退步": outcome == "fanshi", "封顶": gate == "failed"}[name]
+    return {
+        "kind": "bench-canary",
+        "name": name,
+        "bench": record["bench"],
+        "plan_hash": record["plan_hash"],
+        "record_hash": shihuo.digest(record),
+        "want": BENCH_CANARIES[name][1],
+        "outcome": outcome,
+        "gate": gate,
+        "ok": ok,
+        "why": why,
+    }
+
+
+def canaries_lacking(bench: Any, results: list[Mapping[str, Any]]) -> list[str]:
+    """对着这一版试火台，三只金丝雀还差什么。空表即三只都判对了。任何一只判错或没有判过，这一版试火台出的结局
+    不作数（9.3）。同一只判过几次的，有一次判错就算错：不许挑着报。"""
+    if not isinstance(bench, str) or not bench:
+        return ["试火记录里没有试火台的版本（bench）：不知道该对哪一版核金丝雀"]
+    lacks = []
+    for name in BENCH_CANARIES:
+        mine = [r for r in results if r.get("kind") == "bench-canary" and r.get("name") == name]
+        mine = [r for r in mine if r.get("bench") == bench]
+        if not mine:
+            lacks.append(f"{name}：没有对着这一版试火台（{bench}）判过")
+        elif not all(r.get("ok") is True for r in mine):
+            lacks.append(f"{name}：判错了")
+    return lacks
+
+
 def judge(d: dict[str, Any]) -> tuple[str, list[str]]:
     """按 03 §3 判结局，返回结局与每一维的判（达门槛、不退、胜、退）及理由。
 

@@ -179,7 +179,7 @@ def check_plan(plan: Mapping[str, Any], d: Mapping[str, Any]) -> list[str]:
 def check_record(record: Mapping[str, Any], plan: Mapping[str, Any]) -> list[str]:
     """一份试火记录能不能拿来判这份计划。返回拒绝的理由；空表即可以判。"""
     lacks = [k for k in RECORD_KEYS if k not in record]
-    extra = sorted(set(record) - {*RECORD_KEYS, "reuse", "note"})
+    extra = sorted(set(record) - {*RECORD_KEYS, "reuse", "note", "bench"})
     if lacks or extra:
         return [f"试火记录的栏不对：缺 {lacks}，多 {extra}"]
     errors: list[str] = []
