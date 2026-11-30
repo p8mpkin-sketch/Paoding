@@ -12,6 +12,8 @@
     uv run python scripts/lianhua.py ronghuo <档号> --set '维:F=1' … [--values 读数.json] [--run-tests]   # 判结局
     uv run python scripts/lianhua.py ronghuo <档号> --record 试火记录.json   # 003 起：读数只从试火记录读入
     uv run python scripts/lianhua.py jue <档号> --by cz --outcome huolian [--condition …] [--record 试火记录.json]
+    uv run python scripts/lianhua.py canary --name 安慰剂|退步|封顶 --plan 计划.json --record 记录.json --out 结果.json
+    （003 起：ronghuo 与 jue 另要 --canaries <放三只金丝雀结果的目录>，没有都判对就不出结局）
     uv run python scripts/lianhua.py sanhuo <档号> --by cz --why …     # 散火：火位指回上一团火
     uv run python scripts/lianhua.py status [<档号>]                    # 每份炼档走到哪一步、下一步是什么
     uv run python scripts/lianhua.py render <档号>                      # 由 JSON 重新生成 .md
@@ -299,8 +301,35 @@ def _parse_set(items: list[str]) -> dict[str, dict[str, Any]]:
     return out
 
 
+def _canaries(d: dict[str, Any], record: dict[str, Any] | None, where: str | None) -> dict[str, Any] | None:
+    """要试火计划的炼档：出结局之前，三只金丝雀要对着记录里那一版试火台都判对过（现行设计 9.3）。回记进炼档的一笔。"""
+    if not lh.needs_plan(d) or record is None:
+        return None
+    if not where:
+        raise lh.StepError("要给三只金丝雀的结果（--canaries 目录）：没有核过金丝雀，试火台出的结局不作数")
+    results = [json.loads(f.read_text(encoding="utf-8")) for f in sorted(Path(where).glob("*.json"))]
+    lacks = lh.canaries_lacking(record.get("bench"), results)
+    if lacks:
+        raise lh.StepError("三只金丝雀没有都判对，试火台出的结局不作数：" + "；".join(lacks))
+    mine = [r for r in results if r.get("kind") == "bench-canary" and r.get("bench") == record["bench"]]
+    return {"bench": record["bench"], "results": sorted(lh.shihuo.digest(r) for r in mine)}
+
+
+def cmd_canary(a: argparse.Namespace) -> None:
+    plan, record = _record(a.plan), _record(a.record)
+    assert plan is not None and record is not None
+    out = lh.bench_canary(a.name, plan, record)
+    _write_json(Path(a.out), out)
+    how, want = lh.BENCH_CANARIES[a.name]
+    print(f"{a.name}（{how}）：应当{want}；判出的结局是{lh.OUTCOMES[out['outcome']]}，{lh.GATE[out['gate']]}")
+    print(f"{'判对了' if out['ok'] else '判错了'}；试火台的版本 {out['bench']}；结果写在 {a.out}")
+    if not out["ok"]:
+        raise SystemExit(1)
+
+
 def cmd_ronghuo(a: argparse.Namespace) -> None:
     d = load(a.no)
+    checked = _canaries(d, _record(a.record), a.canaries)
     values = _parse_set(a.set)
     if a.values:
         for dim, v in json.loads(Path(a.values).read_text(encoding="utf-8")).items():
@@ -319,6 +348,8 @@ def cmd_ronghuo(a: argparse.Namespace) -> None:
         finally:
             cand.unlink(missing_ok=True)
     d = lh.ronghuo(d, values, gongfa_raw()["jie"], record=_record(a.record))
+    if checked:
+        d["trial_record"]["canaries"] = checked
     print(f"结局提议：{lh.OUTCOMES[d['outcome_proposed']]}；品阶提议：{d['jie_proposed']}")
     for w in d["outcome_why"]:
         print("  " + w)
@@ -326,6 +357,7 @@ def cmd_ronghuo(a: argparse.Namespace) -> None:
 
 
 def cmd_jue(a: argparse.Namespace) -> None:
+    _canaries(load(a.no), _record(a.record), a.canaries)
     d, g = lh.jue(load(a.no), gongfa_raw(), a.by, a.date or _today(), a.outcome, a.condition, record=_record(a.record))
     save(d)
     if g != gongfa_raw():
@@ -555,6 +587,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--values", help="读数（JSON：维 → {臂: 值}）")
     p.add_argument("--run-tests", action="store_true", help="出处是测试的读数：换上这团火跑一遍，过了 F=1")
     p.add_argument("--record", help="试火记录（JSON）：要试火计划的炼档，读数只从它读入")
+    p.add_argument("--canaries", help="放三只金丝雀结果的目录（canary 写出的那些文件）")
     p.set_defaults(fn=cmd_ronghuo)
     p = sub.add_parser("jue", help="定阶：记裁决；收下时改功法、上一团火进常设留出")
     p.add_argument("no")
@@ -563,7 +596,14 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--condition", action="append", default=[])
     p.add_argument("--date")
     p.add_argument("--record", help="试火记录（JSON）：定阶之前核它的哈希并重算结局")
+    p.add_argument("--canaries", help="放三只金丝雀结果的目录：定阶之前再核一次")
     p.set_defaults(fn=cmd_jue)
+    p = sub.add_parser("canary", help="拿一只经试火台跑出来的金丝雀判一次（现行设计 9.3）")
+    p.add_argument("--name", required=True, choices=list(lh.BENCH_CANARIES))
+    p.add_argument("--plan", required=True, help="金丝雀的试火计划（档号写 canary）")
+    p.add_argument("--record", required=True, help="试火台写出的试火记录")
+    p.add_argument("--out", required=True, help="结果写到哪里（JSON）")
+    p.set_defaults(fn=cmd_canary)
     p = sub.add_parser("sanhuo", help="⑥ 散火：火位指回上一团火")
     p.add_argument("no")
     p.add_argument("--by", required=True)

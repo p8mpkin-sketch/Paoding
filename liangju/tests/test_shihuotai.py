@@ -353,6 +353,41 @@ def test_an_arm_is_reused_only_when_gongfa_set_and_model_all_match(tmp_path, ins
     refused("题集摘要不同", "g4")
 
 
+def test_only_a_canary_batch_may_reuse_an_arm_under_another_name(tmp_path, inst):
+    """安慰剂的合火复用同火对照，封顶的原形臂拿本火充当：换一个臂名来复用，只许金丝雀的批次这样做。"""
+    fake = inst()
+    src, qfile, cfg = register(tmp_path, name="src")
+    assert shihuotai.run(args(src, qfile, cfg, instance=fake.spec)) == 0
+    arms = {
+        "B": ENGINE_ARMS["B"],
+        "F": {**ENGINE_ARMS["B"], "role": "hehuo"},
+        "A0": {**ENGINE_ARMS["B"], "role": "yuanxing"},
+    }
+    two = {n: arms[n] for n in ("B", "F")}  # 原形臂在登记之后补进批次头：登记时的核对另有测试
+    plain, _, _ = register(tmp_path, name="plain", arms=two)
+    write_json(plain / "batch.json", {**read_json(plain / "batch.json"), "arms": arms})
+    spec = [f"F:B2={src}@gg", f"A0:B={src}@gg"]
+    with pytest.raises(Refused, match="只许金丝雀的批次"):
+        shihuotai.preflight(args(plain, qfile, cfg, instance=fake.spec, reuse=spec))
+    bdir, _, _ = register(tmp_path, name="bird", arms=two, canary=True, yuanxing={"stand_in": True})
+    write_json(bdir / "batch.json", {**read_json(bdir / "batch.json"), "arms": arms})
+    with pytest.raises(Refused, match="替身"):  # 拿本火充当的原形臂只能复用，不经适配去跑
+        shihuotai.preflight(args(bdir, qfile, cfg, instance=fake.spec, reuse=spec[:1], yuanxing="yx.json"))
+    with pytest.raises(Refused, match="没有登记 不在 臂"):
+        shihuotai.preflight(args(bdir, qfile, cfg, instance=fake.spec, reuse=[f"F:不在={src}@gg", spec[1]]))
+    assert shihuotai.run(args(bdir, qfile, cfg, instance=fake.spec, reuse=spec)) == 0
+    head = read_json(bdir / "batch.json")
+    assert head["reused"] == [
+        {"arm": "A0", "from": "SRC", "matched": "gg", "source_arm": "B"},
+        {"arm": "F", "from": "SRC", "matched": "gg", "source_arm": "B2"},
+    ]
+    by = {}
+    for a in tici.load_all(bdir):
+        by.setdefault(a.arm, []).append(a)
+    assert {k: len(v) for k, v in by.items()} == {"A0": 6, "B": 6, "F": 6}  # 搬过来的题次记录换成了这一批的臂名
+    assert sum(1 for p in fake.opened if p.startswith("bird-")) == 6  # 只有本火真的跑了
+
+
 # ---------------------------------------------------------------- 原形臂
 
 
@@ -461,7 +496,14 @@ def test_the_trial_record_is_rebuilt_from_what_is_on_disk(tmp_path):
     write_json(bdir / "index.json", index)
     write_json(bdir / "runs.json", [{"key": "B/q1/1", "pid": "t-1-b-q1-1", "log_head": "h1"}])
     doc = shihuotai.build_record(bdir, tmp_path / "q.json", plan)
-    assert tuple(k for k in doc if k != "reuse") == RECORD_KEYS and doc["status"] == "complete"
+    assert tuple(k for k in doc if k not in ("reuse", "bench")) == RECORD_KEYS and doc["status"] == "complete"
+    assert re.fullmatch(r"st-[0-9a-f]{16}", doc["bench"]) and doc["readings"] == {}  # 没有点名的维不进记录
+    dims = {"过线的题次数": "passed", "每题次花费": "cost_median", "没跑完的": "unfinished", "用时": "seconds_median"}
+    more = shihuotai.build_record(bdir, tmp_path / "q.json", plan, dims)["readings"]
+    assert more["过线的题次数"] == {"B": 1, "B2": 0} and more["每题次花费"] == {"B": 60, "B2": 50}
+    assert more["没跑完的"] == {"B": 0, "B2": 0} and set(more["用时"]) == {"B", "B2"}
+    with pytest.raises(Refused, match="试火台不会算"):
+        shihuotai.build_record(bdir, tmp_path / "q.json", plan, {"某一维": "不认识的统计"})
     passed = {(i["arm"], i["run"]): i["passed"] for i in doc["items"]}
     # 判对并在每题上限内才过；超过上限的、被否定的、没有判过的都不过
     assert passed == {("B", 1): True, ("B", 2): False, ("B2", 1): False, ("B2", 2): False}
@@ -477,3 +519,15 @@ def test_the_trial_record_is_rebuilt_from_what_is_on_disk(tmp_path):
     write_json(bdir / "batch.json", {**head, "end": None})
     with pytest.raises(Refused, match="还没有记结束"):
         shihuotai.build_record(bdir, tmp_path / "q.json", plan)
+
+
+def test_the_bench_version_follows_the_files_that_make_the_readings(tmp_path, monkeypatch):
+    """金丝雀是对着某一版试火台判对的：出读数的文件一改，版本就变，原先的结果不再算数。"""
+    before = shihuotai.bench_version()
+    assert before == shihuotai.bench_version()
+    for name in shihuotai.BENCH_FILES:
+        (tmp_path / name).write_bytes((Path(shihuotai.__file__).parent / name).read_bytes())
+    monkeypatch.setattr(shihuotai, "__file__", str(tmp_path / "shihuotai.py"))
+    assert shihuotai.bench_version() == before
+    (tmp_path / "huizong.py").write_text("# 改了一行\n", encoding="utf-8")
+    assert shihuotai.bench_version() != before
