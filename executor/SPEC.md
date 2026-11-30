@@ -24,7 +24,7 @@
 
 - `compile.py`：确定性授权编译。资源种类插件 `net`（host:port）与 `workspace`；没有插件解释的 resource 直接报错，不默认放行。
 - `capture.py`：流式采集（P1-2，2026-11-18）。`Capture` 是定长的落盘缓冲（前一半顺序写，其后写进环，磁盘占用不超过上限），`pump` 逐块（64 KB）读子进程输出并在墙钟到点时杀掉它。256 MB 上限在读的过程中生效，本进程内存里只有一个读块；写 Blob 也是逐块。
-- `runtime.py`：Docker 实现。每个沙箱一张 `--internal` 网络，唯一出口是出站闸门（见下）；`--cap-drop ALL`、`no-new-privileges`、pids/内存/CPU 上限，不传任何凭据类环境变量。判官的洁净容器不挂 Worker 工作区。exec 合并 stdout 与 stderr（保序），容器外采集，写 Blob，用执行层令牌登记为 exec 类；判官模式只交回出处字段，由判官运行器登记。回显超过 8 KB 只回头尾。
+- `runtime.py`：Docker 实现。每个沙箱一张 `--internal` 且隔离网关的网络，唯一出口是出站闸门（见下）；`--cap-drop ALL`、`no-new-privileges`、pids/内存/CPU 上限，不传任何凭据类环境变量。判官的洁净容器不挂 Worker 工作区。exec 合并 stdout 与 stderr（保序），容器外采集，写 Blob，用执行层令牌登记为 exec 类；判官模式只交回出处字段，由判官运行器登记。回显超过 8 KB 只回头尾。
 - 依赖：`paoding_graph.contract` 的 `GraphPort` 与 `BlobPort`。
 
 ## 容器生命周期（创建、销毁、重置、清理）
@@ -84,16 +84,17 @@
 ## 出站闸门（P0-4，2026-11-18）
 
 ```
-执行容器 ──<sid>-net（internal）── 闸门 <sid>-gate-N ──<sid>-up-net（internal）── 题目容器
+执行容器 ──<sid>-net（internal，隔离网关）── 闸门 <sid>-gate-N ──<sid>-up-net（internal，隔离网关）── 题目容器
                                    别名 = 目标主机名
 ```
 
 - 每台授权主机一个闸门容器（`gate.py`，只用标准库，源码经 `python -c` 传入，不需要另建镜像；镜像由 `DockerExecutor(gate_image=…)` 指定，缺省 `python:3.12-slim`，部署机上要先拉好）。
+- **隔离网关**：两张网络建的时候都带 `com.docker.network.bridge.gateway_mode_ipv4=isolated`（`DockerExecutor._network`）。只加 `--internal` 时容器没有出站路由，但网桥在宿主上仍有一个网关地址，容器连得到它，宿主上监听全部接口（`0.0.0.0`）的服务于是不经授权、不经闸门就对沙箱敞开，`touched` 里也看不到（2026-11-21 在 Linux 上实测确认，设计稿 host-loopback §7）。带上这个选项后 Docker 不给网桥配网关地址，沙箱与闸门都到不了宿主；闸门的别名解析与转发不受影响。老版本 Docker（27.1 之前）不认这个选项：退回普通的 `--internal` 并记一条警告，这时上面的缺口仍在。只有“带选项失败、不带选项成功”才算不认；建网络因别的原因失败照常抛出，不记成不认。回归测试 `tests/test_gateway.py`：沙箱连网关地址上的宿主服务被拒，并带一条普通内部网络连得上的对照。
 - **名字解析**：闸门在 `<sid>-net` 上以目标主机名为别名，Docker 的内置 DNS 把这个名字解析到闸门；内部网络上别的名字解析不出来。
 - **端口级放行**：闸门只在授权规则写明的端口上监听并转发到目标的同一端口；同一目标的其他端口没有监听，连接被直接拒绝。目标容器不在 `<sid>-net` 上，绕过名字直连它的地址也不通。
 - **`actions` 由闸门执行**：规则连同 `actions` 原样交给闸门（`ExecSpec.egress_rules`）。含 `connect`（或 `*`）的端口才开；只写了别的动作的规则不开通路。同一地址有多条规则时动作取并集。
 - **只认执行容器**：闸门只接受源地址是执行容器的连接，别的容器即使接进 `<sid>-net` 也过不了闸门。
-- **闸门自身**：`--cap-drop ALL`、`no-new-privileges`、只读根、非 root、不挂任何卷、不带任何环境变量；两只脚都在内部网络上，自己也出不了外网。带 `paoding.sandbox`、`paoding.owner`、`paoding.lease`、`paoding.role=gate` 标签，随沙箱销毁，孤儿清扫同样覆盖。
+- **闸门自身**：`--cap-drop ALL`、`no-new-privileges`、只读根、非 root、不挂任何卷、不带任何环境变量；两只脚都在内部网络上，自己也出不了外网，也到不了宿主。带 `paoding.sandbox`、`paoding.owner`、`paoding.lease`、`paoding.role=gate` 标签，随沙箱销毁，孤儿清扫同样覆盖。
 - **逐连接记录**：闸门每接一条连接在标准输出记一行 JSON（`connect`：目的地与上游是否接通；`deny`：来源不对），执行层用 `gate_log()` 在容器之外读。
 - **访问摘要 `touched`（P0-3）**：每次 `exec` 结束后，执行层取这次运行起止时刻之间闸门记下的 `connect`，写成 `net:host:port`（去重、排序）填进出处字段，Worker 租约与判官租约下都一样。来源只有闸门的记录，命令输出里怎么说都不算；白名单外的连接到不了闸门，不会出现；目标端口没开、上游没接通的连接也算（它确实去碰了授权范围内的地址）。同一沙箱里并发的两次 `exec` 时间重叠时，重叠时段的连接两边都会记上。
 - `net` 规则的 `pattern` 必须是 `host:port`；没写端口的在授权编译时报 `ScopeError`，不默认成"整台主机"（异议报告 006 第 1 项）。
