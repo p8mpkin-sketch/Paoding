@@ -1150,7 +1150,8 @@ export function createMock(opts: { autoplayMs?: number } = {}) {
         const active = l.ended_seq === undefined && !closed(s);
         // 可回放的实时性（炼档 001）：exec 的结果带那次执行的留档；入账点是每次 exec 返回（段紧跟留档登记）与会话收尾。
         const execs = [...s.artifacts.values()].filter((a) => a.class === "exec" && a.producer?.session === lid);
-        const demo = l.kind === "solve" ? activityDemo(active, pid) : l.kind === "verify" ? reviewActivityDemo() : [];
+        const nth = [...s.leases.values()].filter((o) => o.kind === "solve").findIndex((o) => o === l);
+        const demo = l.kind === "solve" ? activityDemo(active, pid, Math.max(0, nth)) : l.kind === "verify" ? reviewActivityDemo() : [];
         const cmd = (id: unknown) => demo.find((y) => y.kind === "call" && y.tool === "exec" && y.id === id)?.gist;
         const full = demo.map((x) => {
           const a = x.kind === "result" ? execs.find((e) => e.exec?.command === cmd(x.id)) : undefined;

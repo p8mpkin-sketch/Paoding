@@ -16,6 +16,12 @@ const ev = (kind: string, body: Record<string, unknown>, actor: Partial<Event["a
   return { v: 1, seq, problem_id: "p", ts: ts ?? seq * 1000, actor: { kind: "sinan", id: "sinan", ...actor } as Event["actor"], kind, body, idem_key: `k${seq}`, prev_hash: "", hash: "" } as unknown as Event;
 };
 
+/** 逐条的记录现在在“结构 → 执行轨迹”（“过程”一栏是工作记录，见 tests/story.test.tsx）。 */
+async function openTrace(container: HTMLElement) {
+  fireEvent.click(container.querySelector<HTMLElement>('[data-task-tab="struct"]')!);
+  fireEvent.click(await waitFor(() => { const b = container.querySelector<HTMLElement>('[data-action="struct-trace"]'); expect(b).not.toBeNull(); return b!; }));
+}
+
 describe("轨迹合并（纯函数）", () => {
   it("事件与活动按时刻合成；exec 留档并进那次工具调用；cost 与 turn 数目相同时按序号配对；会话中途的指导排进那个会话", () => {
     seq = 0;
@@ -124,7 +130,7 @@ describe("任务页：过程追踪、执行图、文件、概要条", () => {
     const { container } = renderWith(r, <Cockpit pid="demo-7" asOf={null} node={null} />);
     const sum = await waitFor(() => { const s = $(container, "[data-trace-summary]"); expect(s?.textContent).toContain("模型调用4"); return s!; });
     expect(sum.textContent).toContain("失败 1");
-    fireEvent.click($(container, '[data-task-tab="steps"]')!);
+    await openTrace(container);
     const trace = await waitFor(() => { const t = $(container, "[data-trace]"); expect(t?.querySelectorAll('[data-kind="turn"]').length).toBe(4); return t!; });
     expect(trace.querySelectorAll('[data-kind="think"]')).toHaveLength(2);
     expect($(trace, '[data-kind="turn"] [data-turn-cost]')!.textContent).toBe("$0.05");
@@ -211,7 +217,7 @@ describe("过程列表：一条一行、点开才有全文、关键状态一行�
     const r = rig();
     const v = renderWith(r, <Cockpit pid="demo-9" asOf={null} node={null} />);
     await waitFor(() => expect($(v.container, '[data-task-tab="steps"]')).not.toBeNull());
-    fireEvent.click($(v.container, '[data-task-tab="steps"]')!);
+    await openTrace(v.container);
     const trace = await waitFor(() => { const t = $(v.container, "[data-trace]"); expect(t?.querySelectorAll("[data-run]").length).toBe(3); return t!; });
     return { ...v, trace };
   };

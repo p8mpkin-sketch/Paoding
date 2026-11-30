@@ -137,7 +137,9 @@ describe("开放道任务页（假后端 demo-6）", () => {
     const r = rig();
     const { container } = renderWith(r, <Cockpit pid={PID} asOf={null} node={null} />);
     await waitFor(() => expect($(container, '[data-task-tab="steps"]')).not.toBeNull());
-    fireEvent.click($(container, '[data-task-tab="steps"]')!);
+    // 逐条的记录在“结构 → 执行轨迹”
+    fireEvent.click($(container, '[data-task-tab="struct"]')!);
+    fireEvent.click(await waitFor(() => { const b = $(container, '[data-action="struct-trace"]'); expect(b).not.toBeNull(); return b!; }));
     await waitFor(() => expect(container.querySelectorAll("[data-step]").length).toBeGreaterThan(5));
     expect($(container, "[data-steps]")!.textContent).toContain("python repro/crash_test.py --fw crewai");
     expect($(container, "[data-steps]")!.textContent).toContain("交出结果（完整回答），附 6 条主张");
