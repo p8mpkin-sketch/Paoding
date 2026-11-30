@@ -147,6 +147,7 @@ def test_the_tools_own_calls_carry_the_time_and_the_period_they_were_priced_in(t
         "by_period": {"peak": 2, "off_peak": 1, "flat": 0},
         "uncovered": 1,
         "unpriced": 0,
+        "no_usage": 0,
     }
     # 价表里没有这个模型：标明没有价，两个数都不写；合计算不出来，不估
     other = Ledger(None, jiage.Pricing(PRICES, "别家的模型"), clock=lambda: at("2026-11-30T02:00:00").timestamp())

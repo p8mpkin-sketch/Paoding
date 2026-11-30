@@ -312,7 +312,7 @@ def _canaries(d: dict[str, Any], record: dict[str, Any] | None, where: str | Non
     if lacks:
         raise lh.StepError("三只金丝雀没有都判对，试火台出的结局不作数：" + "；".join(lacks))
     mine = [r for r in results if r.get("kind") == "bench-canary" and r.get("bench") == record["bench"]]
-    return {"bench": record["bench"], "results": sorted(lh.shihuo.digest(r) for r in mine)}
+    return {"bench": record["bench"], "records": sorted(str(r["record_hash"]) for r in mine)}
 
 
 def cmd_canary(a: argparse.Namespace) -> None:

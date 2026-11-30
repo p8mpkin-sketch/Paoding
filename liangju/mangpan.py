@@ -486,6 +486,7 @@ def _selfcheck(
                 "stage": e.stage,
                 "why": f"盲判没做成：{e}",
                 "seconds": round(clock() - began, 3),
+                "search_timeouts": None,  # 没做成的样本没有判的记录，这个数不知道，不记 0
             }
             continue
         seconds = round(clock() - began, 3)
@@ -501,7 +502,8 @@ def _selfcheck(
                 ok = ok and all(got["subq"].get(n) == x for n, x in val.items())
             else:
                 ok = ok and got[key] == val
-        results[name] = {"ok": ok, "got": got, "seconds": seconds}
+        # 回原文搜索超过时间上限的次数：每份样本各记各的（机器忙的时候搜索超时会让核对那一步少了依据）
+        results[name] = {"ok": ok, "got": got, "seconds": seconds, "search_timeouts": v["search_timeouts"]}
     return {
         "v": 2,
         **version(),

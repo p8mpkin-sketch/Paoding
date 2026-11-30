@@ -169,6 +169,8 @@ def args(bdir, qfile, cfg, **kw):
         "mode": "dry_run",
         "usd": None,
         "watchdog_s": None,
+        "total_usd": None,
+        "limit_usd": None,
     }
     return argparse.Namespace(**{**base, **more, **kw})
 
@@ -286,9 +288,22 @@ def test_reaching_the_total_cap_stops_new_runs_and_leaves_the_trial_unjudged(tmp
         shihuotai.run(args(bdir, qfile, cfg, instance=fake.spec))
     assert len(fake.opened) < 12 and read_json(bdir / "batch.json")["end"] is None
     assert next(iter(fake.opened.values()))["body"]["budget"]["usd_milli"] == 500  # 每题上限用计划里的
-    for extra in ({"usd": "5"}, {"watchdog_s": "9"}):  # 计划里有的不另给
+    for extra in ({"usd": "5"}, {"watchdog_s": "9"}, {"total_usd": "9"}):  # 计划里有的不另给
         with pytest.raises(Refused, match="不另给"):
             shihuotai.preflight(args(bdir, qfile, cfg, instance=fake.spec, **extra))
+
+
+def test_a_planless_batch_can_be_given_a_total_too(tmp_path, inst):
+    """没有计划的批次（起点轮）也可以给一个总额：到了就不再开新的题次，批次不记结束。"""
+    fake = inst(cost=7)
+    bdir, qfile, cfg = register(tmp_path, parallel=1)
+    assert shihuotai.preflight(args(bdir, qfile, cfg, instance=fake.spec)).total_cap is None  # 不给就没有总额
+    with pytest.raises(Refused, match="正数"):
+        shihuotai.preflight(args(bdir, qfile, cfg, instance=fake.spec, total_usd="0"))
+    with pytest.raises(Refused, match="到了总上限 2"):
+        shihuotai.run(args(bdir, qfile, cfg, instance=fake.spec, total_usd="0.002"))
+    assert 0 < len(fake.opened) < 12 and read_json(bdir / "batch.json")["end"] is None
+    assert "总上限" in read_json(bdir / "aborted.json")["why"]
 
 
 # ---------------------------------------------------------------- 跑之前核对
@@ -386,6 +401,27 @@ def test_only_a_canary_batch_may_reuse_an_arm_under_another_name(tmp_path, inst)
         by.setdefault(a.arm, []).append(a)
     assert {k: len(v) for k, v in by.items()} == {"A0": 6, "B": 6, "F": 6}  # 搬过来的题次记录换成了这一批的臂名
     assert sum(1 for p in fake.opened if p.startswith("bird-")) == 6  # 只有本火真的跑了
+
+
+def test_only_a_canary_batch_may_squeeze_one_arm_s_budget(tmp_path, inst):
+    """封顶那一只的限制：合火臂每个题次的预算单独压低，别的臂照旧。只许金丝雀的批次这样做。"""
+    fake = inst()
+    arms = {"B": ENGINE_ARMS["B"], "F": {**ENGINE_ARMS["B"], "role": "hehuo"}}
+    plain, qfile, cfg = register(tmp_path, name="plain", arms=arms)
+    with pytest.raises(Refused, match="只许金丝雀的批次"):
+        shihuotai.preflight(args(plain, qfile, cfg, instance=fake.spec, limit_usd=["F=0.5"]))
+    bdir, _, _ = register(tmp_path, name="bird", arms=arms, canary=True)
+    for spec, words in (("不在=0.5", "不是这一批要跑的"), ("F=0", "低于"), ("F=20", "低于")):
+        with pytest.raises(Refused, match=words):
+            shihuotai.preflight(args(bdir, qfile, cfg, instance=fake.spec, limit_usd=[spec]))
+    assert shihuotai.run(args(bdir, qfile, cfg, instance=fake.spec, limit_usd=["F=0.5"])) == 0
+    budgets = {
+        p.split("-")[1]: o["body"]["budget"]["usd_milli"] for p, o in fake.opened.items() if p.startswith("bird")
+    }
+    assert budgets == {"b": 20_000, "f": 500}
+    kept = read_json(bdir / "batch.json")["run_settings"]  # 这一轮怎么摆的记在批次头里，以后照着复现
+    assert kept["limits_usd_milli"] == {"F": 500} and kept["mode"] == "dry_run"
+    assert set(kept["instances"]) == {"B", "F"} and kept["instances"]["F"]["url"] == fake.spec.split(",")[0]
 
 
 # ---------------------------------------------------------------- 原形臂

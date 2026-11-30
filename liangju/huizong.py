@@ -285,7 +285,7 @@ def _own_calls(batch_dir: Path) -> dict[str, Any] | str:
     if not rows:
         return "没有流水"
     t = jiage.tally(rows)
-    no = "算不出来：流水里有调用没有计价栏（旧流水，或价表里没有这个模型），不估"
+    no = "算不出来：流水里有调用没有计价栏（旧流水、价表里没有这个模型，或端点没有给用量），不估"
     return {
         "调用次数": t["calls"],
         "折算（毫美元，一律按高峰价）": t["converted_usd_milli"] if t["converted_usd_milli"] is not None else no,
@@ -294,6 +294,7 @@ def _own_calls(batch_dir: Path) -> dict[str, Any] | str:
         else no,
         "各时段的调用次数": {zh: t["by_period"][k] for k, zh in jiage.PERIOD_ZH.items()},
         "节假日表没有覆盖到、按高峰价算的调用次数": t["uncovered"],
+        "端点没有给用量的调用次数": t["no_usage"],
     }
 
 

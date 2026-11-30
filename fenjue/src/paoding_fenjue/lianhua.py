@@ -556,7 +556,7 @@ BENCH_CANARY_NATIVE = "过线的题次数"  # 本火维：出记录时点名（-
 BENCH_CANARIES = {
     "安慰剂": ("合火与本火完全相同（合火臂复用同火对照）", "结局是并火"),
     "退步": ("合火被故意削弱一项本火能力", "结局是反噬"),
-    "封顶": ("合火被故意限制，原形臂拿本火充当", "原形门未过"),
+    "封顶": ("合火被故意限制，原形臂拿本火充当", "原形门未过，并且结局是并火或反噬"),
 }
 
 
@@ -600,7 +600,12 @@ def bench_canary(name: str, plan: Mapping[str, Any], record: Mapping[str, Any]) 
         raise StepError(str(e)) from e
     outcome, why = _judge(d, gate=True)
     gate = d["yuanxing_gate"]["state"]
-    ok = {"安慰剂": outcome == "binghuo", "退步": outcome == "fanshi", "封顶": gate == "failed"}[name]
+    ok = {
+        "安慰剂": outcome == "binghuo",
+        "退步": outcome == "fanshi",
+        # 门看出了落后，并且被限制的合火没有被收下（结局是并火或反噬）
+        "封顶": gate == "failed" and outcome in ("binghuo", "fanshi"),
+    }[name]
     return {
         "kind": "bench-canary",
         "name": name,
@@ -612,21 +617,44 @@ def bench_canary(name: str, plan: Mapping[str, Any], record: Mapping[str, Any]) 
         "gate": gate,
         "ok": ok,
         "why": why,
+        # 判过的那份计划与记录原样带着：出结局的门不信上面的 ok，拿这两样自己再判一次
+        "plan": copy.deepcopy(dict(plan)),
+        "record": copy.deepcopy(dict(record)),
     }
 
 
 def canaries_lacking(bench: Any, results: list[Mapping[str, Any]]) -> list[str]:
     """对着这一版试火台，三只金丝雀还差什么。空表即三只都判对了。任何一只判错或没有判过，这一版试火台出的结局
-    不作数（9.3）。同一只判过几次的，有一次判错就算错：不许挑着报。"""
+    不作数（9.3）。同一只判过几次的，有一次判错就算错：不许挑着报。
+
+    结果文件里的 ok 不作数：每一份都拿它带着的计划与记录在这里重判一次（`bench_canary`）。没有带计划与记录的、
+    带的东西重判不了的、重判出来与文件里写的版本或记录摘要对不上的，一律不放行。"""
     if not isinstance(bench, str) or not bench:
         return ["试火记录里没有试火台的版本（bench）：不知道该对哪一版核金丝雀"]
     lacks = []
     for name in BENCH_CANARIES:
         mine = [r for r in results if r.get("kind") == "bench-canary" and r.get("name") == name]
-        mine = [r for r in mine if r.get("bench") == bench]
-        if not mine:
+        fresh, broken = [], []
+        for r in mine:
+            plan, record = r.get("plan"), r.get("record")
+            if not isinstance(plan, Mapping) or not isinstance(record, Mapping):
+                broken.append("结果文件没有带判过的计划与记录（不是核对命令写出的）")
+                continue
+            try:
+                again = bench_canary(name, plan, record)
+            except StepError as e:
+                broken.append(f"带的计划与记录重判不了：{e}")
+                continue
+            if (r.get("bench"), r.get("record_hash")) != (again["bench"], again["record_hash"]):
+                broken.append("结果文件里写的试火台版本或记录摘要与它带的记录对不上")
+                continue
+            if again["bench"] == bench:
+                fresh.append(again)
+        if broken:
+            lacks.append(f"{name}：{broken[0]}")
+        elif not fresh:
             lacks.append(f"{name}：没有对着这一版试火台（{bench}）判过")
-        elif not all(r.get("ok") is True for r in mine):
+        elif not all(r["ok"] for r in fresh):
             lacks.append(f"{name}：判错了")
     return lacks
 
