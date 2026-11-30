@@ -6,6 +6,8 @@
   create_after_s  建容器的请求收到之后过多久容器才真的出现（“容器服务稍后还是把它建了出来”）
   stall_until     这个时刻（time.time()）之前，所有命令都不返回（“容器服务整个无响应”）
   stall_from_run  为真时，无响应从收到 run 的那一刻算起，持续 stall_s 秒
+  no_isolated     建网络时带隔离网关选项就失败（“老版本不认这个选项”）
+  net_fail        建网络一律失败（“别的毛病”）
 只实现执行层起沙箱、拆沙箱、清扫用到的那几条子命令。不是 Docker，不要拿它当 Docker 的行为依据。
 """
 
@@ -111,7 +113,12 @@ def main(argv: list[str]) -> int:
         return 0
     stalled()
     if argv[:2] == ["network", "create"]:
-        (S / "networks" / f"{argv[-1]}.json").write_text(json.dumps({"labels": labels_of(argv)}))
+        p = plan()
+        if p.get("net_fail") or (p.get("no_isolated") and any("gateway_mode" in v for v in opts(argv, "-o"))):
+            print("Error response from daemon: " + p.get("net_error", "invalid network option"), file=sys.stderr)
+            return 1
+        rec = {"labels": labels_of(argv), "options": opts(argv, "-o")}
+        (S / "networks" / f"{argv[-1]}.json").write_text(json.dumps(rec))
         return 0
     if argv[:2] == ["network", "ls"]:
         fmt = opts(argv, "--format")[0]
