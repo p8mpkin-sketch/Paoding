@@ -38,7 +38,10 @@ describe("HT-12 请求的去向", () => {
   it("只有 api/client.ts 与 api/stream.ts 发请求；没有别的出网手段", () => {
     expect(offenders(/\bfetch\s*\(/).sort()).toEqual(["src/api/client.ts", "src/api/stream.ts", "src/app/config.ts"]);
     expect(code(join(ROOT, "src/app/config.ts")).match(/fetch\s*\(/g)).toHaveLength(1); // 只是把全局 fetch 交给配置
-    expect(offenders(/XMLHttpRequest|WebSocket|EventSource|sendBeacon|importScripts|\bimport\s*\(/)).toEqual([]);
+    expect(offenders(/XMLHttpRequest|WebSocket|EventSource|sendBeacon|importScripts/)).toEqual([]);
+    // 按需加载只有一处：执行图的画布（连同图库单独成一块，打开“结构”才取）。取的是同源的本地模块，不是外部地址。
+    expect(offenders(/\bimport\s*\(/)).toEqual(["src/ui/ExecGraph.tsx"]);
+    expect(code(join(ROOT, "src/ui/ExecGraph.tsx")).match(/\bimport\s*\([^)]*\)/g)).toEqual(['import("./ExecCanvas")']);
   });
 
   it("请求的路径都在 /v1/ 之下，基址只来自本机配置", () => {
