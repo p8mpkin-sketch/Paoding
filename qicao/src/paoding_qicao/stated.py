@@ -47,6 +47,10 @@ class Stated:
     def row(self, on: bool) -> dict[str, Any]:
         return {**self.__dict__, "on": on}
 
+    def default(self) -> bool:
+        """人没有表态时进不进：引用材料里的不进，进不了的不进，其余进。"""
+        return not self.aside and not self.blocked
+
     def origin(self) -> dict[str, Any]:
         """规则的来源字段 from（内核只存不解释）。默认不进、人勾上才进来的带 picked。"""
         out: dict[str, Any] = {"start": self.start, "end": self.end, "sentence": self.sentence}
@@ -82,10 +86,10 @@ def in_quote(text: str, a: int, b: int) -> bool:
     return False
 
 
-def candidates(ext: Extraction, d: Draft, url_ports: dict[str, int] | None = None) -> list[Stated]:
-    """d：草案（按原话直开时是没有任何指认的那一份）。
+def candidates(ext: Extraction, d: Draft | None, url_ports: dict[str, int] | None = None) -> list[Stated]:
+    """d：草案；没有（回车之前的前置抽取、按原话直开）时只有机械的那一道。
     同一个地址在原文里出现几次只上表一次：有默认进的那一次就取它，否则取最先的一次。"""
-    roles = dict(d.entries)
+    roles = dict(d.entries) if d is not None else {}
     found: list[Stated] = []
     for sp in ext.of("addr") + ext.of("url"):
         aside = "quoted" if roles.get(sp.id) == "quoted" else "quote" if in_quote(ext.text, sp.start, sp.end) else ""

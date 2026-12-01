@@ -29,7 +29,7 @@ from paoding_qicao.contract import (
     vet,
 )
 from paoding_qicao.extract import addresses
-from paoding_qicao.stated import candidates, in_quote, loopback
+from paoding_qicao.stated import BadPick, candidates, in_quote, loopback
 
 INTAKE = Intake.load()
 PRIORS = placeholder_priors()
@@ -140,7 +140,7 @@ def test_risk_is_looked_up_and_only_recorded():
 
 
 def test_the_person_can_tick_quoted_ones_and_untick_the_rest():
-    _, v = raw(TEXT, stated={0: False, 2: True, 6: True})
+    _, v = raw(TEXT, stated={"10.3.7.21:8080": False, "db.internal:5432": True, "CDN.example:8443": True})
     assert nets(v) == ["shop.lab:80", "db.internal:5432", "proxy.lab:3128", "cdn.example:8443", "api.lab:443"]
     by = {r["pattern"]: r["from"] for r in v.input["scope"][:-1]}
     assert by["db.internal:5432"].get("picked") is True and by["cdn.example:8443"].get("picked") is True
@@ -154,21 +154,21 @@ def test_the_person_can_tick_quoted_ones_and_untick_the_rest():
 
 
 def test_unticking_everything_leaves_only_the_workspace():
-    _, v = raw("去 a.lab:1 看看。", stated={0: False})
+    _, v = raw("去 a.lab:1 看看。", stated={"a.lab:1": False})
     assert v.input["scope"] == [WS] and v.lane == "open"
 
 
-@pytest.mark.parametrize("picks", [{9: True}, {-1: False}, {4: True}])
+@pytest.mark.parametrize("picks", [{"evil.example:443": True}, {"10.3.7.21:9999": False}, {"127.0.0.1:5000": True}])
 def test_bad_picks_are_refused(picks):
-    """下标不在表里；那台电脑上的地址勾不上。"""
-    with pytest.raises(ValueError):
+    """地址不在题面里（端口不同也算）；那台电脑上的地址勾不上。"""
+    with pytest.raises(BadPick):
         raw(TEXT, stated=picks)
 
 
 def test_picks_without_a_table_are_refused():
     off = dataclasses.replace(ON, statement_grants=False)
-    with pytest.raises(ValueError):
-        raw("去 a.lab:1 看看。", off, stated={0: True})
+    with pytest.raises(BadPick):
+        raw("去 a.lab:1 看看。", off, stated={"a.lab:1": True})
 
 
 # ---------- 起草可用：模型只多认引用材料，不放行 ----------
@@ -201,7 +201,7 @@ def test_a_drafted_quoted_span_is_off_by_default_and_everything_else_is_on():
     _, picked = drafted(
         LOG,
         [("addr", "app.lab", "entry"), ("addr", "cache.lab", "quoted"), ("url", "docs.lab", "reference")],
-        stated={1: True},
+        stated={"cache.lab:6379": True},
     )
     assert "cache.lab:6379" in nets(picked) and "cache.lab:6379" not in picked.references
 
@@ -267,8 +267,8 @@ def test_judged_tasks_are_untouched():
     }
     v = vet(e, None, parse_draft(dd, e, "cheap"), INTAKE, ON, PRIORS)
     assert v.input["scope"] == [WS] and v.stated == [] and [m["value"] for m in v.mentions] == ["q1:8080"]
-    with pytest.raises(ValueError):
-        vet(e, None, parse_draft(dd, e, "cheap"), INTAKE, ON, PRIORS, stated={0: True})
+    with pytest.raises(BadPick):
+        vet(e, None, parse_draft(dd, e, "cheap"), INTAKE, ON, PRIORS, stated={"q1:8080": True})
 
 
 def test_settings_doc_reads_the_switch():
@@ -379,8 +379,9 @@ def test_property_every_rule_is_literally_in_the_statement():
         spans = e.of("addr") + e.of("url")
         entries = [(s.kind, s.text, rng.choice(["entry", "reference", "quoted"])) for s in spans if rng.random() < 0.7]
         blank = {"title": "t", "goal_sentence": [e.of("sentence")[0].id], "check": {"form": "none"}}
-        n = len(candidates(e, parse_draft(blank, e)))
-        picks = {i: rng.random() < 0.5 for i in range(n) if rng.random() < 0.5}
+        n = len(candidates(e, None))
+        table = candidates(e, parse_draft(blank, e))
+        picks = {c.value: rng.random() < 0.5 for c in table if rng.random() < 0.5}
         _, v = drafted(text, entries, stated=picks)
         assert len(v.stated) == n
         for r in v.input["scope"]:
@@ -390,8 +391,8 @@ def test_property_every_rule_is_literally_in_the_statement():
             assert e.text[r["from"]["start"] : r["from"]["end"]] == r["pattern"]
         on = [r["value"] for r in v.stated if r["on"]]
         assert nets(v) == on
-        for i, r in enumerate(v.stated):
-            assert r["on"] is picks.get(i, not r["aside"])
+        for r in v.stated:
+            assert r["on"] is picks.get(r["value"], not r["aside"])
 
 
 def test_a_draft_cannot_name_an_address_that_is_not_in_the_text():
@@ -432,15 +433,15 @@ def test_service_returns_the_table_in_utf16_and_the_batch_in_code_points():
 
 def test_service_takes_picks_and_refuses_bad_ones():
     text = "去 a.lab:1 看看。日志：“连 b.lab:2 超时”。"
-    out = svc().draft_view({"text": text, "raw": True, "stated": {"0": False, "1": True}})
+    out = svc().draft_view({"text": text, "raw": True, "stated": {"a.lab:1": False, "b.lab:2": True}})
     scope = out["ops"][-1]["body"]["scope"]
     assert [r["pattern"] for r in scope] == ["b.lab:2", ""] and scope[0]["from"]["picked"] is True
-    for bad in ({"7": True}, {"x": True}, {"0": "yes"}, [0], {"-1": True}, {"１": True}):
+    for bad in ({"c.lab:3": True}, {"": True}, {"a.lab:1": "yes"}, ["a.lab:1"], {"a.lab:1": 1}, {"x" * 301: True}):
         with pytest.raises(BadRequest):
             svc().draft_view({"text": text, "stated": bad})
     off = dataclasses.replace(ON, statement_grants=False)
     with pytest.raises(BadRequest):
-        svc(off).draft_view({"text": text, "stated": {"0": True}})
+        svc(off).draft_view({"text": text, "stated": {"a.lab:1": True}})
     plain = svc(off).draft_view({"text": text})
     assert "stated" not in plain and plain["ops"][-1]["body"]["scope"] == [WS]
 
@@ -488,3 +489,33 @@ def test_the_model_drafter_asks_each_time_whether_to_mark_quoted_material():
     run(e, False)
     model_drafter(m)(e, False)
     assert ["quoted" in s for s in m.systems] == [False, True, False]
+
+
+def test_a_pick_made_before_drafting_holds_when_the_draft_then_marks_it_quoted():
+    """回车之前人看到的那一行里这个地址是勾着的（机械的那一道没认它是引用）；回车之后起草把它认成了引用材料。
+    人表过态的照人的：它进，来源里带 picked；人没表态的照默认：不进。"""
+    entries = [("addr", "app.lab", "entry"), ("addr", "cache.lab", "quoted")]
+    _, silent = drafted(LOG, entries)
+    assert "cache.lab:6379" not in nets(silent)
+    _, said = drafted(LOG, entries, stated={"app.lab:8443": True, "cache.lab:6379": True, "docs.lab:443": True})
+    assert nets(said) == ["app.lab:8443", "cache.lab:6379", "docs.lab:443"]
+    rule = next(r for r in said.input["scope"] if r["pattern"] == "cache.lab:6379")
+    assert rule["from"]["picked"] is True
+
+
+def test_the_extract_view_lists_the_table_before_enter():
+    """新建页回车之前的那一行：前置抽取（不调模型）在这项功能生效的部署上带出那张表，只有机械的那一道。"""
+    text = "😀 去 a.lab:1 看看。日志：“连 b.lab:2 超时”。本机 `127.0.0.1:9`。"
+    out = svc().extract_view({"text": text})
+    assert [(r["value"], r["on"], r["aside"], r["blocked"]) for r in out["stated"]] == [
+        ("a.lab:1", True, "", ""),
+        ("b.lab:2", False, "quote", ""),
+        ("127.0.0.1:9", False, "", "loopback"),
+    ]
+    u16 = out["text"].encode("utf-16-le")
+    assert u16[2 * out["stated"][0]["start"] : 2 * out["stated"][0]["end"]].decode("utf-16-le") == "a.lab:1"
+    # 与回车之后（按原话直开）的那张表逐行相同
+    assert out["stated"] == svc().draft_view({"text": text})["stated"]
+    assert svc().extract_view({"text": "没有地址。"})["stated"] == []
+    off = dataclasses.replace(ON, statement_grants=False)
+    assert "stated" not in svc(off).extract_view({"text": text})

@@ -102,10 +102,12 @@ def vet(
     catalog: Catalog | None = None,
     acceptance: list[Mapping[str, Any]] | None = None,
     strict: bool = False,
-    stated: Mapping[int, bool] | None = None,
+    stated: Mapping[str, bool] | None = None,
 ) -> Vetted:
-    """stated：人在新建页对“开题后直接可以访问”那一行的勾选，{表里的下标: 进不进}（体质修炼 006-7）；
-    没给的照默认（引用材料里的不进，其余进）。下标不在表里、勾了进不了的地址、这道题上没有这张表，BadPick。
+    """stated：人在新建页对“开题后直接可以访问”那一行的勾选，{地址: 进不进}（体质修炼 006-7）。按地址认，
+    不按下标：回车之前看到的表只有机械的那一道，回车之后起草多认出引用材料，同一个地址取的出处可能换了一处。
+    没给的照默认（引用材料里的不进，其余进）；人表了态的照人的，哪怕起草把它认成了引用材料。
+    地址不在表里、勾了进不了的地址、这道题上没有这张表，BadPick。
     acceptance：人选了“人工验收”（宪章 D3、02 §3.3）后给的验收清单，
     每项 {span: 区间 id} 或 {text: 人写的陈述}，可带 needs。模型不写条目：草案里没有这一栏。
     strict：人选了“严格判定”。没有可判定的终点就拒绝，不进开放道。"""
@@ -313,14 +315,16 @@ def vet(
     opened: set[str] = set()  # 进了授权范围的地址（小写）：同一个地址在原文里写了几次，都算进了
     if stated_on:
         # 体质修炼 006-7：题面里字面出现的地址，开题时就在授权范围里，来源指到题面的区间。地址逐字取自原文
-        picks = dict(stated or {})
+        picks = {str(k).lower(): bool(x) for k, x in (stated or {}).items()}
         table = candidates(ext, d, intake.url_ports)  # 开放道的题没有外部平台：区间表里没有要让开的平台地址
-        if set(picks) - set(range(len(table))):
-            raise BadPick(f"stated 的下标不在表里：{sorted(set(picks) - set(range(len(table))))}")
-        for i, c in enumerate(table):
-            if c.blocked and picks.get(i):
+        unknown = sorted(set(picks) - {c.value.lower() for c in table})
+        if unknown:
+            raise BadPick(f"stated 里的地址不在题面里：{unknown}")
+        for c in table:
+            said = picks.get(c.value.lower())
+            if c.blocked and said:
                 raise BadPick(f"{c.value} 是那台电脑上的地址，这一版不能开题即批")
-            on = bool(picks.get(i, not c.aside)) and not c.blocked
+            on = c.default() if said is None else said and not c.blocked
             listed.append(c.row(on))
             where = f"题面第 {c.sentence} 句"
             if not on:
@@ -328,11 +332,11 @@ def vet(
                     "那台电脑上的地址，这一版不能开题即批"
                     if c.blocked
                     else "你去掉了"
-                    if i in picks
+                    if said is False
                     else f"{_ASIDE[c.aside]}，默认不开"
                 )
                 der.append(
-                    _src("scope.stated", c.value, "human" if i in picks else "span", [c.span], f"{where}：{why_off}")
+                    _src("scope.stated", c.value, "human" if said is False else "span", [c.span], f"{where}：{why_off}")
                 )
                 continue
             opened.add(c.value.lower())

@@ -11,9 +11,10 @@
 - acceptance：人选“人工验收”后给的清单（每项原文区间或人写的陈述），任务改为 accept=human。
 - strict：人选了“严格判定”。没有答案、命令或已登记平台就拒绝；缺省（false）判不了的进开放道（open-lane §3.1），
   lane=open 不出确认卡，前端拿到批次直接提交。
-- stated：新建页“开题后直接可以访问”那一行的勾选，{表里的下标: 进不进}（体质修炼 006-7）。结果里的 stated 是那张表：
+- stated：新建页“开题后直接可以访问”那一行的勾选，{地址: 进不进}（体质修炼 006-7）。结果里的 stated 是那张表：
   题面里字面出现的每个地址、在哪一段第几句、进没进（on）、默认不进的原因（aside）、进不了的原因（blocked）。
   只在题面地址开题即批生效的题上有（做完模型、开放道、设置 grants.statement 没关）。
+  /v1/drafts/extract 在这项功能生效的部署上也带这张表（只有机械的那一道），新建页回车之前就能列出、勾选。
 - 交回 draft 即不调模型：确认卡改风险或预算（overrides）后重新校验走这条路，模型只在第一次回车时调一次。
 - 零确认在第二期一律关（cz 2026-11-19 裁决 #83 第 2 条附条件；内核信封随第三期）：lane 只有 confirm 与 refuse，
   练习道候选照样标 eligible，卡上写"零确认未放行"。
@@ -35,7 +36,7 @@ from .extract import Extraction
 from .importer import ImportError_, import_vetted
 from .ops import batch, blobs
 from .policy import Intake, PriorSource, Settings
-from .stated import BadPick
+from .stated import BadPick, candidates
 from .vet import ANSWER_SLOT, Vetted, override, vet
 
 MAX_TEXT = 64 * 1024  # 原文上限（字节）
@@ -98,6 +99,11 @@ def _spans(ext: Extraction) -> list[dict[str, Any]]:
     return [{"id": s.id, "kind": s.kind, "start": u(s.start), "end": u(s.end), "text": s.text} for s in ext.spans]
 
 
+def _stated(ext: Extraction, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    u = _u16(ext.text)
+    return [{**r, "start": u(r["start"]), "end": u(r["end"])} for r in rows]
+
+
 def _text(body: Any) -> str:
     if not isinstance(body, dict):
         raise BadRequest("请求体须是 JSON 对象")
@@ -133,7 +139,13 @@ class KaitiService:
 
     def extract_view(self, body: Any) -> dict[str, Any]:
         ext = self._extract(_text(body))
-        return {"text": ext.text, "spans": _spans(ext), "answers": len([a for a in ext.answers if a])}
+        out = {"text": ext.text, "spans": _spans(ext), "answers": len([a for a in ext.answers if a])}
+        if self.settings().stated_ok("open"):
+            # 新建页输入框下方那一行（体质修炼 006-7）：回车之前就列出，这道题按开放道去做时这些地址开题后直接可以访问。
+            # 这里只有机械的那一道；回车之后起草还可能多认出引用材料，人在这一行表过态的照人的
+            rows = [c.row(c.default()) for c in candidates(ext, None, self.intake.url_ports)]
+            out["stated"] = _stated(ext, rows)
+        return out
 
     def draft_view(self, body: Any) -> dict[str, Any]:
         text = _text(body)
@@ -193,11 +205,9 @@ class KaitiService:
         picks = body.get("stated")
         if picks is not None and (
             not isinstance(picks, dict)
-            or not all(
-                isinstance(k, str) and k.isascii() and k.isdigit() and isinstance(x, bool) for k, x in picks.items()
-            )
+            or not all(isinstance(k, str) and 0 < len(k) <= 300 and isinstance(x, bool) for k, x in picks.items())
         ):
-            raise BadRequest("stated 须是 {表里的下标: true | false}")
+            raise BadRequest("stated 须是 {地址: true | false}")
         try:
             v = vet(
                 ext,
@@ -212,9 +222,9 @@ class KaitiService:
                 catalog=self.catalog,
                 acceptance=acc or None,
                 strict=strict,
-                stated={int(k): x for k, x in picks.items()} if picks else None,
+                stated=picks or None,
             )
-        except BadPick as e:  # 勾选对不上表（下标不在表里、勾了进不了的地址、这道题上没有这张表）
+        except BadPick as e:  # 勾选对不上表（地址不在题面里、勾了进不了的地址、这道题上没有这张表）
             raise BadRequest(str(e)) from None
         ov = body.get("overrides")
         if ov:
@@ -247,8 +257,7 @@ class KaitiService:
             "ops": None,
         }
         if v.stated:
-            u = _u16(ext.text)
-            out["stated"] = [{**r, "start": u(r["start"]), "end": u(r["end"])} for r in v.stated]
+            out["stated"] = _stated(ext, v.stated)
         if v.lane == "refuse" or v.input is None:
             # 降级路（§5.8）：补判定终点、人工验收（D3）、高级模式、去设置页登记这个平台；
             # 开放道开着时，因“判不了”被拒的题多一条路：不要严格判定，按开放道去做
