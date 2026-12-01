@@ -1,7 +1,7 @@
 // 人的操作的事件体构造（HMI 设计 §11.3；事件体的字段以图服务的 reducer 为准）。
 // 网页与 pd 发出的事件体逐字段相同（HT-17）：两端都只是把这些字段交给同一个 validate。
 // 写操作集合是规格操作表 human 一行的子集（HT-12）。
-import type { AcceptCheck, HumanOpKind, Op, Profile, Seen } from "./types";
+import type { AcceptCheck, FollowUpInput, HumanOpKind, Op, Profile, Seen } from "./types";
 
 export const HUMAN_OPS: ReadonlySet<HumanOpKind> = new Set<HumanOpKind>([
   "open_problem", "register_artifact", "hint", "approve", "profile_override", "abandon_intent", "close_problem",
@@ -38,9 +38,12 @@ export const ops = {
   rename: (title: string): Op => ({ op: "curate", body: { title } }),
   pin: (pinned: boolean): Op => ({ op: "curate", body: { pinned } }),
   // —— 开放道的人的点位（地图 v0.9 §3.2 ③ 草案，Q20、Q31、Q32）——
-  /** 追问：回到求解，带着工作区与上一轮交付；seen 是所见链头。剩余不够再跑一轮时附追加预算。 */
-  followUp: (text: string, seen: { seq: number }, budgetAdd?: number): Op =>
-    ({ op: "follow_up", body: { text, seen, ...(budgetAdd ? { budget_add_usd_milli: budgetAdd } : {}) } }),
+  /** 追问：回到求解，带着工作区与上一轮交付；seen 是所见链头。剩余不够再跑一轮时附追加预算（毫美元）；
+   *  做完模型的任务受限的是 token 时附 token 追加（个数），只追加金额解不开它。 */
+  followUp: (text: string, seen: { seq: number }, budgetAdd?: number, tokensAdd?: number): Op => {
+    const body: FollowUpInput = { text, seen, ...(budgetAdd ? { budget_add_usd_milli: budgetAdd } : {}), ...(tokensAdd ? { budget_add_tokens: tokensAdd } : {}) };
+    return { op: "follow_up", body };
+  },
   /** 叫停：不再派新会话，在途的收到收尾轮，交出已有结果。 */
   halt: (reason?: string): Op => ({ op: "halt", body: reason ? { reason } : {} }),
   // —— 体质修炼 003 T4-4：在跑的任务改钉到存档里更低的一版能力配置，下一次派工起生效（与 pd repin 同一组字段）——

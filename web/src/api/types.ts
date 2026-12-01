@@ -309,7 +309,7 @@ export type RunState = {
   ask?: string;
   /** halted：叫停事件的 seq */
   seq?: number;
-  /** exhausted：到了哪条界限 */
+  /** exhausted：到了哪条界限。继续要追加的就是这一条（FollowUpInput）；wall_s 不必追加 */
   axis?: "usd_milli" | "tokens" | "wall_s";
   /** delivered：这一轮最后一次交付 */
   delivery?: string;
@@ -374,6 +374,15 @@ export type FollowUp = {
   after_delivery: string | null;
   /** 没有交付时的追问（体质修炼 006-3）：从哪一种停继续 */
   resume?: "exhausted" | "halted";
+};
+/** 追问的提交体（操作 follow_up）。追加按需要：追加之后求解会话能用的余量不低于新上限的 10% 即可，金额与 token 两条轨各看各的；不够即 over_budget，消息里写明受限的是哪一条。 */
+export type FollowUpInput = {
+  text: string;
+  seen: { seq: number };
+  /** 追加的金额（毫美元，正整数）；追加后的题预算受单题硬顶管 */
+  budget_add_usd_milli?: number;
+  /** 追加的 token（个数，正整数）。只用于做完模型、开题时设了 token 上限的题（体质修炼 006-3）；受限的是 token（exhausted 的 axis 为 tokens）时必须附它，只追加金额会被拒。没有单题硬顶 */
+  budget_add_tokens?: number;
 };
 /** why：needs_human（待审批的 Intent）、stalled（停滞，target 为题目 id）；开放道另有 delivered、blocked（交付了，等人看）；M1 起还有续期门等。做完模型的题（体质修炼 006）没有 stalled，另有 exhausted（预算或时间用完）、halted（叫停后没有交付）、asked（求助，target 为求助的 id）。 */
 export type HumanWorkItem = {

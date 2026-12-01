@@ -13,6 +13,8 @@
   就终止它（D12）。追问会解除叫停。
 
 做完模型的题（体质修炼 006-3）：停在“预算或时间用完”或“你叫停了”而这一轮没有交付时，也能追问（继续）。
+这样的题设了 token 上限时，token 一轨与金额一轨同一条规则：余量低于收尾保留，追问必须附 budget_add_tokens。
+token 一轨目前没有单题硬顶（配置里只有金额的），追加多少由人定。
 """
 
 from __future__ import annotations
@@ -155,8 +157,11 @@ def _v_follow_up(state: State, actor: Actor, pid: str, body: Obj, cfg: Config) -
     p = state["problems"][pid]
     if p["goal"]["accept"] != "open":
         return Reject("forbidden_op", "只有开放道的题能追问：判定道的题用 hint 给指导")
-    if not body.keys() <= {"text", "seen", "budget_add_usd_milli"} or "text" not in body or "seen" not in body:
-        return Reject("schema_error", "follow_up 的字段为 text、seen {seq}，可选 budget_add_usd_milli")
+    known = {"text", "seen", "budget_add_usd_milli", "budget_add_tokens"}
+    if not body.keys() <= known or "text" not in body or "seen" not in body:
+        return Reject(
+            "schema_error", "follow_up 的字段为 text、seen {seq}，可选 budget_add_usd_milli、budget_add_tokens"
+        )
     text = body.text("text").strip()
     if not text or len(text) > FOLLOW_UP_MAX:
         return Reject("schema_error", f"追问须非空、不超过 {FOLLOW_UP_MAX} 字")
@@ -193,6 +198,10 @@ def _v_follow_up(state: State, actor: Actor, pid: str, body: Obj, cfg: Config) -
             "over_budget",
             f"剩余 {left} 毫美元，低于收尾保留 {need}：追问要附追加预算 budget_add_usd_milli",
         )
+    add_t = body.get("budget_add_tokens")
+    bad = _token_room(state, pid, add_t)
+    if bad is not None:
+        return bad
     return Ok(
         {
             "text": text,
@@ -200,8 +209,33 @@ def _v_follow_up(state: State, actor: Actor, pid: str, body: Obj, cfg: Config) -
             # 没有交付时的追问（体质修炼 006-3）不带 after_delivery，带 resume：从哪一种停继续
             **({"resume": resume} if resume is not None else {"after_delivery": p["deliveries"][-1]["id"]}),
             **({"budget_add_usd_milli": add} if add else {}),
+            **({"budget_add_tokens": add_t} if add_t else {}),
         }
     )
+
+
+def _token_room(state: State, pid: str, add: object) -> Reject | None:
+    """追问时 token 一轨的检查（体质修炼 006-3），只对做完模型、开题时设了 token 上限的题：
+    追加后的余量不低于追加后上限的 10%，与金额一轨同一条规则、同一个取整。不这样的话，token 用完的题
+    追问被受理、/work 却仍然给人 exhausted，任务再也不动。token 一轨没有单题硬顶。
+    别的题不认 budget_add_tokens：班次模型的题逐字不变，没设上限的题无处可加。"""
+    cap = state["problems"][pid]["budget"].get("tokens")
+    if not wk.continuous(state, pid) or cap is None:
+        if add is None:
+            return None
+        return Reject("schema_error", "budget_add_tokens 只用于做完模型、开题时设了 token 上限的题")
+    if add is not None and (type(add) is not int or add <= 0):
+        return Reject("schema_error", "budget_add_tokens 是正整数（token 数）")
+    more = add if isinstance(add, int) else 0
+    left = int(wk.solve_room(state, pid)["tokens"]) + more
+    need = wk.wrap_up_reserve(int(cap) + more)
+    if left < need:
+        return Reject(
+            "over_budget",
+            f"受限的是 token：剩余 {left} 个，低于收尾保留 {need} 个。追问要附 token 追加 budget_add_tokens"
+            "（追加金额解不开它）",
+        )
+    return None
 
 
 def _resumable(state: State, pid: str) -> str | None:
@@ -246,6 +280,8 @@ def _a_follow_up(s: State, ev: Event) -> None:
     nxt = cast(Problem, {**p, "follow_ups": [*p.get("follow_ups", []), entry]})
     if b.get("budget_add_usd_milli"):
         nxt["budget"] = {**p["budget"], "usd_milli": p["budget"]["usd_milli"] + b["budget_add_usd_milli"]}
+    if b.get("budget_add_tokens"):
+        nxt["budget"] = {**nxt["budget"], "tokens": nxt["budget"]["tokens"] + b["budget_add_tokens"]}
     s["problems"] = {**s["problems"], pid: nxt}
 
 

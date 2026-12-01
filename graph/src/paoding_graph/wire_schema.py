@@ -576,7 +576,10 @@ define(
             "fails": doc(INT, "retrying：最近连续以故障结束的求解租约数"),
             "ask": doc(STR, "asked：最早一条没答复的、要等的求助"),
             "seq": doc(INT, "halted：叫停事件的 seq"),
-            "axis": doc(lit("usd_milli", "tokens", "wall_s"), "exhausted：到了哪条界限"),
+            "axis": doc(
+                lit("usd_milli", "tokens", "wall_s"),
+                "exhausted：到了哪条界限。继续要追加的就是这一条（FollowUpInput）；wall_s 不必追加",
+            ),
             "delivery": doc(STR, "delivered：这一轮最后一次交付"),
             "outcome": doc(lit("answered", "partial", "blocked"), "delivered：那次交付的结局"),
             "requests_pending": doc(INT, "等人批的访问申请数；可以与任何一种状态同时出现，没有时不带"),
@@ -682,6 +685,22 @@ define(
         {"resume": doc(lit("exhausted", "halted"), "没有交付时的追问（体质修炼 006-3）：从哪一种停继续")},
         doc="人在交付之后的追问（地图 Q31）：回到求解，带着工作区与上一轮交付。"
         "做完模型的题停在预算或时间用完、或叫停而没有交付时也能追问，这时 after_delivery 为空、带 resume。",
+    ),
+)
+define(
+    "FollowUpInput",
+    obj(
+        {"text": STR, "seen": obj({"seq": INT})},
+        {
+            "budget_add_usd_milli": doc(INT, "追加的金额（毫美元，正整数）；追加后的题预算受单题硬顶管"),
+            "budget_add_tokens": doc(
+                INT,
+                "追加的 token（个数，正整数）。只用于做完模型、开题时设了 token 上限的题（体质修炼 006-3）；"
+                "受限的是 token（exhausted 的 axis 为 tokens）时必须附它，只追加金额会被拒。没有单题硬顶",
+            ),
+        },
+        doc="追问的提交体（操作 follow_up）。追加按需要：追加之后求解会话能用的余量不低于新上限的 10% 即可，"
+        "金额与 token 两条轨各看各的；不够即 over_budget，消息里写明受限的是哪一条。",
     ),
 )
 define(

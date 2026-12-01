@@ -23,6 +23,7 @@ from test_open_lane import answered, lease_solve, open_lane, release, solver
 from paoding_graph import views
 from paoding_graph import work as wk
 from paoding_graph.cards import seen as seen_card
+from paoding_graph.reducer import Reject, validate
 from paoding_graph.replay import state_hash
 
 CONT = dataclasses.replace(CFG, exec_model="continuous", grants_runtime=True, external_resources=frozenset({"net"}))
@@ -187,6 +188,98 @@ def test_follow_up_after_budget_out_needs_more_budget_and_resumes():
     }
     assert k.state["problems"]["p1"]["budget"]["usd_milli"] == 8000
     assert wk.work(k.state, "p1") == [{"kind": "solve"}] and state_of(k) == "scheduling"
+
+
+def token_kernel(cfg=CONT) -> Kernel:
+    """一道设了 token 上限的做完模型任务 p1：金额 5000 毫美元（用不到头），token 上限 10000。"""
+    k = Kernel(cfg)
+    st = k.art("p1", "input", b"statement p1")
+    body = {
+        "title": "t",
+        "origin": {"statement_ref": st, "materials": []},
+        "goal": {"statement": "帮我查清楚 X", "accept": "open"},
+        "scope": [{"resource": "workspace", "pattern": "", "actions": ["read", "write"], "risk": "r0"}],
+        "budget": {"usd_milli": 5000, "tokens": 10000, "wall_s": 3600, "verify_share": 0.2, "bootstrap_share": 0.3},
+        "env": {"base": "basic", "baseline_ref": "base@1"},
+        "judges": [],
+    }
+    assert k.submit(HUMAN, "p1", "open_problem", body) == "ok"
+    return k
+
+
+def burn(k: Kernel, lid: str, tokens: int) -> None:
+    body = {"task_id": lid, "source": "proxy", "usd_milli": 1, "tokens_in": tokens, "price_table": "t"}
+    assert k.submit({"kind": "adapter", "id": "ad1"}, "p1", "cost", body) == "ok"
+
+
+def refusal(k: Kernel, **extra) -> str:
+    """这一条追问被拒时内核给人看的那句话。"""
+    body = {"text": "接着做", "seen": {"seq": k.state["seq"]}, **extra}
+    r = validate(k.state, HUMAN, "p1", "follow_up", body, k.cfg, k.ts + 1)
+    assert isinstance(r, Reject)
+    return r.detail
+
+
+def test_follow_up_after_tokens_run_out_needs_a_token_add_and_then_work_resumes():
+    """token 用完的题：只追加金额解不开它。不附 token 追加的追问要当场拒掉并说明受限的是 token，
+    不然追问被受理、/work 仍然给人 exhausted、租约发不出来，任务再也不动。"""
+    k = token_kernel()
+    lid = lease_solve(k)
+    burn(k, lid, 9200)  # 余 800，低于收尾保留 1000
+    release(k, lid, outcome="nothing")
+    assert wk.run_state(k.state, "p1") == {"state": "exhausted", "axis": "tokens"}
+    assert wk.work(k.state, "p1") == [{"kind": "human", "target": "p1", "why": "exhausted", "axis": "tokens"}]
+    assert lease_solve(k) == "forbidden_op"
+    before = k.state["seq"]
+    assert follow(k) == "over_budget"  # 什么都不附
+    assert follow(k, budget_add_usd_milli=1000) == "over_budget"  # 只追加金额：受限的不是它
+    said = refusal(k, budget_add_usd_milli=1000)
+    assert "受限的是 token" in said and "budget_add_tokens" in said
+    for bad in (0, -5, 1.5, "1000", True):
+        assert follow(k, budget_add_tokens=bad) == "schema_error"
+    assert follow(k, budget_add_tokens=200) == "over_budget"  # 余 1000，追加后的保留是 1020：仍不够
+    assert k.state["seq"] == before and state_of(k) == "exhausted"  # 被拒的追问一条都没进账
+    assert follow(k, budget_add_tokens=5000, budget_add_usd_milli=500) == "ok"
+    assert k.events[-1]["body"] == {
+        "text": "接着做",
+        "seen": {"seq": k.state["seq"] - 1},
+        "resume": "exhausted",
+        "budget_add_usd_milli": 500,
+        "budget_add_tokens": 5000,
+    }
+    assert k.state["problems"]["p1"]["budget"] | {} == {
+        "usd_milli": 5500,
+        "tokens": 15000,
+        "wall_s": 3600,
+        "verify_share": 0.2,
+        "bootstrap_share": 0.3,
+    }
+    assert wk.solve_room(k.state, "p1")["tokens"] == 5800
+    assert wk.work(k.state, "p1") == [{"kind": "solve"}] and state_of(k) == "scheduling"
+    assert lease_solve(k).startswith("l_") and state_of(k) == "working"  # 重新派工，租约发得出来
+
+
+def test_a_token_add_is_only_for_continuous_tasks_that_have_a_token_cap():
+    k = kernel()  # 做完模型，没设 token 上限
+    lid = lease_solve(k)
+    assert answered(k, lid).startswith("d_")
+    assert follow(k, budget_add_tokens=1000) == "schema_error" and follow(k) == "ok"
+    shifts = token_kernel(dataclasses.replace(CONT, exec_model=None))  # 班次模型，设了 token 上限
+    lid = lease_solve(shifts)
+    burn(shifts, lid, 9500)
+    assert answered(shifts, lid).startswith("d_")
+    assert follow(shifts, budget_add_tokens=1000) == "schema_error"
+    assert follow(shifts) == "ok"  # 班次模型的追问照旧不看 token：逐字不变
+
+
+def test_token_room_is_checked_on_a_follow_up_after_delivery_too():
+    k = token_kernel()
+    lid = lease_solve(k)
+    burn(k, lid, 9500)
+    assert answered(k, lid).startswith("d_") and release(k, lid, outcome="done") == "ok"
+    assert state_of(k) == "delivered"
+    assert follow(k) == "over_budget" and "受限的是 token" in refusal(k)
+    assert follow(k, budget_add_tokens=1000) == "ok" and state_of(k) == "scheduling"
 
 
 def test_wall_out_is_marked_by_the_watchdog_and_checked_against_the_event_time():
@@ -562,29 +655,70 @@ def test_i_run_holds_on_any_event_sequence(seed):
     assert open_lane(k) == "ok"
     for _ in range(120):
         _step(rng, k, "p1")
+        _i_run(k)
+
+
+def _i_run(k: Kernel) -> None:
+    rs = wk.run_state(k.state, "p1")
+    work = wk.work(k.state, "p1")
+    assert rs is not None and rs["state"] in wk.RUN_STATES, rs
+    busy = any(l["kind"] == "solve" for l in wk.active_leases(k.state, "p1"))
+    assert busy or work, (rs, k.events[-1])
+    # 状态与派工是同一个派生：给 solve 当且仅当“正在安排”或“正在重试”；停在人这边的每一种都有一条人项
+    assert ({"kind": "solve"} in work) == (rs["state"] in ("scheduling", "retrying")), (rs, work)
+    assert not ({"kind": "solve"} in work and busy)
+    whys = {w["why"] for w in work if w["kind"] == "human"}
+    assert "stalled" not in whys
+    if rs["state"] == "delivered":
+        assert whys & {"delivered", "blocked"}
+    if rs["state"] == "exhausted":
+        assert "exhausted" in whys and not busy
+    if rs["state"] == "asked":
+        assert any(w.get("wait") for w in work if w["kind"] == "human")
+    if rs["state"] == "halted" and not busy:
+        assert "halted" in whys
+    if rs["state"] == "working":
+        assert busy and rs["lease"] in k.state["leases"]
+    assert (wk.waiting_since(k.state, "p1") is not None) == (rs["state"] in wk.WAITING_STATES and not busy)
+    assert wk.wall_used_ms(k.state, "p1", k.ts) >= 0
+    state_hash(k.state)  # 状态仍是可规范化的 JSON 值
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_an_accepted_follow_up_always_gets_the_task_moving(seed):
+    """追问一旦被受理，任务就动起来：有会话在途，或者 /work 给 solve。金额、token、墙钟哪一条到了界限都一样。
+    “追问进了账，任务还停在预算用完”不存在（token 一轨曾经会这样：追问只能追加金额）。"""
+    rng = random.Random(1000 + seed)
+    k = token_kernel(dataclasses.replace(CONT, open_cap_usd_milli=40_000))
+    for _ in range(200):
+        n = len(k.events)
+        live = [l for l in wk.active_leases(k.state, "p1") if l["kind"] == "solve"]
+        pick = rng.random()
+        if pick < 0.2 and live:
+            burn(k, live[0]["id"], rng.choice([100, 3000, 9000]))
+        elif pick < 0.4:
+            extra = {"budget_add_tokens": rng.choice([500, 20_000])} if rng.random() < 0.6 else {}
+            follow(k, **extra, **({"budget_add_usd_milli": 3000} if rng.random() < 0.4 else {}))
+        else:
+            _step(rng, k, "p1")
+        _i_run(k)
         rs = wk.run_state(k.state, "p1")
-        work = wk.work(k.state, "p1")
-        assert rs is not None and rs["state"] in wk.RUN_STATES, rs
-        busy = any(l["kind"] == "solve" for l in wk.active_leases(k.state, "p1"))
-        assert busy or work, (rs, k.events[-1])
-        # 状态与派工是同一个派生：给 solve 当且仅当“正在安排”或“正在重试”；停在人这边的每一种都有一条人项
-        assert ({"kind": "solve"} in work) == (rs["state"] in ("scheduling", "retrying")), (rs, work)
-        assert not ({"kind": "solve"} in work and busy)
-        whys = {w["why"] for w in work if w["kind"] == "human"}
-        assert "stalled" not in whys
-        if rs["state"] == "delivered":
-            assert whys & {"delivered", "blocked"}
+        assert rs is not None
         if rs["state"] == "exhausted":
-            assert "exhausted" in whys and not busy
-        if rs["state"] == "asked":
-            assert any(w.get("wait") for w in work if w["kind"] == "human")
-        if rs["state"] == "halted" and not busy:
-            assert "halted" in whys
-        if rs["state"] == "working":
-            assert busy and rs["lease"] in k.state["leases"]
-        assert (wk.waiting_since(k.state, "p1") is not None) == (rs["state"] in wk.WAITING_STATES and not busy)
-        assert wk.wall_used_ms(k.state, "p1", k.ts) >= 0
-        state_hash(k.state)  # 状态仍是可规范化的 JSON 值
+            _WALKED[rs["axis"]] = _WALKED.get(rs["axis"], 0) + 1
+        if len(k.events) > n and k.events[-1]["kind"] == "follow_up":
+            resumed = k.events[-1]["body"].get("resume", "delivered")
+            _WALKED[f"追问：{resumed}"] = _WALKED.get(f"追问：{resumed}", 0) + 1
+            assert rs["state"] in ("scheduling", "working"), (rs, k.events[-1]["body"])
+
+
+_WALKED: dict[str, int] = {}  # 上面那些随机序列一共走到过什么：三条界限各多少步，三种追问各受理了多少次
+
+
+def test_the_follow_up_walk_reached_every_limit_and_every_kind_of_follow_up():
+    """上一条性质测试没有空转：三条界限都停到过，交付后、用完后、叫停后的追问都受理过。"""
+    assert set(_WALKED) >= {"usd_milli", "tokens", "wall_s", "追问：delivered", "追问：exhausted", "追问：halted"}
+    assert min(_WALKED.values()) >= 5, _WALKED
 
 
 def test_the_random_walk_reaches_all_seven_states():
