@@ -46,7 +46,7 @@ for (const [name, width, height] of [["宽屏", 1360, 900], ["中等宽度", 100
     const nodes = await rects(page, "[data-exec-graph] [data-node]");
     // 同规模示例第一次打开是骨架：不超过 30 个节点
     await expect(page.locator("[data-exec-graph]")).toHaveAttribute("data-level", "skeleton");
-    expect(nodes.length).toBeGreaterThan(15);
+    expect(nodes.length).toBeGreaterThanOrEqual(10);
     expect(nodes.length).toBeLessThanOrEqual(30);
     for (const n of nodes) expect(inside(n, stage), n.t).toBe(true);
     for (const b of await rects(page, "[data-exec-graph] [data-box]")) expect(inside(b, stage)).toBe(true);
@@ -220,8 +220,12 @@ test("验收：同规模示例 1440×900 第一次打开，骨架不超过 30 �
   // 组上的字：两行以内，不溢出节点
   const zoom = (await view(page)).zoom;
   for (const b of await rects(page, "[data-exec-graph] .xg-lead")) expect(b.h).toBeLessThanOrEqual(36 * zoom + 1);
-  // 人的操作、出错、在做、交付都还单独看得见
-  for (const st of ["you", "bad", "now", "done"]) expect(await page.locator(`[data-node-state="${st}"]`).count(), st).toBeGreaterThan(0);
+  // 人的操作、在做、交付都还单独看得见；出错的并在组里，角标数得出来
+  for (const st of ["you", "now", "done"]) expect(await page.locator(`[data-node-state="${st}"]`).count(), st).toBeGreaterThan(0);
+  const fails = await page.locator("[data-node-fails]").evaluateAll((els) => els.map((e) => Number(e.getAttribute("data-node-fails"))));
+  expect(fails.reduce((a, b) => a + b, 0) + await page.locator('[data-node-state="bad"]').count()).toBe(9);     // demo-10 一共失败 9 次
+  // 角标整个在画布里，不被相邻的节点盖住
+  for (const b of await rects(page, "[data-node-fails]")) expect(inside(b, stage)).toBe(true);
   // 展开一组：多出它的各步，整张图重新收进画布；收回去复原
   const first = page.locator('[data-action="xg-group-open"]').first();
   const steps = Number((await first.textContent())!.replace("×", ""));

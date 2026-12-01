@@ -179,7 +179,7 @@ export function ExecGraph({ data, vm, seq, live, onLocate, focus }: {
             <span>节点下沿的细条是用时，越长越久。</span>
             <span>拖动平移；滚轮平移；按住 Ctrl 或 ⌘ 滚轮、双指捏合缩放。</span>
             <span>缺省显示节点数不超过 {SKELETON_OVER} 的最细一层：全部展开、展开到步、骨架。</span>
-            <span>人的操作、出错、在做、交付、判定总是单独一个节点，不并进组里。</span>
+            <span>人的操作、在做、交付、判定总是单独一个节点，不并进组里。出错的步并在组里，组的右下角标“出错 N”，展开看是哪几步；只有一轮的最后一步出错（没有再接着做）才单独成点。</span>
           </div>
         </details>
         {live && <button type="button" className={`tr-follow${follow ? " on" : ""}`} aria-pressed={follow} data-action="xg-follow" onClick={() => setFollow((v) => !v)}><span className="tl-dot" aria-hidden="true" />跟到最新</button>}
@@ -192,7 +192,7 @@ export function ExecGraph({ data, vm, seq, live, onLocate, focus }: {
         {selNode && selText && (
           <aside className="xg-insp" aria-label="检视" data-exec-inspect>
             <div className="xg-insp-h">
-              <h2 className="ws-h">{selNode.type === "group" ? "一组" : selText.kind}{selText.name && <span className="k-mono">{selText.name}</span>}{selNode.type === "run" && <span className="ct k-mono">连续 {selNode.calls.length} 次</span>}{selNode.type === "group" && <span className="ct k-mono">共 {selNode.steps} 步</span>}</h2>
+              <h2 className="ws-h">{selNode.type === "group" ? "一组" : selText.kind}{selText.name && <span className="k-mono">{selText.name}</span>}{selNode.type === "run" && <span className="ct k-mono">连续 {selNode.calls.length} 次</span>}{selNode.type === "group" && <span className="ct k-mono">共 {selNode.steps} 步{selNode.fails > 0 ? ` · 出错 ${selNode.fails}` : ""}</span>}</h2>
               <button type="button" className="tr-chev" aria-label="关闭检视" data-action="xg-insp-close" onClick={() => setSel(null)}><X aria-hidden="true" /></button>
             </div>
             <p className="xg-meta t2">

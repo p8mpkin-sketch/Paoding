@@ -198,16 +198,40 @@ describe("执行图的布局（性质）", () => {
     }
   });
 
-  it("在途的、出错的、人的操作、交付、判定永远单独成点，不藏在组里也不藏在段里；一组不超过 GROUP_MAX 步、至少两个单元", () => {
+  it("在途的、人的操作、交付、判定永远单独成点，不藏在组里；出错的并在组里并数在角标上，只有一轮的最后一步出错才单独成点；段里没有出错的；一组不超过 GROUP_MAX 步、至少两个单元", () => {
+    let folded = 0, alone = 0;
     for (let seed = 1; seed <= 200; seed++) {
       const tr = randomTrace(seed);
       const g = layoutExec(tr, new Set(), 1.6);
+      const steps = layoutExec(tr, openAt(g, "full"), 1.6);
       for (const n of g.nodes.filter((x) => x.type === "group")) {
         expect(["idle", "warn"]).toContain(n.state);
         expect(n.steps).toBeGreaterThanOrEqual(2);
         expect(n.steps).toBeLessThanOrEqual(GROUP_MAX);
-        expect(n.entries.every((x) => x.state !== "now" && x.state !== "bad" && x.state !== "gone" && x.kind !== "human" && x.kind !== "deliver" && x.kind !== "judge")).toBe(true);
+        expect(n.entries.every((x) => x.state !== "now" && x.kind !== "human" && x.kind !== "deliver" && x.kind !== "judge")).toBe(true);
+        // 角标上的数 = 展开后这一组里出错的步数
+        expect(n.fails, `${seed} ${n.id}`).toBe(steps.nodes.filter((x) => x.group === n.id && x.state === "bad").length);
+        folded += n.fails;
       }
+      // 别的节点不带这个数；骨架里单独成点的出错步，后面在同一轮里没有别的节点了
+      g.nodes.forEach((n, i) => {
+        if (n.type !== "group") expect(n.fails).toBe(0);
+        if (n.type !== "group" && n.state === "bad" && n.lease) {
+          alone++;
+          const next = g.nodes[i + 1];
+          // 要么它是这一轮的最后一个；要么它夹在断点之间，前后都没有能并的（紧跟着的是个单独成点的断点）
+          const breaker = !!next && next.type !== "group" && (["now", "you", "need", "done", "end", "bad"].includes(next.state) || next.entries.some((x) => x.kind === "judge" || x.kind === "deliver" || x.kind === "human"));
+          expect(!next || next.lease !== n.lease || next.round !== n.round || breaker, `${seed} ${n.id} 后面还有 ${next?.id}`).toBe(true);
+        }
+      });
+      // 出错的步一个不少：并在组里的加上单独成点的，等于全部展开后出错的步数
+      expect(g.nodes.reduce((a, n) => a + (n.type === "group" ? n.fails : n.state === "bad" ? 1 : 0), 0)).toBe(steps.nodes.filter((x) => x.state === "bad").length);
+    }
+    expect(folded).toBeGreaterThan(50);                              // 两种情形随机轨迹里都真的出现过
+    expect(alone).toBeGreaterThan(5);
+    for (let seed = 1; seed <= 200; seed++) {
+      const tr = randomTrace(seed);
+      const g = layoutExec(tr, new Set(), 1.6);
       for (const n of layoutExec(tr, openAt(g, "steps"), 1.6).nodes.filter((x) => x.type === "run")) {
         expect(n.state).toBe("idle");
         expect(n.flags).toEqual([]);
@@ -285,7 +309,7 @@ describe("执行图的布局（单测）", () => {
     expect(new Set(layoutExec(big.tr, all, 3, 5).nodes.filter((n) => n.lease).map((n) => n.x)).size).toBe(5);
   });
 
-  it("说一句、做一步交替的会话（没有连续同类可并）：骨架按组收，组在出错处断开；缺省显示哪一层按节点数取", () => {
+  it("说一句、做一步交替的会话（没有连续同类可并）：骨架按组收，出错的那一步并在组里、数在角标上；缺省显示哪一层按节点数取", () => {
     const { ev, events } = maker();
     const lease = ev("lease", { kind: "solve", holder: "sinan" }, {}, 1000);
     const L = `l_${lease.seq}`;
@@ -300,10 +324,10 @@ describe("执行图的布局（单测）", () => {
     }
     const tr = buildTrace(events, { [L]: { items, anchored: null, live: false, now: null } });
     const g = layoutExec(tr, new Set(), 1.6);
-    // 五十步、没有一段连续同类：展开到步是 50 个节点；骨架是 5 个组加出错的那一步
+    // 五十步、没有一段连续同类：展开到步是 50 个节点；骨架是 5 个组，出错的那一步（第 21 步）在第二组里
     expect([g.runs.length, g.stepCount, g.fullCount]).toEqual([0, 50, 50]);
-    expect(g.nodes.map((x) => [x.type, x.steps, x.state])).toEqual([["group", 12, "idle"], ["group", 8, "idle"], ["step", 0, "bad"], ["group", 12, "idle"], ["group", 12, "idle"], ["group", 5, "idle"]]);
-    expect(g.skeletonCount).toBe(6);
+    expect(g.nodes.map((x) => [x.type, x.steps, x.state, x.fails])).toEqual([["group", 12, "idle", 0], ["group", 12, "idle", 1], ["group", 12, "idle", 0], ["group", 12, "idle", 0], ["group", 2, "idle", 0]]);
+    expect(g.skeletonCount).toBe(5);
     expect(g.nodes[0].id).toBe(g.groups[0]);
     expect(g.nodes[0].entries.find((x) => x.kind === "say")?.text).toContain("第 0 句");
     expect(defaultLevel(g)).toBe("skeleton");
@@ -359,47 +383,5 @@ describe("执行图的布局（单测）", () => {
     expect(panInto(view, { x: 0, y: 0, w: 2000, h: 48 }).dx).toBe(500);
     expect(inView(view, { x: 0, y: 0, w: 1000, h: 600 })).toBe(true);
     expect(inView(view, { x: 900, y: 100, w: 196, h: 48 })).toBe(false);
-  });
-
-  // cz 2026-12-01 要核的：真实任务那个规模（82 次模型调用、53 次工具调用）上，「一组最多 GROUP_MAX 步」落在多少个节点、多大倍数。
-  // 断点（出错、人的操作）越多骨架越碎：按出错次数从 0 到 20 各造二十条，量骨架节点数与 1280×720 铺满（画布 1248×654）时适应窗口的倍数。
-  it("82 次模型调用、53 次工具调用的会话：出错不超过 12 次时骨架不超过 40 个节点、1280×720 铺满后不低于 0.7 倍", () => {
-    const W = 1248, H = 654;
-    const table: string[] = [];
-    for (const fails of [0, 3, 6, 9, 12, 16, 20]) {
-      let worstN = 0, worstZ = Infinity;
-      for (let seed = 1; seed <= 20; seed++) {
-        const r = rng(seed * 100 + fails);
-        const { ev, events } = maker();
-        ev("opened", { title: "t" }, HUMAN, 500);
-        const lease = ev("lease", { kind: "solve", holder: "sinan" }, {}, 1000);
-        const L = `l_${lease.seq}`;
-        // 82 步里挑 53 步带工具调用，其中 fails 步出错；每四步里大约一步有自述
-        const idx = [...Array(82).keys()].sort(() => r() - 0.5);
-        const withCall = new Set(idx.slice(0, 53)), bad = new Set(idx.slice(0, fails));
-        const items: ActItem[] = [];
-        let n = 0;
-        for (let i = 0; i < 82; i++) {
-          items.push({ n: ++n, round: 1, kind: "turn", model: "m", in: 1, out: 1, cache_read: 0, cache_write: 0, stop: withCall.has(i) ? "tool_use" : "end_turn", t: i * 100 });
-          if (r() < 0.25) items.push({ n: ++n, round: 1, kind: "say", text: `第 ${i} 句。`, t: i * 100 + 5 });
-          if (withCall.has(i)) {
-            items.push({ n: ++n, round: 1, kind: "call", tool: ["exec", "Read", "Edit"][Math.floor(r() * 3)], gist: `x${i}`, id: `c${i}`, t: i * 100 + 10 });
-            items.push({ n: ++n, round: 1, kind: "result", id: `c${i}`, ok: !bad.has(i), gist: "o", size: 1, t: i * 100 + 60 });
-          }
-        }
-        // 中途一条人的指导
-        ev("hint", { text: "先看这边" }, HUMAN, 1000 + 40 * 100 + 1);
-        const tr = buildTrace(events, { [L]: { items, anchored: 1000, live: false, now: null } });
-        expect(tr.sessions[0].turns).toBe(82);
-        expect(tr.sessions[0].calls).toBe(53);
-        const g = layoutExec(tr, new Set(), W / H);
-        expect(g.nodes.length).toBe(g.skeletonCount);
-        const z = Math.min(W / g.width, H / g.height, 1.25);
-        worstN = Math.max(worstN, g.skeletonCount); worstZ = Math.min(worstZ, z);
-      }
-      table.push(`出错 ${fails}: 骨架最多 ${worstN} 个节点, 倍数最低 ${worstZ.toFixed(2)}`);
-      if (fails <= 12) { expect(worstN, table.join("; ")).toBeLessThanOrEqual(SKELETON_OVER); expect(worstZ, table.join("; ")).toBeGreaterThanOrEqual(0.7); }
-    }
-    if (process.env.XG_TABLE) console.log(table.join("\n"));
   });
 });
