@@ -224,6 +224,34 @@ test("一句话新建：回车起草，确认卡核对出处，创建后进工�
   await expect(page.locator(".cockpit")).toBeVisible();
 });
 
+test("原文里写明的地址：回车前逐条列出、可以勾；新建后任务页固定列出同一份，当场撤销", async ({ page }) => {
+  const rec = KAITI.drafts.stated;
+  await page.goto("/new");
+  await page.locator('[data-field="kaiti-text"]').fill(rec.text);
+  const row = (v: string) => page.locator(`[data-kaiti-stated] [data-stated="${v}"]`);
+  await expect(page.locator("[data-kaiti-stated] legend")).toHaveText("新建后直接可以访问");
+  await expect(row("svc.lab:8443").locator("input")).toBeChecked();
+  await expect(row("old.lab:9000").locator("input")).not.toBeChecked();
+  await expect(row("old.lab:9000")).toContainText("引用材料里的，默认不开");
+  await expect(row("localhost:3000").locator("input")).toBeDisabled();
+  await row("old.lab:9000").locator("input").check();
+  await page.locator('[data-field="kaiti-text"]').press("Enter");
+  await expect(page).toHaveURL(new RegExp(`/p/${rec.out.pid}`)); // 开放道：不出确认卡，回车即新建
+  await page.locator('[data-task-tab="struct"]').click();
+  const rule = (k: number) => page.locator(`[data-stated-reach] [data-stated-rule="${k}"]`);
+  await expect(page.locator("[data-stated-reach] h3")).toHaveText("新建时即可访问");
+  await expect(rule(0)).toContainText("svc.lab:8443");
+  await expect(rule(0)).toContainText("原文第 1 句");
+  await expect(rule(1)).toContainText("引用材料里的，新建时你勾上了");
+  await rule(1).locator('[data-action="stated-revoke"]').click();
+  await expect(rule(1).locator('[data-action="stated-revoke-go"]')).toBeDisabled();
+  await rule(1).locator('[data-field="stated-revoke-reason"]').fill("旧服务，不该开");
+  await rule(1).locator('[data-action="stated-revoke-go"]').click();
+  await expect(rule(1).locator("[data-stated-off]")).toContainText("已撤销");
+  await expect(rule(0).locator('[data-action="stated-revoke"]')).toBeVisible();
+  await expect(page.locator("[data-rail-scope] li.off")).toContainText("old.lab:9000");
+});
+
 test("向导：四步走完，文字材料与初始指导，创建后进工作区；草稿刷新不丢", async ({ page }) => {
   await page.goto("/new/advanced");
   await page.locator('[data-field="id"]').fill("e2e-wiz");

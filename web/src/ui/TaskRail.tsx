@@ -82,7 +82,7 @@ export function TaskRail({ vm, trace = null, onSelect, onOpenHint, onOpenLease, 
         <h3>可以访问</h3>
         {reach.length === 0 ? <p className="t2">不联网，只在自己的工作区里做。</p> : (
           <ul className="tk-reach">{reach.map((r, i) => (
-            <li key={i} className={"revoked" in r ? "off" : ""}><span className="k-mono"><Plain text={r.pattern} /></span>{"granted" in r && <span className="t2"> · 运行时批的</span>}{"revoked" in r && <span className="t2"> · 已撤销</span>}</li>
+            <li key={i} className={"revoked" in r ? "off" : ""}><span className="k-mono"><Plain text={r.pattern} /></span>{r.from && <span className="t2"> · 原文第 {r.from.sentence} 句</span>}{"granted" in r && <span className="t2"> · 运行时批的</span>}{"revoked" in r && <span className="t2"> · 已撤销</span>}</li>
           ))}</ul>
         )}
       </section>

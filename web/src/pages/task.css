@@ -319,3 +319,15 @@ span.tk-vstat { cursor: default; }
   .tk-frow > :nth-child(2), .tk-frow > :nth-child(3), .tk-frow > :nth-child(4) { display: none; }
   .tk-li > li { flex-wrap: wrap; }
 }
+
+/* 结构一栏顶部：开题时即可访问（题面里写明、开题时就开了的地址），每条可以当场撤销 */
+.tk-stated { margin: 0 0 14px; padding: 10px 14px 12px; border: 1px solid var(--rule-2); border-radius: var(--r); background: var(--sheet); }
+.tk-stated h3 { margin: 0 0 6px; font-size: var(--fs-sm); font-weight: 600; color: var(--ink-2); }
+.tk-stated ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.tk-stated li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; font-size: var(--fs-sm); min-width: 0; }
+.tk-stated li .k-mono { overflow-wrap: anywhere; }
+.tk-stated li .off { text-decoration: line-through; color: var(--ink-3); }
+.tk-stated-ask { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; flex-basis: 100%; }
+.tk-stated-ask label { display: inline-flex; align-items: center; gap: 6px; margin: 0; font-size: var(--fs-xs); color: var(--ink-2); }
+.tk-stated-ask input { width: min(320px, 60vw); }
+.tk-stated p { margin: 8px 0 0; font-size: var(--fs-xs); }

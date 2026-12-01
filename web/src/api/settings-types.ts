@@ -13,7 +13,8 @@ export type ApiFormat = "anthropic" | "openai";
 export type ModelProfile = { name: string; endpoint: string; model: string; family: string; tier: "strong" | "mid" | "light"; key_slot: string; format?: ApiFormat };
 export type ModelRole = "draft" | "bootstrap" | "reason" | "explore" | "verify";
 // grants：运行时扩权（docs/design/runtime-grants/ §10.3），设置页的呈现随 §12 第三步；旧快照里可缺
-export type Grants = { runtime: boolean; auto: { practice: boolean } };
+// statement：题面里写明的地址开题就能访问（执行模型重做 §7.3）的回滚开关；可缺，缺省开
+export type Grants = { runtime: boolean; auto: { practice: boolean }; statement?: boolean };
 // budget：时限与花费分开的开关（docs/design/external-verdict/ §5.6）；旧快照里可缺，缺省 wall_mode=elapsed（旧行为）
 export type BudgetMode = { wall_mode: "elapsed" | "spend"; life_s: number };
 export type Settings = {

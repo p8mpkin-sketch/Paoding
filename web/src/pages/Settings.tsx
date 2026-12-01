@@ -6,7 +6,7 @@
 // 别人先改了就 409，重读再改。
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ApiError } from "../api/client";
-import type { KeySlot, KeysView, RiskRule, Settings, SettingsDoc, SettingsLogEntry, SettingsSources } from "../api/settings-types";
+import type { Grants, KeySlot, KeysView, RiskRule, Settings, SettingsDoc, SettingsLogEntry, SettingsSources } from "../api/settings-types";
 import type { PlatformEntry } from "../api/kaiti";
 import { fmtTs, useServices } from "../app/context";
 import { hrefOf, navigate } from "../app/router";
@@ -23,7 +23,7 @@ const errText = (e: unknown) => (e instanceof ApiError ? e.message : String(e));
 const clone = <T,>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
 
 /** 旧快照没有 grants 节：按“关”呈现（与服务端 grants_of 的缺省一致）；勾选即写入这一节。 */
-const GRANTS_OFF = { runtime: false, auto: { practice: true } };
+const GRANTS_OFF: Grants = { runtime: false, auto: { practice: true } };
 
 function GrantsSec({ draft, set, writable }: { draft: Settings; set: (p: (s: Settings) => void) => void; writable: boolean }) {
   const g = draft.grants ?? GRANTS_OFF;
@@ -38,6 +38,12 @@ function GrantsSec({ draft, set, writable }: { draft: Settings; set: (p: (s: Set
         <input type="checkbox" checked={g.auto.practice} disabled={!writable || !g.runtime} data-field="grants.auto.practice"
           onChange={(e) => set((s) => { const cur = s.grants ?? GRANTS_OFF; s.grants = { ...cur, auto: { practice: e.target.checked } }; })} />
         {" "}练习道白名单内的申请自动批准（地址在练习道信封里、风险表给 r0、预算在练习上限内）
+      </label>
+      <label>
+        {/* 没写这一项即开（服务端的缺省）；去掉勾选才写进设置。只在连续执行的部署上起作用，别处开着也不改变任何题 */}
+        <input type="checkbox" checked={g.statement ?? true} disabled={!writable || !g.runtime} data-field="grants.statement"
+          onChange={(e) => set((s) => { s.grants = { ...(s.grants ?? GRANTS_OFF), statement: e.target.checked }; })} />
+        {" "}原文里写明的地址一新建就能访问：新建页在回车前逐条列出、可以勾掉，新建后在任务页可以撤销。只对“做到做完为止”的任务生效（设置项 lanes.exec_model 为 continuous）；去掉勾选后这些地址也等智能体申请、你批
       </label>
     </div>
   );

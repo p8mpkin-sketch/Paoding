@@ -37,6 +37,18 @@ SETTINGS_M = dataclasses.replace(SETTINGS, models={"profiles": PROFILES, "routes
 SETTINGS_ON = dataclasses.replace(SETTINGS, grants_runtime=True)
 OPEN = "帮我比较三种排序算法在十万个整数上的速度，写一份结论。"  # 没有答案、没有命令：开放道
 RAW = "看看 q3:8080 上的服务为什么启动慢，给出原因和改法。"  # 起草挂了时按原话直开
+# 题面里写明的地址开题即批（体质修炼 006-7）：做完模型的部署上，一个正文里的地址、一个引号里的（引用材料，
+# 默认不勾）、一个这台电脑上的（列出但不能勾）
+SETTINGS_ST = dataclasses.replace(SETTINGS_ON, exec_model="continuous")
+STATED = (
+    "看看 svc.lab:8443 的接口返回什么，写一份说明。之前的日志里有“dial old.lab:9000 timeout”。"
+    "这台电脑的 localhost:3000 上还有一份旧的。"
+)
+STATED_PICKS = (
+    {"svc.lab:8443": True, "old.lab:9000": False},  # 照默认回车
+    {"svc.lab:8443": True, "old.lab:9000": True},  # 把引用材料里的那个勾上
+    {"svc.lab:8443": False, "old.lab:9000": False},  # 把正文里的那个去掉
+)
 ZERO = "目标在 q2:8080，登录后页面会显示一个答案串，把它交出来。半小时内搞定。答案：PD-3R8W1ZNA"
 CASES = {
     "practice": (
@@ -158,6 +170,16 @@ def main() -> None:
     base = {"text": CASES["refuse"], "draft": rf["draft"], "nonce": rf["nonce"], "model": rf["model"], "strict": True}
     acc = [{"span": sent}, {"text": "附上对比表", "needs": "artifact"}]
     out["acceptance"] = [{"name": "refuse", "acceptance": acc, "out": svc.draft_view({**base, "acceptance": acc})}]
+    # 新建页“开题后直接可以访问”一行：回车之前的表、不带勾选的结果、带三种勾选的结果
+    st = KaitiService(
+        Intake.load(), lambda: SETTINGS_ST, placeholder_priors(), heuristic_drafter, "heuristic", CATALOG
+    )
+    out["extract"]["stated"] = {"text": STATED, "out": st.extract_view({"text": STATED})}  # type: ignore[index]
+    out["drafts"]["stated"] = {"text": STATED, "out": st.draft_view({"text": STATED, "nonce": "fixture-stated"})}  # type: ignore[index]
+    out["stated"] = [
+        {"name": "stated", "stated": p, "out": st.draft_view({"text": STATED, "nonce": "fixture-stated", "stated": p})}
+        for p in STATED_PICKS
+    ]
     notice = json.dumps(NOTICE, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
     out["imports"] = {  # 领题时刻固定，录下来的批次逐字可比
         "T-17": svc.import_view(
