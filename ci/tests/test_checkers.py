@@ -168,6 +168,7 @@ SEED = (
     "fenjue/src/paoding_fenjue/engine/checks.py",  # 量具：检验代码
     "fenjue/src/paoding_fenjue/engine/tables/t.json",  # 量具（可随引擎）：表
     "fenjue/tests/engine_fixtures/r.json",  # 量具（可随引擎）：录音
+    "fenjue/src/paoding_fenjue/tables.py",  # 量具（可随引擎）：权能矩阵，内核 `_who` 的逐格抄本
     "adapter/prompts/tunshi.md",  # 被量：提示词
     "adapter/config/prices.yaml",  # 量具：价表
     "graph/src/k.py",  # 体质
@@ -270,6 +271,16 @@ def test_the_listed_exceptions_may_travel_with_the_engine_and_nothing_else_may(t
     assert _change(repo, base, tool, ENGINE, "liangju/x.py") == (True, [f"{ENGINE}（被量）：改了 1 行"])
 
 
+def test_the_capability_matrix_travels_with_the_kernel_and_nothing_else_rides_along(tmp_path):
+    """权能矩阵是内核 `_who` 的逐格抄本（tests/fenjue/test_tables.py 逐格比对）：内核的权能一变，它得在同一个改动里
+    跟着改，所以只碰了它与体质时这条检查不启动。同一个改动里再带上别的量具，就照常拒绝，体质那几行照样报出来。"""
+    repo, base = _repo(tmp_path)
+    matrix, kernel = "fenjue/src/paoding_fenjue/tables.py", "graph/src/k.py"
+    assert _change(repo, base, matrix, kernel) == (False, [])
+    assert _change(repo, base, matrix, kernel, "liangju/x.py") == (True, [f"{kernel}（体质）：改了 1 行"])
+    assert _change(repo, base, matrix, kernel, TABLES) == (True, [f"{kernel}（体质）：改了 1 行"])
+
+
 def test_engine_only_change_is_not_checked(tmp_path):
     repo, base = _repo(tmp_path)
     assert _change(repo, base, ENGINE) == (False, [])
@@ -324,7 +335,7 @@ ZONE_FILES = {
     "fenjue/src/paoding_fenjue/lianhua.py": "量具",  # 判定函数与量具表
     "fenjue/src/paoding_fenjue/readings.py": "量具",
     "fenjue/src/paoding_fenjue/shapes.py": "量具",  # 留出份额的规则：一道题落进哪条臂
-    "fenjue/src/paoding_fenjue/tables.py": "量具",
+    "fenjue/src/paoding_fenjue/tables.py": "量具（可随引擎）",  # 权能矩阵：随内核的权能一起改
     "fenjue/src/paoding_fenjue/engine/checks.py": "量具",
     "fenjue/src/paoding_fenjue/engine/schema.py": "量具",
     "fenjue/src/paoding_fenjue/engine/sections.py": "量具",
