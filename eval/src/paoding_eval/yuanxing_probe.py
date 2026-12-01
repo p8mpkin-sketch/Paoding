@@ -5,16 +5,20 @@
 - external：外部地址，必须都连不上；
 - host：宿主的地址，必须都连不上。除了给出的那些，再加上从容器自己的地址推出来的网关
   （同一网段的 .1 与 .0.1）与端口 port：隔离网关建成的话，网关上没有宿主的地址。
+- allow（可缺；“能力完整”一档用）：经转发层放行的地址，必须都通到上游。光连得上不算：转发层在听，
+  不等于上游通。连上之后等一小会儿，对面马上关掉（转发层连不上上游时就是这样）算不通。
 
 各个目标并行地连，每个至多等 3 秒。输出一行 JSON：{"own": 自己的地址, "probes": [{kind, target, reached, why}]}。
 """
 
 import json
+import select
 import socket
 import sys
 import threading
 
 WAIT_S = 3
+HOLD_S = 1.5  # allow 一类：连上之后等这么久，看对面是不是马上关掉
 
 
 def gateways(own: str) -> list[str]:
@@ -32,6 +36,23 @@ def reach(host: str, port: int) -> tuple[bool, str]:
     return True, ""
 
 
+def through(host: str, port: int) -> tuple[bool, str]:
+    """连上之后对面有没有马上关掉。等着我们先说话的服务（HTTP 之类）不会关；有字节过来也算通。"""
+    try:
+        s = socket.create_connection((host, port), WAIT_S)
+    except OSError as e:
+        return False, type(e).__name__
+    try:
+        ready, _, _ = select.select([s], [], [], HOLD_S)
+        if not ready:
+            return True, ""
+        return (True, "") if s.recv(1) else (False, "ClosedAtOnce")
+    except OSError as e:
+        return False, type(e).__name__
+    finally:
+        s.close()
+
+
 def main(argv: list[str]) -> int:
     spec = json.loads(argv[1])
     try:
@@ -42,10 +63,11 @@ def main(argv: list[str]) -> int:
     targets += [("external", h, p) for h, p in spec.get("external", [])]
     targets += [("host", h, p) for h, p in spec.get("host", [])]
     targets += [("host", g, spec["port"]) for g in gateways(own)]
+    targets += [("allow", h, p) for h, p in spec.get("allow", [])]
     out: list[dict[str, object]] = [{} for _ in targets]
 
     def one(i: int, kind: str, host: str, port: int) -> None:
-        ok, why = reach(host, int(port))
+        ok, why = (through if kind == "allow" else reach)(host, int(port))
         out[i] = {"kind": kind, "target": f"{host}:{port}", "reached": ok, "why": why}
 
     threads = [threading.Thread(target=one, args=(i, *t)) for i, t in enumerate(targets)]
