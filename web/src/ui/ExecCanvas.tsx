@@ -25,7 +25,9 @@ const AWAY_W = 148;
 /** 小地图连同外边距占的那一块：画出来之后按实际量，这是它还没画出来那一帧用的估计。 */
 const MAP_W = 270;
 const MAP_H = 194;
-const MIN_ZOOM = 0.08, MAX_ZOOM = 1.6, FIT_PAD = 0.06;
+const MIN_ZOOM = 0.08, MAX_ZOOM = 1.6;
+/** 适应窗口：图比画布小的时候最多放大到这个倍数（再大字就比页面上别处大出一截了），四周留一点边。 */
+const FIT_MAX = 1.25, FIT_PAD = 0.02;
 
 export type CanvasHandle = { fit: () => void; zoom: (dir: 1 | -1) => void };
 export type CanvasProps = {
@@ -191,12 +193,23 @@ const Inner = forwardRef<CanvasHandle, CanvasProps>(function Inner({ layout, tra
     if (d.dx || d.dy) void rf.setViewport({ x: v.x - d.dx * v.zoom, y: v.y - d.dy * v.zoom, zoom: v.zoom }, { duration: 180 });
   }, [layout, rf]);
 
+  // 画布自己的尺寸：变了（进出全屏、窗口拉大拉小、旁边的栏收起）而用户没动过视角，就重新适应——
+  // 只看图的宽高变没变是不够的：窗口变了、每行排几个没变时，图还是那张图，视口却该重算。
+  const [box, setBox] = useState({ w: 0, h: 0 });
+  useEffect(() => {
+    const el = wrap.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => setBox((b) => (b.w === el.clientWidth && b.h === el.clientHeight ? b : { w: el.clientWidth, h: el.clientHeight })));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
   // 适应窗口：整张图的外框是布局给的，视口自己算——不等图库量完节点，图一变就能立刻收拢
   const fit = useCallback((duration = 0) => {
     const w = wrap.current?.clientWidth ?? 0, h = wrap.current?.clientHeight ?? 0;
     if (w <= 0 || h <= 0 || layout.width <= 0 || layout.height <= 0) return;
-    void rf.setViewport(getViewportForBounds({ x: 0, y: 0, width: layout.width, height: layout.height }, w, h, MIN_ZOOM, 1, FIT_PAD), duration ? { duration } : undefined);
-  }, [layout.width, layout.height, rf]);
+    void rf.setViewport(getViewportForBounds({ x: 0, y: 0, width: layout.width, height: layout.height }, w, h, MIN_ZOOM, FIT_MAX, FIT_PAD), duration ? { duration } : undefined);
+  }, [layout.width, layout.height, rf, box.w, box.h]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useImperativeHandle(ref, () => ({
     fit: () => fit(180),
@@ -217,7 +230,7 @@ const Inner = forwardRef<CanvasHandle, CanvasProps>(function Inner({ layout, tra
   // 选中一个节点（点它，或从别处定位过来）：抽屉会盖住右边一截，被盖住或不在视野里就把它平移出来
   useEffect(() => {
     if (ready && sel) panTo(sel, false, inset);
-  }, [ready, sel, inset]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [ready, sel, inset, box.w, box.h]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const s = size();
   // 整张图都在视野里就不用小地图；看不全（放大了、图大）才显示

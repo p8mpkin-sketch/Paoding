@@ -360,4 +360,46 @@ describe("执行图的布局（单测）", () => {
     expect(inView(view, { x: 0, y: 0, w: 1000, h: 600 })).toBe(true);
     expect(inView(view, { x: 900, y: 100, w: 196, h: 48 })).toBe(false);
   });
+
+  // cz 2026-12-01 要核的：真实任务那个规模（82 次模型调用、53 次工具调用）上，「一组最多 GROUP_MAX 步」落在多少个节点、多大倍数。
+  // 断点（出错、人的操作）越多骨架越碎：按出错次数从 0 到 20 各造二十条，量骨架节点数与 1280×720 铺满（画布 1248×654）时适应窗口的倍数。
+  it("82 次模型调用、53 次工具调用的会话：出错不超过 12 次时骨架不超过 40 个节点、1280×720 铺满后不低于 0.7 倍", () => {
+    const W = 1248, H = 654;
+    const table: string[] = [];
+    for (const fails of [0, 3, 6, 9, 12, 16, 20]) {
+      let worstN = 0, worstZ = Infinity;
+      for (let seed = 1; seed <= 20; seed++) {
+        const r = rng(seed * 100 + fails);
+        const { ev, events } = maker();
+        ev("opened", { title: "t" }, HUMAN, 500);
+        const lease = ev("lease", { kind: "solve", holder: "sinan" }, {}, 1000);
+        const L = `l_${lease.seq}`;
+        // 82 步里挑 53 步带工具调用，其中 fails 步出错；每四步里大约一步有自述
+        const idx = [...Array(82).keys()].sort(() => r() - 0.5);
+        const withCall = new Set(idx.slice(0, 53)), bad = new Set(idx.slice(0, fails));
+        const items: ActItem[] = [];
+        let n = 0;
+        for (let i = 0; i < 82; i++) {
+          items.push({ n: ++n, round: 1, kind: "turn", model: "m", in: 1, out: 1, cache_read: 0, cache_write: 0, stop: withCall.has(i) ? "tool_use" : "end_turn", t: i * 100 });
+          if (r() < 0.25) items.push({ n: ++n, round: 1, kind: "say", text: `第 ${i} 句。`, t: i * 100 + 5 });
+          if (withCall.has(i)) {
+            items.push({ n: ++n, round: 1, kind: "call", tool: ["exec", "Read", "Edit"][Math.floor(r() * 3)], gist: `x${i}`, id: `c${i}`, t: i * 100 + 10 });
+            items.push({ n: ++n, round: 1, kind: "result", id: `c${i}`, ok: !bad.has(i), gist: "o", size: 1, t: i * 100 + 60 });
+          }
+        }
+        // 中途一条人的指导
+        ev("hint", { text: "先看这边" }, HUMAN, 1000 + 40 * 100 + 1);
+        const tr = buildTrace(events, { [L]: { items, anchored: 1000, live: false, now: null } });
+        expect(tr.sessions[0].turns).toBe(82);
+        expect(tr.sessions[0].calls).toBe(53);
+        const g = layoutExec(tr, new Set(), W / H);
+        expect(g.nodes.length).toBe(g.skeletonCount);
+        const z = Math.min(W / g.width, H / g.height, 1.25);
+        worstN = Math.max(worstN, g.skeletonCount); worstZ = Math.min(worstZ, z);
+      }
+      table.push(`出错 ${fails}: 骨架最多 ${worstN} 个节点, 倍数最低 ${worstZ.toFixed(2)}`);
+      if (fails <= 12) { expect(worstN, table.join("; ")).toBeLessThanOrEqual(SKELETON_OVER); expect(worstZ, table.join("; ")).toBeGreaterThanOrEqual(0.7); }
+    }
+    if (process.env.XG_TABLE) console.log(table.join("\n"));
+  });
 });
