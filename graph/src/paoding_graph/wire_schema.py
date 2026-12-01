@@ -897,7 +897,8 @@ define(
             "via": null(lit("auto", "approval")),
             "policy_version": null(INT),
             "reason": ref("Tagged"),
-        }
+        },
+        {"patterns": doc(arr(STR), "人批准时把端口改宽了（体质修炼 006-8）：逐条是批成的地址；没改过不出现")},
     ),
 )
 define(
@@ -923,7 +924,16 @@ define(
             "approve_enabled": BOOL,
             "decision": null(ref("ScopeDecision")),
         },
-        {"readonly": doc(obj({"version": INT, "digest": STR}), "命中只读白名单（地图 Q36）时的白名单戳；没命中不出现")},
+        {
+            "readonly": doc(
+                obj({"version": INT, "digest": STR}), "命中只读白名单（地图 Q36）时的白名单戳；没命中不出现"
+            ),
+            "widen": doc(
+                BOOL,
+                "这张卡上人可以把申请的端口改宽成同一台主机的一段端口或整台主机（体质修炼 006-8，"
+                "grant_scope 的 patterns）；不可以时不出现。",
+            ),
+        },
     ),
 )
 define(

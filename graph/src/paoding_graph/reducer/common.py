@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -11,7 +11,7 @@ from .. import cards
 from .. import refmodel as rm
 from ..parse import BadBody, Obj
 from ..practice import PracticePolicy
-from ..resources import external_resources
+from ..resources import external_resources, rule_target, span_like
 from ..state import Actor, Amount, Body, Check, Event, Fact, Intent, JudgeEntry, ScopeRule, State
 
 RISKS = ("r0", "r1", "r2")
@@ -96,6 +96,9 @@ class Config:
     # 执行模型（体质修炼 006-1，设置 lanes.exec_model）：continuous 时开放道开题抄入 exec_model: "continuous"
     # （做到做完为止，docs/design/fenjue/17-exec-model.md）；None 即不抄，题照班次模型走。在途题不随设置变
     exec_model: str | None = None
+    # 端口段与整台主机的形状开关（体质修炼 006-8）：开着时，做完模型的题上人写的 `主机:低-高`、`主机:*` 才收。
+    # 缺省关：只有任务级环境的出口网关执行得了这两种，适配层接上任务级环境的那一份（1e）由组装根打开
+    scope_spans: bool = False
 
 
 def empty_state() -> State:
@@ -117,6 +120,37 @@ def empty_state() -> State:
         "now": 0,
         "seq": 0,
     }
+
+
+# ---------- 盖一段端口的规则（体质修炼 006-8）----------
+
+SPANS_OFF = "端口段与整台主机（主机:低-高、主机:*）在设置里关着"
+SPANS_HUMAN = "端口段与整台主机只能由人写：这里写明端口"
+SPANS_MODEL = "端口段与整台主机只在做到做完为止的题上可写"
+
+
+def spans_refusal(cfg: Config, continuous_task: bool, by_human: bool = True) -> Reject | None:
+    """这一处收不收盖一段端口的规则（体质修炼 006-8）。只收人写的；形状开关开着；题是做完模型的
+    （只有任务级环境的出口网关执行得了，班次模型的沙箱是逐个端口开的）。不收时返回拒绝。"""
+    if not by_human:
+        return Reject("schema_error", SPANS_HUMAN)
+    if not cfg.scope_spans:
+        return Reject("not_enabled", SPANS_OFF)
+    return None if continuous_task else Reject("schema_error", SPANS_MODEL)
+
+
+def spans_fault(rules: Sequence[ScopeRule], no: Reject | None) -> Reject | None:
+    """rules 里盖一段端口的规则：这一处不收（no 是 spans_refusal 给的拒绝）就拒；收的话写得不对也拒。"""
+    for r in rules:
+        if span_like(r["resource"], r["pattern"]):
+            if no is not None:
+                return no
+            if rule_target(r["resource"], r["pattern"]) is None:
+                return Reject(
+                    "schema_error",
+                    f"{r['resource']} 的端口段写作 主机:低-高（低小于高）或 主机:*，主机不带通配：{r['pattern']!r}",
+                )
+    return None
 
 
 # ---------- 解析：提议体里反复出现的几种形状 ----------

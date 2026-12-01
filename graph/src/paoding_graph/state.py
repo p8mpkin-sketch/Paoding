@@ -92,6 +92,7 @@ class ScopeRequest(TypedDict):
     policy: NotRequired[dict[str, Any]]  # via=auto 时的信封戳 {version, digest}
     readonly: NotRequired[dict[str, Any]]  # 写入时命中只读白名单（地图 Q36）：白名单戳 {version, digest}
     reason: NotRequired[str]
+    patterns: NotRequired[list[str]]  # 体质修炼 006-8：人批准时把端口改宽了，逐条是批成的地址；没改过就没有
 
 
 class VaultRef(TypedDict):

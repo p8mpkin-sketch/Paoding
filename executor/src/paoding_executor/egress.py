@@ -5,6 +5,8 @@
 
 1. **按地址放行。** 出站缺省全拒。放行的是「地址 . 端口」的集合：写明地址的规则直接进集合；写名字的规则，
    名字被解析出来的地址才进集合。只放 TCP。到宿主、到私网、到容器引擎自带解析器的连接，不在集合里就是拒。
+   规则可以盖一段端口（`低-高`；整台主机就是 1-65535，体质变更 006-8）：每一种区间一个地址集合加两条规则，
+   换表时连同规则一起重排。
 2. **名字解析。** 执行环境的解析配置指向这里（127.0.0.1:53）。只回答放行的名字：先把解析出的地址放行，
    再回答，所以第一次连接就通。没放行的名字答“拒绝”，并记一笔。只答 IPv4 地址；问 IPv6 地址的答“没有”。
 3. **记账。** 新建的放行连接、被拒的连接、被拒的名字，各记到最近一次的时刻，供执行层按命令的起止时刻取
@@ -48,6 +50,7 @@ SEEN_S = 3600  # 记账留这么久
 SLACK_MS = 20  # 取“某一刻之后碰过的”时多留这么多
 EVENTS = 4000  # 被拒的名字留这么多条
 LOOKUPS = 64  # 同时在办的解析至多这么多条
+VERSION = 2  # 控制口的版本：执行层与在跑的网关对不上时，网关要换
 IPS_KEPT = 20000  # “这个地址是替哪个名字放行的”记到这么多条就清一次过期的
 TYPE_A, TYPE_AAAA = 1, 28
 
@@ -66,7 +69,7 @@ table inet egress {{
   set static4 {{ type ipv4_addr . inet_service; }}
   set allowed4 {{ type ipv4_addr . inet_service; flags dynamic,timeout; timeout {KEEP_S}s; size 65535; }}
   set seen4 {{ type ipv4_addr . inet_service; flags dynamic,timeout; timeout {SEEN_S}s; size 65535; }}
-  set denied4 {{ type ipv4_addr . inet_service; flags dynamic,timeout; timeout {SEEN_S}s; size 8192; }}
+  set denied4 {{ type ipv4_addr . inet_service; flags dynamic,timeout; timeout {SEEN_S}s; size 65535; }}
   set deniedu4 {{ type ipv4_addr . inet_service; flags dynamic,timeout; timeout {SEEN_S}s; size 8192; }}
   chain out {{
     type filter hook output priority 0; policy drop;
@@ -75,17 +78,28 @@ table inet egress {{
     oifname "lo" accept
     ip daddr @hard4 jump deny
     ct state established,related ip daddr . tcp dport @local4 update @local4 {{ ip daddr . tcp dport }} accept
-    ct state new ip daddr . tcp dport @local4 update @seen4 {{ ip daddr . tcp dport }} accept
+    ct state new ip daddr . tcp dport @local4 jump pass
+    meta l4proto tcp jump span_local
     ip daddr @private4 tcp dport @reserved jump deny
     ct state established,related ip daddr . tcp dport @static4 accept
     ct state established,related ip daddr . tcp dport @allowed4 update @allowed4 {{ ip daddr . tcp dport }} accept
-    ct state new ip daddr . tcp dport @static4 update @seen4 {{ ip daddr . tcp dport }} accept
-    ct state new ip daddr . tcp dport @allowed4 update @seen4 {{ ip daddr . tcp dport }} accept
+    ct state new ip daddr . tcp dport @static4 jump pass
+    ct state new ip daddr . tcp dport @allowed4 jump pass
+    meta l4proto tcp jump span
     jump deny
   }}
+  chain span_local {{
+  }}
+  chain span {{
+  }}
+  chain pass {{
+    update @seen4 {{ ip daddr . tcp dport }}
+    accept
+  }}
   chain deny {{
-    meta l4proto tcp update @denied4 {{ ip daddr . tcp dport }} reject with tcp reset
-    meta l4proto udp update @deniedu4 {{ ip daddr . udp dport }} reject
+    meta l4proto tcp update @denied4 {{ ip daddr . tcp dport }}
+    meta l4proto udp update @deniedu4 {{ ip daddr . udp dport }}
+    meta l4proto tcp reject with tcp reset
     reject
   }}
   chain in {{
@@ -95,15 +109,22 @@ table inet egress {{
   }}
 }}
 """
+# 记账与放行、拒绝各是各的规则：记账的集合满了（把一台放行了整机的主机从头扫到尾就会），那一条记不上，
+# 连接照样按前面的判定放行或拒掉。写在同一条规则里的话，记不上会让整条规则不算数。
+#
+# 盖一段端口的规则（低 < 高）不进「地址 . 端口」的集合：每一种区间一个只装地址的集合（s_/l_/a_ 加低与高），
+# 配一条“目的地在这个集合里、端口在这一段里”的规则，放在 span_local（本机题目容器，排在保留端口那一条之前）
+# 或 span（其余）。这两条链与这些集合在换表时整个重排。这些集合里的地址不设寿命：留到规则被撤、网关重起。
 
 _LOCK = threading.Lock()
-_names: dict[str, list[int]] = {}  # 放行的名字 → 端口
+_names: dict[str, list[tuple[int, int]]] = {}  # 放行的名字 → 端口区间（单个端口是 低 = 高）
 _local: set[str] = set()  # 其中是本机题目容器的（问容器引擎自带的解析器）
 _private_ok: set[str] = set()  # 其中可以解析到私网地址的（包源表里的名字）
-_static: set[tuple[str, int]] = set()  # 写明地址的规则
+_static: set[tuple[str, int, int]] = set()  # 写明地址的规则：地址、低、高
 _ips: dict[str, dict[str, int]] = {}  # 地址 → {名字: 最近一次解析出它的时刻}
 _denied_names: deque[tuple[int, str]] = deque(maxlen=EVENTS)
 _resolvers: list[str] = []
+_span_sets: set[str] = set()  # 现在装着的区间集合的名字
 
 
 def now_ms() -> int:
@@ -227,8 +248,58 @@ def host_addrs() -> set[str]:
     return out
 
 
-def elements(pairs: set[tuple[str, int]]) -> str:
-    return ", ".join(f"{ip} . {port}" for ip, port in sorted(pairs))
+def spans(ports: Any) -> list[tuple[int, int]]:
+    """端口的写法：一个数，或 [低, 高]。归成 (低, 高)，去重排序。不成形的抛 ValueError。"""
+    out = set()
+    for p in ports:
+        pair = (p, p) if type(p) is int else tuple(p) if isinstance(p, list | tuple) and len(p) == 2 else None
+        if pair is None or type(pair[0]) is not int or type(pair[1]) is not int or not 0 < pair[0] <= pair[1] < 65536:
+            raise ValueError(f"端口不成形：{p!r}")
+        out.add(pair)
+    return sorted(out)
+
+
+def elements(triples: set[tuple[str, int, int]]) -> str:
+    """「地址 . 端口」集合的元素：只取单个端口的（低 = 高）。"""
+    return ", ".join(f"{ip} . {lo}" for ip, lo, hi in sorted(triples) if lo == hi)
+
+
+def span_set(kind: str, lo: int, hi: int) -> str:
+    """盖 低-高 这一段的地址集合的名字。kind：s 写明地址的，l 本机题目容器的，a 名字解析出来的。"""
+    return f"{kind}_{lo}_{hi}"
+
+
+def add_elements(kind: str, exact: str, triples: set[tuple[str, int, int]]) -> str:
+    """放行这些「地址、低、高」的脚本：单个端口的进 exact 那个集合，区间的进各自的区间集合（集合要已经在）。"""
+    out = f"add element inet egress {exact} {{ {elements(triples)} }}\n" if elements(triples) else ""
+    by: dict[tuple[int, int], set[str]] = {}
+    for ip, lo, hi in triples:
+        if lo < hi:
+            by.setdefault((lo, hi), set()).add(ip)
+    for (lo, hi), ips in sorted(by.items()):
+        out += f"add element inet egress {span_set(kind, lo, hi)} {{ {', '.join(sorted(ips))} }}\n"
+    return out
+
+
+def span_rules(names: dict[str, list[tuple[int, int]]], local: set[str], static: set[tuple[str, int, int]]) -> str:
+    """区间那一部分的重排：清掉两条链，删掉旧集合，按这张表建新集合与规则。与换表是同一次提交。"""
+    want: dict[str, tuple[str, int, int]] = {}
+    for n, ranges in names.items():
+        for lo, hi in ranges:
+            if lo < hi:
+                want[span_set("l" if n in local else "a", lo, hi)] = ("span_local" if n in local else "span", lo, hi)
+    for _ip, lo, hi in static:
+        if lo < hi:
+            want[span_set("s", lo, hi)] = ("span", lo, hi)
+    out = "flush chain inet egress span_local\nflush chain inet egress span\n"
+    out += "".join(f"delete set inet egress {name}\n" for name in sorted(_span_sets))
+    for name, (chain, lo, hi) in sorted(want.items()):
+        out += f"add set inet egress {name} {{ type ipv4_addr; size 65535; }}\n"
+        out += f"add rule inet egress {chain} ip daddr @{name} tcp dport {lo}-{hi} ct state new jump pass\n"
+        out += f"add rule inet egress {chain} ip daddr @{name} tcp dport {lo}-{hi} accept\n"
+    _span_sets.clear()
+    _span_sets.update(want)
+    return out
 
 
 def resolve(msg: bytes) -> bytes | None:
@@ -270,9 +341,10 @@ def resolve(msg: bytes) -> bytes | None:
             if len(_ips) > IPS_KEPT:  # 地址换得勤的名字日积月累：放行早就过期的那些，名字也不必记着了
                 for ip in [ip for ip, by in _ips.items() if max(by.values()) < t - KEEP_S * 1000]:
                     del _ips[ip]
-            pairs = {(ip, p) for ip in ips for p in _names[name]}
-            target = "local4" if local else "allowed4"
-            nft(f"add element inet egress {target} {{ {elements(pairs)} }}")  # 先放行，再回答
+            triples = {(ip, lo, hi) for ip in ips for lo, hi in _names[name]}
+            nft(
+                add_elements("l", "local4", triples) if local else add_elements("a", "allowed4", triples)
+            )  # 先放行，再回答
     log(event="dns_allow", name=name, ips=ips)
     return ans
 
@@ -310,14 +382,19 @@ def serve_dns(s: socket.socket) -> None:
 
 def apply(req: dict[str, Any]) -> dict[str, Any]:
     """换整张放行表。还在表里的名字，已经解析出的地址接着放行（连接不断）；不在表里了的，地址当场撤掉，
-    建着的连接随之不通。整个更换是一次原子提交。"""
-    names = {str(k).lower().rstrip("."): sorted({int(p) for p in v}) for k, v in dict(req.get("names") or {}).items()}
-    static = {(str(ipaddress.IPv4Address(ip)), int(port)) for ip, port in req.get("static") or []}
+    建着的连接随之不通。整个更换是一次原子提交。端口可以是一个数，也可以是 [低, 高]；
+    写明地址的规则是 [地址, 端口] 或 [地址, 低, 高]。"""
+    names = {str(k).lower().rstrip("."): spans(v) for k, v in dict(req.get("names") or {}).items()}
+    static = set()
+    for row in req.get("static") or []:
+        (span,) = spans([row[1] if len(row) == 2 else list(row[1:])])
+        static.add((str(ipaddress.IPv4Address(row[0])), *span))
     local = {str(n).lower().rstrip(".") for n in req.get("local") or []}
     reserved = sorted({int(p) for p in req.get("reserved") or []})
     # 宿主的地址：自己从路由表与名字里认出来的，加上执行层告诉的（接着的每张网络在宿主那一头的地址）
     hosts = host_addrs() | {str(ipaddress.IPv4Address(str(x))) for x in req.get("hosts") or []}
     with _LOCK:
+        was_sets = set(_span_sets)
         _names.clear()
         _names.update(names)
         _local.clear()
@@ -330,18 +407,19 @@ def apply(req: dict[str, Any]) -> dict[str, Any]:
             _ips[ip] = {n: t for n, t in _ips[ip].items() if n in names}
             if not _ips[ip]:
                 del _ips[ip]
-        kept = {(ip, p, n in local) for ip, by in _ips.items() for n in by for p in names[n]}
+        kept = {(ip, lo, hi, n in local) for ip, by in _ips.items() for n in by for lo, hi in names[n]}
         script = "".join(f"flush set inet egress {x}\n" for x in ("hard4", "reserved", "local4", "static4", "allowed4"))
+        script += span_rules(names, local, static)
         script += f"add element inet egress hard4 {{ {', '.join([HARD, *sorted(hosts)])} }}\n"
         if reserved:
             script += f"add element inet egress reserved {{ {', '.join(map(str, reserved))} }}\n"
-        if static:
-            script += f"add element inet egress static4 {{ {elements(static)} }}\n"
-        for target, flag in (("local4", True), ("allowed4", False)):
-            pairs = {(ip, p) for ip, p, is_local in kept if is_local == flag}
-            if pairs:
-                script += f"add element inet egress {target} {{ {elements(pairs)} }}\n"
+        script += add_elements("s", "static4", static)
+        script += add_elements("l", "local4", {(ip, lo, hi) for ip, lo, hi, is_local in kept if is_local})
+        script += add_elements("a", "allowed4", {(ip, lo, hi) for ip, lo, hi, is_local in kept if not is_local})
         ok = nft(script)
+        if not ok:  # 整个提交没有装上：内核里还是原来那些集合
+            _span_sets.clear()
+            _span_sets.update(was_sets)
     log(event="set", names=len(names), static=len(static), hosts=sorted(hosts), ok=ok)
     return {"ok": ok, "names": len(names), "static": len(static), "hosts": sorted(hosts)}
 
@@ -365,7 +443,7 @@ def last_seen(set_name: str) -> list[tuple[str, int, int]]:
 
 def name_of(ip: str, port: int) -> str:
     """这个地址是替哪个名字放行的：最近一次解析出它、并且放行了这个端口的那个名字。认不出就给地址本身。"""
-    by = [(t, n) for n, t in _ips.get(ip, {}).items() if port in _names.get(n, [])]
+    by = [(t, n) for n, t in _ips.get(ip, {}).items() if any(lo <= port <= hi for lo, hi in _names.get(n, []))]
     return max(by)[1] if by else ip
 
 
@@ -375,14 +453,36 @@ def known(ip: str) -> str:
     return max(by)[1] if by else ip
 
 
+def collapse(pairs: set[tuple[str, int]], suffix: str = "") -> list[str]:
+    """「名字, 端口」写成给人看的一行行。同一个名字上连着的三个以上端口并成 `名字:低-高`：
+    把一台主机从头扫到尾是常有的事，不并的话一条命令的访问摘要有几万行。"""
+    by: dict[str, list[int]] = {}
+    for host, port in pairs:
+        by.setdefault(host, []).append(port)
+    out = []
+    for host in sorted(by):
+        ports = sorted(by[host])
+        i = 0
+        while i < len(ports):
+            j = i
+            while j + 1 < len(ports) and ports[j + 1] == ports[j] + 1:
+                j += 1
+            if j - i >= 2:
+                out.append(f"{host}:{ports[i]}-{ports[j]}{suffix}")
+            else:
+                out += [f"{host}:{p}{suffix}" for p in ports[i : j + 1]]
+            i = j + 1
+    return out
+
+
 def seen(req: dict[str, Any]) -> dict[str, Any]:
     """since（毫秒）之后：新建过的放行连接、被拒的连接（UDP 的带 /udp）、被拒的名字。时刻读得到毫秒，
-    多留的 SLACK_MS 只是盖住“列出集合”本身花的时间。"""
+    多留的 SLACK_MS 只是盖住“列出集合”本身花的时间。连着的端口并成一段。"""
     since = int(req.get("since", 0)) - SLACK_MS
     with _LOCK:
-        allowed = sorted({f"{name_of(ip, p)}:{p}" for ip, p, t in last_seen("seen4") if t >= since})
-        denied = sorted({f"{known(ip)}:{p}" for ip, p, t in last_seen("denied4") if t >= since})
-        denied += sorted({f"{known(ip)}:{p}/udp" for ip, p, t in last_seen("deniedu4") if t >= since})
+        allowed = collapse({(name_of(ip, p), p) for ip, p, t in last_seen("seen4") if t >= since})
+        denied = collapse({(known(ip), p) for ip, p, t in last_seen("denied4") if t >= since})
+        denied += collapse({(known(ip), p) for ip, p, t in last_seen("deniedu4") if t >= since}, "/udp")
         names = sorted({n for t, n in _denied_names if t >= since})
     return {"ok": True, "allowed": allowed, "denied": denied, "denied_names": names}
 
@@ -392,13 +492,13 @@ def handle(line: bytes) -> dict[str, Any]:
         req = json.loads(line)
         op = req.get("op")
         if op == "ping":
-            return {"ok": True}
+            return {"ok": True, "version": VERSION}
         if op == "set":
             return apply(req)
         if op == "seen":
             return seen(req)
         return {"ok": False, "error": f"不认识的操作 {op!r}"}
-    except (ValueError, TypeError, KeyError, AttributeError) as e:
+    except (ValueError, TypeError, KeyError, IndexError, AttributeError) as e:
         return {"ok": False, "error": f"{type(e).__name__}: {e}"[:200]}
 
 

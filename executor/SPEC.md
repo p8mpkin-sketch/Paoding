@@ -198,6 +198,17 @@
 - 名字是本机容器的（题目容器），网关把它接到 `<sid>-net` 上（别名是这个名字），向容器服务自带的解析器问地址。只有规则写明的端口通；原来“只连一下看端口开没开，会把没起的服务看成开着”的毛病（已知缺口 3）在这里没有：连接是真的到目标，目标没在听就是被拒。
 - `actions` 照旧：含 `connect`（或 `*`）的规则才开通路。
 
+**盖一段端口的规则（体质变更 006-8）。** 规则的地址有三种写法：`主机:端口`、端口段 `主机:低-高`（低小于高，都在 1 到 65535）、整台主机 `主机:*`。主机必须是写明的一台（名字或地址），没有“所有主机”这一档。`compile.split_target` 认这三种，`target_text` 是它的反过来；原有的 `split_address` 没有动。
+
+- **谁能编。** `compile_spec(..., spans=True)` 才把后两种编进规格，只有给任务级环境编规格时才开（接线在 1e）。缺省不开：这种规则照旧在编译时报 `ScopeError`（闸门是逐个端口监听，开不了一段），按租约的沙箱行为不变。谁可以写这两种（只有人）由图服务把关（`graph/SPEC.md`），执行层只管形状；两边认的形状由 `test_the_kernel_and_the_executor_read_a_span_the_same_way` 逐条对过。包源表只认写明端口的。
+- **网关怎么执行。** 盖一段端口的规则不进“地址 . 端口”的集合。每一种区间一个只装地址的集合，配两条“目的地在这个集合里、端口在这一段里”的规则（新建的连接记账后放行；其余的包放行），放在链 `span_local`（本机题目容器）或 `span`（其余）里。名字被解析时，地址进它的每一个区间集合，然后才回答。换表时这两条链与这些集合整个重排，与换表是同一次原子提交。
+- **排在哪。** `span` 链排在“写了也不开”的几样与“到私网地址的保留端口”之后：端口段里、整台主机里的保留端口照样硬拒，宿主本身写成整台主机也不开。`span_local` 与本机题目容器的单个端口一样，排在保留端口那一条之前（题目容器是点名的容器，不是宿主）。写名字的规则解析到私网地址不放行、包源表里的名字例外，这两条对端口段同样成立。
+- **记账与放行分开。** 放行的规则跳到链 `pass`：一条规则记账（进 `seen4`），下一条放行。记账的集合满了（把一台放行了整机的主机从头扫到尾就会），那一条记不上，连接照样放行；写在同一条规则里的话，记不上会让整条规则不算数，放行的连接反而被拒。拒绝那一边同样分开。
+- **访问摘要里连着的端口并成一段。** 同一个名字（或地址）连着三个以上的端口记成 `net:<名字>:<低>-<高>`，其余照旧逐个记。被拦的那句话同样。
+- **在册的写法。** `status()` 的 `targets` 照规则的写法列（`svc:8080`、`svc:8000-8100`、`svc:*`）。
+
+**网关程序的版本。** 网关程序随网关容器的启动命令传进去，容器在它就不变。`egress.VERSION` 是程序的版本号，`ping` 的应答里带着；执行层每次备环境时比一下（`TaskEnvs._speaks`）。在跑的或休眠着的网关答的版本与本进程的不同（执行层换了版本之后留下的环境），放行表的写法对不上，这种环境重建（`how` 是 `rebuilt`：工作区在，装进系统的东西没了，照实通知）。这一份把版本从 1 升到 2（放行表里的端口改成了区间）。
+
 **包源档位。** `ExecSpec` 多两个字段：`tier`（`declared` 或 `packages`）与 `packages`（包源表，`host:port` 的元组）。`compile_spec(..., tier=, packages=)` 填它；档位是 `declared` 时包源表不进规格。包源表里的名字与授权范围里的名字同样放行，但它不是授权范围里的规则（不进 `egress_rules`、不经风险上限）：它是部署的人维护的一张表，由设置层给（接线在后面的一份）。
 
 **名字解析。** 执行容器的解析配置是单独挂进去的一个只读文件，指向网关里的转发器（`127.0.0.1`）。转发器只回答放行的名字；没放行的名字答“拒绝”并记一笔；问 IPv6 地址的答“没有”（规则只管 IPv4，IPv6 的出站全拒）。直接去问容器服务自带的解析器（`127.0.0.11`）或外面的解析器，规则里都拒。网关自己向上游问的时候用带标记的套接字，规则放行带标记的包；给套接字打标记要 `NET_ADMIN`，执行容器打不上。上游：先问容器服务记下的外部解析器（解析配置注释里的 `ExtServers`），都没有应答再问容器服务自带的；`TaskEnvs(resolvers=…)` 可以另给。
@@ -223,7 +234,12 @@
 
 验收（`tests/test_egress.py`，真容器；外面的世界用一张测试网段的网络来演，上面有解析器、包源、表外的站点）：`test_the_package_source_is_reachable_and_a_package_installs_through_it`、`test_nothing_outside_the_table_is_reachable`、`test_the_declared_tier_does_not_open_the_package_source`、`test_the_host_itself_is_never_reachable_even_when_a_rule_names_it`、`test_private_addresses_open_only_when_the_rule_writes_the_address_and_never_on_reserved_ports`、`test_names_cannot_be_resolved_around_the_gateway_and_the_rules_cannot_be_touched`、`test_a_grant_opens_and_a_revocation_closes_without_restarting_anything`、`test_without_the_gateway_the_environment_has_no_network_and_the_next_use_brings_both_back`、`test_hibernation_gives_the_networks_back_and_waking_starts_the_gateway_first`、`test_what_a_command_touched_is_what_the_gateway_saw_not_what_the_command_says`、`test_concurrent_environments_do_not_share_what_is_allowed`。
 
+端口段与整机通配的验收（体质变更 006-8）：`test_a_port_span_and_a_whole_host_open_what_they_say_and_nothing_else`（段内通、段外拦、别的主机不沾光、改成整台主机、撤了当场断）、`test_the_reserved_ports_stay_shut_inside_a_span_and_inside_a_whole_host`（两样各一轮，带对照）、`test_the_host_itself_is_never_reachable_even_when_a_rule_names_it`（把整台宿主写进规则也不开）、`test_a_local_target_can_be_opened_over_a_span_too`、`test_a_gateway_left_by_another_version_of_the_program_is_rebuilt_not_spoken_to`；不要容器的：`test_a_rule_over_a_span_of_ports_gets_its_own_address_set_and_two_rules`、`test_a_failed_swap_leaves_the_old_span_sets_on_record`、`test_ports_next_to_each_other_are_reported_as_one_span`、`test_the_three_shapes_of_an_address_and_who_may_compile_a_span`。
+
 出口网关的局限（如实）：
+
+- **区间集合里的地址不设寿命。** 写明端口的名字，解析出的地址放行 6 小时、有流量才续；盖一段端口的名字，解析出的地址留到规则被撤或网关重起（区间集合靠规则里的集合引用，包经过时续不了期）。名字换了地址之后，旧地址在那一段端口上仍然放行，直到规则被撤。一个区间集合至多装 65535 个地址。
+- **`host`（那台电脑的回环）的整机通配还没有。** 同下面 `host` 规则那一条：要等宿主回环的通路。
 
 - **放行最终落在地址上**（17 §7.2，cz 2026-12-01 定：接受并写明）。与放行的名字同址的别的站点，知道地址就连得上同一个端口。上面“写了也不开”的几样不受影响。
 - **只放 TCP。** UDP（含基于它的新式网页协议）与 ICMP 不通；名字解析只经网关的转发器，转发器只听 UDP（应答大到要改走 TCP 的名字解析不了；同时在办的解析至多 64 条，超出的丢掉，由执行环境里的解析器重问）。只管 IPv4，IPv6 全拒。

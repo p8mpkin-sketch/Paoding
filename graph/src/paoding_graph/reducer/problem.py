@@ -22,6 +22,8 @@ from .common import (
     _reason,
     _ref,
     _rule,
+    spans_fault,
+    spans_refusal,
 )
 
 # ---------- 校验 ----------
@@ -221,6 +223,11 @@ def _v_open_problem(state: State, actor: Actor, pid: str, body: Obj, cfg: Config
     scope = [_rule(r) for r in body.children("scope")]
     if not scope:
         return Reject("schema_error", "scope 必填且非空")
+    # 体质修炼 006-8：盖一段端口的规则（主机:低-高、主机:*）。开题是人的令牌提交的，所以这里收；但只在将要
+    # 抄入 exec_model 的题上收（只有任务级环境执行得了），并且形状开关开着。别的形状照旧不在这里查
+    no = spans_fault(scope, spans_refusal(cfg, accept == "open" and cfg.exec_model is not None))
+    if no is not None:
+        return no
     b = body.child("budget")
     budget: Body = {k: b.number(k) for k in ("usd_milli", "wall_s", "verify_share", "bootstrap_share")}
     if "tokens" in b:
