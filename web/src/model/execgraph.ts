@@ -446,3 +446,25 @@ export function panInto(view: Rect, target: Rect, margin = 24): { dx: number; dy
 export function inView(view: Rect, r: Rect): boolean {
   return r.x >= view.x && r.y >= view.y && r.x + r.w <= view.x + view.w && r.y + r.h <= view.y + view.h;
 }
+
+/** 方向键走到哪个节点：左右按次序走；上下找上一行、下一行里横向最近的。 */
+export function stepTo(nodes: readonly Pick<XNode, "id" | "x" | "y" | "w" | "h">[], from: string, key: "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown" | "Home" | "End"): string | null {
+  const i = nodes.findIndex((n) => n.id === from);
+  if (nodes.length === 0) return null;
+  if (key === "Home") return nodes[0].id;
+  if (key === "End") return nodes[nodes.length - 1].id;
+  if (i < 0) return nodes[0].id;
+  if (key === "ArrowLeft") return nodes[Math.max(0, i - 1)].id;
+  if (key === "ArrowRight") return nodes[Math.min(nodes.length - 1, i + 1)].id;
+  const a = nodes[i], cx = a.x + a.w / 2, up = key === "ArrowUp";
+  // 先定行：那个方向上隔得最近的一行（同一行的节点高矮可能不同，差半个节点以内算同一行）；再在这一行里找横向最近的
+  const cand = nodes.map((b) => ({ b, dy: up ? a.y - (b.y + b.h) : b.y - (a.y + a.h) })).filter((c) => c.dy >= 0);
+  const near = Math.min(...cand.map((c) => c.dy));
+  let best: { id: string } | null = null, score = Infinity;
+  for (const { b, dy } of cand) {
+    if (dy > near + NODE_H / 2) continue;
+    const sc = Math.abs(b.x + b.w / 2 - cx);
+    if (sc < score) { score = sc; best = b; }
+  }
+  return best?.id ?? a.id;
+}
