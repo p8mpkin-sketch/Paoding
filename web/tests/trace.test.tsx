@@ -203,7 +203,7 @@ describe("任务页：过程追踪、执行图、文件、概要条", () => {
     expect(g.getAttribute("data-runs-folded")).toBe("0");
     expect(g.querySelectorAll('[data-node-kind="run"]')).toHaveLength(0);
     expect(g.querySelectorAll('[data-action="xg-run-close"]')).toHaveLength(3);
-    // 骨架：连续的几步并成组，组上写的是这一组里第一条自述的首句与步数；出错的、在做的、人的操作不在组里
+    // 骨架：连续的几步并成组，组上写的是这一组里第一条自述的首句与步数；在做的、人的操作不在组里；出错的并在组里，数在角标上
     fireEvent.click($(g, '[data-action="xg-fold-all"]')!);
     await waitFor(() => expect(g.getAttribute("data-level")).toBe("skeleton"));
     const skeleton = Number(g.getAttribute("data-nodes"));
@@ -211,7 +211,13 @@ describe("任务页：过程追踪、执行图、文件、概要条", () => {
     expect(groups.length).toBeGreaterThan(0);
     expect(skeleton).toBeLessThan(full / 2);
     expect(groups.every((n) => /共 \d+ 步/.test(n.getAttribute("data-node-name") ?? ""))).toBe(true);
-    expect(g.querySelectorAll('[data-node-state="bad"]').length).toBeGreaterThanOrEqual(2);
+    const badges = [...g.querySelectorAll("[data-node-fails]")];
+    expect(badges.reduce((a, b) => a + Number(b.getAttribute("data-node-fails")), 0) + g.querySelectorAll('[data-node-state="bad"]').length).toBeGreaterThanOrEqual(2);
+    expect(badges.length).toBeGreaterThan(0);
+    for (const b of badges) {
+      expect(b.textContent).toBe(`出错 ${b.getAttribute("data-node-fails")}`);
+      expect(b.closest("[data-node-box]")!.querySelector("[data-node]")!.getAttribute("data-node-name")).toContain(`其中 ${b.getAttribute("data-node-fails")} 步出错`);
+    }
     expect(g.querySelectorAll('[data-node-state="now"]')).toHaveLength(1);
     expect($(g, "[data-exec-count]")!.textContent).toContain(`${groups.length} 组收着`);
     // 点一个组：检视里是它的每一条；展开它，头一个成员上有收起的把手，收回去节点数复原

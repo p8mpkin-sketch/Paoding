@@ -50,7 +50,7 @@ export function nodeText(n: XNode): { Icon: LucideIcon; kind: string; name: stri
 /** 框里看不见、但读屏要念的：标记的说法（图上只是个图标）与段的次数（图上在旁边的按钮里）。 */
 export function nodeExtra(n: XNode): string {
   const t = nodeText(n);
-  return [...n.flags.filter((f) => f !== "human" && f !== "failed").map((f) => FLAG_WORD[f]), n.type === "run" ? `连续 ${t.count} 次` : n.type === "group" ? `共 ${n.steps} 步` : ""].filter(Boolean).join(" ");
+  return [...n.flags.filter((f) => f !== "human" && f !== "failed").map((f) => FLAG_WORD[f]), n.type === "run" ? `连续 ${t.count} 次` : n.type === "group" ? `共 ${n.steps} 步${n.fails ? `，其中 ${n.fails} 步出错` : ""}` : ""].filter(Boolean).join(" ");
 }
 
 /** 节点的名字（次序与框里的字一致）：测试与定位用。 */

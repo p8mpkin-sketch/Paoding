@@ -208,6 +208,8 @@
 .xg-lead b { font-family: var(--sans); font-weight: 600; color: var(--ink); }
 /* 步数挂在右上角，不占字的地方 */
 .xg-count.corner { right: -8px; top: -11px; transform: none; height: 20px; padding: 0 5px; }
+.xg-fails { position: absolute; right: -8px; bottom: -9px; display: inline-flex; align-items: center; gap: 3px; height: 18px; padding: 0 6px; border: 1px solid var(--zhe); border-radius: 999px; background: var(--zhe-soft); color: var(--zhe); font-size: var(--fs-xs); font-weight: 600; white-space: nowrap; pointer-events: none; }
+.xg-fails svg { width: 11px; height: 11px; }
 .xg-count.fold.grp { width: auto; min-width: 20px; padding: 0 5px 0 3px; gap: 1px; }
 .xg-count.fold.shift { left: 30px; }
 .xg-n.in-group.hl .xg-n-b { border-color: var(--dai); box-shadow: 0 0 0 2px var(--dai-soft); }

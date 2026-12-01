@@ -12,7 +12,9 @@
 //   轮框里：段与步。
 // 每行排几个（perRow）由宽高比定：挑那个「适应窗口后节点最大」的。
 //
-// 组怎么分（coarse）：人的操作、出错、在做、等批、交付、判定各自单独成点，并把组断开；
+// 组怎么分（coarse）：人的操作、在做、等批、交付、判定各自单独成点，并把组断开；
+// 出错的步不断组：并进组里，组节点上标「出错 N」，展开才看到是哪几步——出错越多骨架越碎，碎得看不清的时候恰恰最需要看清；
+// 只有一轮的最后一步出错（后面没有再接着做，没救回来）才单独成点。
 // 两个断点之间连续的步并成一组，一组最多 GROUP_MAX 步，满了另起一组；只有一步的不成组。
 // 从前往后贪心地分，所以轨迹往后长的时候，前面分好的组不变，只有最后一组在长。
 //
@@ -62,6 +64,8 @@ export type XNode = {
   groupHead: boolean;
   /** 组（或所属的组）一共几步。 */
   steps: number;
+  /** 收着的组里有几步出错（别的节点为 0；出错的步自己的状态就是出错）。 */
+  fails: number;
   state: XState;
   flags: Flag[];
   lease: string | null;
@@ -155,18 +159,26 @@ type Draft = Omit<XNode, "x" | "y" | "w" | "h">;
 function draft(type: XNode["type"], id: string, entries: Entry[], calls: Entry[], sig: string | null, lease: string | null, round: number | null, run: string | null = null, runHead = false, runCalls = 0): Draft {
   const flags = [...new Set(entries.flatMap(flagsOf))];
   const timed = calls.filter((c) => c.dur !== null && c.dur !== undefined);
-  return { id, type, entries, calls, sig, run, runHead, runCalls, group: null, groupHead: false, steps: 0, state: stateOf(entries, flags), flags, lease, round, dur: timed.length ? timed.reduce((a, c) => a + (c.dur ?? 0), 0) : null };
+  return { id, type, entries, calls, sig, run, runHead, runCalls, group: null, groupHead: false, steps: 0, fails: 0, state: stateOf(entries, flags), flags, lease, round, dur: timed.length ? timed.reduce((a, c) => a + (c.dur ?? 0), 0) : null };
 }
 
 const unitItems = (u: Unit<Entry>): Entry[] => (u.type === "run" ? u.run.items : itemsOf(u));
 const unitCalls = (u: Unit<Entry>): Entry[] => (u.type === "run" ? u.run.calls : u.step.calls);
 const unitSteps = (u: Unit<Entry>): number => (u.type === "run" ? u.run.steps.length : 1);
 
-/** 这个单元单独成点、并把组断开：人的操作、出错、在做、等批、交付、判定。 */
-function breaks(u: Unit<Entry>): boolean {
+const unitState = (u: Unit<Entry>): XState => { const items = unitItems(u); return stateOf(items, [...new Set(items.flatMap(flagsOf))]); };
+/** 一个单元里出错的步数。 */
+const unitFails = (u: Unit<Entry>): number => (u.type === "run" ? u.run.steps.filter((st) => stateOf(st.items, [...new Set(st.items.flatMap(flagsOf))]) === "bad").length : unitState(u) === "bad" ? 1 : 0);
+
+/**
+ * 这个单元单独成点、并把组断开：人的操作、在做、等批、交付、判定；出错的只有排在最后（后面没有再接着做）才算。
+ * last：它是不是这一串里的最后一个。
+ */
+function breaks(u: Unit<Entry>, last: boolean): boolean {
   const items = unitItems(u);
   if (items.some((x) => x.kind === "judge" || x.kind === "deliver" || byHuman(x))) return true;
-  const st = stateOf(items, [...new Set(items.flatMap(flagsOf))]);
+  const st = unitState(u);
+  if (st === "bad") return last;
   return st !== "idle" && st !== "warn";
 }
 
@@ -180,8 +192,8 @@ export function coarse(units: readonly Unit<Entry>[]): Unit<Entry>[][] {
   const out: Unit<Entry>[][] = [];
   let buf: Unit<Entry>[] = [], n = 0;
   const flush = () => { if (buf.length) out.push(buf); buf = []; n = 0; };
-  for (const u of units) {
-    if (breaks(u)) { flush(); out.push([u]); continue; }
+  for (const [i, u] of units.entries()) {
+    if (breaks(u, i === units.length - 1)) { flush(); out.push([u]); continue; }
     const k = unitSteps(u);
     if (buf.length && n + k > GROUP_MAX) flush();
     buf.push(u); n += k;
@@ -210,7 +222,9 @@ function draftsOf(units: readonly Unit<Entry>[], open: ReadonlySet<string>, leas
     const inner = unitDrafts(part, open, lease, round, tally);
     if (!open.has(key)) {
       const d = draft("group", key, part.flatMap(unitItems), part.flatMap(unitCalls), null, lease, round);
-      out.push({ ...d, steps });
+      // 组本身不因为里面有出错的步就整个变红：出错的步数另记，画成角标
+      const fails = part.reduce((a, u) => a + unitFails(u), 0);
+      out.push({ ...d, steps, fails, state: d.state === "bad" ? "idle" : d.state });
       continue;
     }
     inner.forEach((d, i) => out.push({ ...d, group: key, groupHead: i === 0, steps }));

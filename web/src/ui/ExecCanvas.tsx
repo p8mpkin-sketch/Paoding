@@ -91,6 +91,7 @@ const Leaf = memo(function Leaf({ data }: NodeProps<LeafNode>) {
           ×{n.calls.length}<ChevronsUpDown aria-hidden="true" />
         </button>
       )}
+      {n.type === "group" && n.fails > 0 && <span className="xg-fails k-mono" aria-hidden="true" data-node-fails={n.fails} title={`这一组里有 ${n.fails} 步出错，展开看是哪几步`}><TriangleAlert />出错 {n.fails}</span>}
       {n.type === "group" && (
         <button type="button" className="xg-count corner k-mono" data-action="xg-group-open" data-group={n.id} aria-label={`展开这 ${n.steps} 步`} title="展开成一步一步" onClick={() => onToggleRun(n.id)}>
           ×{n.steps}<ChevronsUpDown aria-hidden="true" />
@@ -164,7 +165,7 @@ function toNodes(g: XLayout): AnyNode[] {
 const miniColor = (n: AnyNode): string => {
   if (n.type === "wires") return "transparent";
   if (n.type === "box") return n.data.b.type === "session" ? "var(--xg-mini-box)" : "transparent";
-  const s = n.data.n.state;
+  const s = n.data.n.fails > 0 ? "bad" : n.data.n.state;
   return s === "now" ? "var(--dai)" : s === "bad" ? "var(--zhe)" : s === "you" || s === "need" ? "var(--zhu)" : s === "done" || s === "end" ? "var(--qing)" : "var(--xg-mini-node)";
 };
 
