@@ -15,6 +15,7 @@
   题面里字面出现的每个地址、在哪一段第几句、进没进（on）、默认不进的原因（aside）、进不了的原因（blocked）。
   只在题面地址开题即批生效的题上有（做完模型、开放道、设置 grants.statement 没关）。
   /v1/drafts/extract 在这项功能生效的部署上也带这张表（只有机械的那一道），新建页回车之前就能列出、勾选。
+  这道题不走开题即批时（有判据、人工验收）勾选不作数，结果里没有这张表：勾选是回车之前做的。
 - 交回 draft 即不调模型：确认卡改风险或预算（overrides）后重新校验走这条路，模型只在第一次回车时调一次。
 - 零确认在第二期一律关（cz 2026-11-19 裁决 #83 第 2 条附条件；内核信封随第三期）：lane 只有 confirm 与 refuse，
   练习道候选照样标 eligible，卡上写"零确认未放行"。
@@ -224,7 +225,7 @@ class KaitiService:
                 strict=strict,
                 stated=picks or None,
             )
-        except BadPick as e:  # 勾选对不上表（地址不在题面里、勾了进不了的地址、这道题上没有这张表）
+        except BadPick as e:  # 勾选对不上表（地址不在题面里、勾了进不了的地址）
             raise BadRequest(str(e)) from None
         ov = body.get("overrides")
         if ov:

@@ -165,10 +165,12 @@ def test_bad_picks_are_refused(picks):
         raw(TEXT, stated=picks)
 
 
-def test_picks_without_a_table_are_refused():
+def test_picks_do_not_count_where_the_feature_does_not_apply():
+    """勾选是回车之前做的，那时还不知道这道题进哪条道：不走开题即批的题上勾选不作数，输出同没给时一样。"""
     off = dataclasses.replace(ON, statement_grants=False)
-    with pytest.raises(BadPick):
-        raw("去 a.lab:1 看看。", off, stated={"a.lab:1": True})
+    _, a = raw("去 a.lab:1 看看。", off, stated={"a.lab:1": True})
+    _, b = raw("去 a.lab:1 看看。", off)
+    assert a.public() == b.public() and a.stated == [] and nets(a) == []
 
 
 # ---------- 起草可用：模型只多认引用材料，不放行 ----------
@@ -267,8 +269,8 @@ def test_judged_tasks_are_untouched():
     }
     v = vet(e, None, parse_draft(dd, e, "cheap"), INTAKE, ON, PRIORS)
     assert v.input["scope"] == [WS] and v.stated == [] and [m["value"] for m in v.mentions] == ["q1:8080"]
-    with pytest.raises(BadPick):
-        vet(e, None, parse_draft(dd, e, "cheap"), INTAKE, ON, PRIORS, stated={"q1:8080": True})
+    again = vet(e, None, parse_draft(dd, e, "cheap"), INTAKE, ON, PRIORS, stated={"q1:8080": True})
+    assert again.public() == v.public()  # 回车之前的勾选在判定道的题上不作数
 
 
 def test_settings_doc_reads_the_switch():
@@ -440,9 +442,7 @@ def test_service_takes_picks_and_refuses_bad_ones():
         with pytest.raises(BadRequest):
             svc().draft_view({"text": text, "stated": bad})
     off = dataclasses.replace(ON, statement_grants=False)
-    with pytest.raises(BadRequest):
-        svc(off).draft_view({"text": text, "stated": {"a.lab:1": True}})
-    plain = svc(off).draft_view({"text": text})
+    plain = svc(off).draft_view({"text": text, "stated": {"a.lab:1": True}})  # 不生效：勾选不作数
     assert "stated" not in plain and plain["ops"][-1]["body"]["scope"] == [WS]
 
 
