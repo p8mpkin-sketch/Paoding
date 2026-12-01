@@ -71,12 +71,13 @@ export function FeedbackButtons({ pid, head, disabled }: { pid: string; head: nu
 }
 
 /** 叫停：不再派新会话，在途的收到收尾轮，约一分钟内把已有结果交出来；之后还可以接着问。 */
-export function HaltButton({ pid, disabled }: { pid: string; disabled: boolean }) {
+/** action：同一页上有两处入口（页头、过程的进度带）时用来区分。 */
+export function HaltButton({ pid, disabled, action = "halt", short = false }: { pid: string; disabled: boolean; action?: string; /** 地方窄：只写“停下”，全称在提示里。 */ short?: boolean }) {
   const [open, setOpen] = useState(false);
   const { busy, error, run } = useProposal(pid);
   return (
     <Dialog.Root open={open} onOpenChange={setOpen}>
-      <Dialog.Trigger className={btnClass("line", "sm")} data-action="halt" disabled={disabled}><Square aria-hidden="true" />停下并交付</Dialog.Trigger>
+      <Dialog.Trigger className={btnClass("line", "sm")} data-action={action} disabled={disabled} {...(short ? { title: "停下并交付", "aria-label": "停下并交付" } : {})}><Square aria-hidden="true" />{short ? "停下" : "停下并交付"}</Dialog.Trigger>
       <Dialog.Portal>
         <Dialog.Overlay className="k-overlay" />
         <Dialog.Content className="tl-modal" role="alertdialog" data-confirm-halt aria-describedby="tk-halt-note">

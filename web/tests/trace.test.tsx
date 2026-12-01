@@ -407,20 +407,5 @@ describe("过程列表：一条一行、点开才有全文、关键状态一行�
     expect(hit.textContent).toContain("src/calendar/ics.py");
     expect(hit.closest("[data-run]")!.getAttribute("data-open")).toBe("true");
   });
-
-  it("顶上的会话活动面板用同一套合并规则：连续同类一行带计数，点开逐条；每次调用一行，点开才有结果", async () => {
-    const { container } = await open9();
-    const panel = await waitFor(() => { const p = $(container, "[data-activity]"); expect(p?.querySelectorAll('[data-act="run"]').length).toBeGreaterThan(0); return p!; });
-    if ($(panel, '[data-action="activity-all"]')) fireEvent.click($(panel, '[data-action="activity-all"]')!);
-    await waitFor(() => expect([...panel.querySelectorAll('[data-act="run"]')].map((x) => x.getAttribute("data-run-count"))).toEqual(["10", "3", "3"]));
-    const run = $(panel, '[data-act="run"]')!;
-    expect(run.querySelectorAll('[data-act="call"]')).toHaveLength(0);
-    fireEvent.click($(run, '[data-action="act-run-toggle"]')!);
-    await waitFor(() => expect(run.querySelectorAll('[data-act="call"][data-tool="Read"]')).toHaveLength(10));
-    const bad = $(panel, '[data-act="call"][data-state="bad"]')!;
-    expect($(bad, "[data-act-out]")).toBeNull();
-    fireEvent.click($(bad, '[data-action="act-toggle"]')!);
-    await waitFor(() => expect($(bad, "[data-act-out]")!.textContent).toContain("AssertionError"));
-  });
 });
 

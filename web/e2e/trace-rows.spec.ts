@@ -1,4 +1,4 @@
-// 过程列表与会话活动面板的排版（cz 2026-12-01 实战报告的问题）：原来一条记录占四行，种类标签与“看执行记录”
+// 执行轨迹的排版（原来还量会话活动面板，面板 2026-12-01 撤掉了）；最初是过程列表与会话活动面板的排版（cz 2026-12-01 实战报告的问题）：原来一条记录占四行，种类标签与“看执行记录”
 // 被挤成一个字一行。这里用真浏览器量：每条只占一行、种类一栏不塌、标签与按钮不竖排、长命令不把页面撑宽；
 // 宽屏与手机各量一遍。假后端 demo-9 是一场长会话（长命令、多行命令、出错、截断、连续同类）。
 import { expect, test, type Page } from "@playwright/test";
@@ -64,24 +64,6 @@ for (const [name, width, height] of [["宽屏", 1360, 900], ["中等宽度", 100
     await run.locator(".tr-line").first().click();
     await expect(run.locator('[data-step][data-tool="Read"]')).toHaveCount(10);
     for (const b of await boxes(page, "[data-trace] [data-run] .tr-line")) expect(b.h).toBeLessThanOrEqual(40);
-    expect(await pageWider(page)).toBeLessThanOrEqual(0);
-  });
-
-  test(`${name}：会话活动面板里每次调用一行，“看执行记录”“未入账”不竖排`, async ({ page }) => {
-    await page.setViewportSize({ width, height });
-    await page.goto("/p/demo-9");
-    await expect(page.locator("[data-activity] [data-act='call']").first()).toBeVisible();
-    const all = page.locator('[data-action="activity-all"]');
-    if (await all.count()) await all.click();
-    await expect(page.locator('[data-activity] [data-act="run"]')).toHaveCount(3);
-    for (const b of await boxes(page, "[data-activity] .act-line")) expect(b.h, b.t).toBeLessThanOrEqual(34);
-    const chips = await boxes(page, '[data-activity] [data-action="act-evidence"], [data-activity] [data-act-pending], [data-activity] .act-tool, [data-activity] .act-count');
-    expect(chips.length).toBeGreaterThan(8);
-    for (const b of chips) { expect(b.h, b.t).toBeLessThanOrEqual(30); expect(b.w, b.t).toBeGreaterThan(20); }
-    // 点开出错的那次：结果在行下面
-    const bad = page.locator('[data-activity] [data-act="call"][data-state="bad"]').first();
-    await bad.locator('[data-action="act-toggle"]').click();
-    await expect(bad.locator("[data-act-out]")).toContainText("AssertionError");
     expect(await pageWider(page)).toBeLessThanOrEqual(0);
   });
 }

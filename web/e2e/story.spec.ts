@@ -182,3 +182,59 @@ test("与执行轨迹互跳：原始面板里去执行轨迹，落在结构下�
   await expect(page.locator(`[data-story] [data-para="${key}"]`)).toHaveAttribute("data-selected", "true");
   await expect(page.locator(`[data-story] [data-para="${key}"]`)).toBeInViewport();
 });
+
+test("会话活动面板撤掉了：页面上没有它；它的东西在进度带上——入账说明、指导与叫停；带上这些以后进度带仍不高过 56 像素", async ({ page }) => {
+  for (const [width, height] of [[1360, 900], [1000, 800]] as const) {
+    await page.setViewportSize({ width, height });
+    await openStory(page);
+    await expect(page.locator("[data-activity]")).toHaveCount(0);
+    await expect(page.locator('[data-action="activity-show"]')).toHaveCount(0);
+    const band = page.locator("[data-story-band]");
+    await expect(band.locator("[data-band-ledger]")).toContainText("入账");
+    await expect(band.locator('[data-action="band-inject"]')).toBeVisible();
+    await expect(band.locator('[data-action="band-halt"]')).toBeVisible();
+    expect((await band.boundingBox())!.height).toBeLessThanOrEqual(56);
+    // 一行里排得下：每一块都整个在带子里，没有被挤出去或折行
+    const bb = (await band.boundingBox())!;
+    for (const sel of ["[data-band-state]", "[data-band-doing]", "[data-band-counts]", "[data-band-ledger]", '[data-action="story-open-exec"]', '[data-action="band-halt"]']) {
+      const b = (await band.locator(sel).boundingBox())!;
+      expect(b.x + b.width, sel).toBeLessThanOrEqual(bb.x + bb.width + 1);
+      expect(b.height, sel).toBeLessThanOrEqual(40);
+    }
+    expect((await band.locator("[data-band-doing]").boundingBox())!.width, "正在做什么还有地方").toBeGreaterThan(120);
+    expect(await pageWider(page)).toBeLessThanOrEqual(0);
+  }
+  // 从带子上叫停：确认框照常出来
+  await page.locator('[data-story-band] [data-action="band-halt"]').click();
+  await expect(page.locator("[data-confirm-halt]")).toBeVisible();
+  await page.keyboard.press("Escape");
+  // 从带子上给出指导：指导卡打开并回到页面顶上
+  await page.locator('[data-story-band] [data-action="band-inject"]').click();
+  await expect(page.locator('[data-action="open-inject"]')).toHaveAttribute("aria-pressed", "true");
+});
+
+test("动作行：标记紧贴动作摘要，思考与模型调用的入口靠行尾对齐；“没有说明”与动作摘要在同一行", async ({ page }) => {
+  await page.setViewportSize({ width: 1360, height: 900 });
+  await openStory(page);
+  await page.locator('[data-action="story-follow"]').click();
+  const rows = await page.locator("[data-story] [data-action-line]").evaluateAll((els) => els.map((line) => {
+    const box = (e: Element | null) => { if (!e) return null; const r = e.getBoundingClientRect(); return { l: r.left, r: r.right, t: r.top, b: r.bottom }; };
+    const sum = box(line.querySelector("[data-sum]"));
+    const first = box(line.querySelector(":scope > .st-warn, :scope > .st-mark"));
+    const heads = line.querySelector<HTMLElement>('[data-action="heads-toggle"]');
+    return { line: box(line)!, sum, first, heads: heads ? box(heads) : null, silent: box(line.querySelector('[data-mark="silent"]')) };
+  }));
+  const marked = rows.filter((r) => r.sum && r.first);
+  expect(marked.length).toBeGreaterThan(5);
+  // 标记离动作摘要不远（一个间距），而且在同一行
+  for (const r of marked) { expect(r.first!.l - r.sum!.r).toBeLessThanOrEqual(16); expect(Math.abs((r.first!.t + r.first!.b) / 2 - (r.sum!.t + r.sum!.b) / 2)).toBeLessThanOrEqual(3); }
+  // 思考与模型调用的入口：每一行都贴着同一条右边线
+  const heads = rows.filter((r) => r.heads);
+  expect(heads.length).toBeGreaterThan(5);
+  for (const r of heads) expect(Math.abs(r.line.r - r.heads!.r)).toBeLessThanOrEqual(1);
+  expect(new Set(heads.map((r) => Math.round(r.heads!.r))).size).toBe(1);
+  // 没有说明：与动作摘要同一行，而且这一段只占这一行
+  const silent = rows.filter((r) => r.silent);
+  expect(silent.length).toBeGreaterThan(0);
+  for (const r of silent) { expect(Math.abs(r.silent!.t - r.sum!.t)).toBeLessThanOrEqual(3); expect(r.line.b - r.line.t).toBeLessThanOrEqual(30); }
+});

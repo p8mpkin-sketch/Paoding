@@ -27,7 +27,7 @@ const STATE_WORD: Record<string, string> = { now: "进行中", bad: "出错", go
 function markWord(m: Mark): string {
   if (m.kind === "fail-streak") return `${m.name ?? "同一"} 命令已连续失败 ${m.n} 次`;
   if (m.kind === "read-streak") return `已连续读了 ${m.n} 个文件`;
-  return "这段没有说明";
+  return "没有说明";
 }
 
 type Ctx = {
@@ -163,9 +163,13 @@ function Points({ points, c, onPara }: { points: Point[]; c: Ctx; onPara: (k: st
   );
 }
 
-export function TaskStory({ data, vm, seq, live, focus, onExec, onGraph, onScope }: {
+export function TaskStory({ data, vm, seq, live, replay = false, focus, actions, onExec, onGraph, onScope }: {
   data: TraceData; vm: ViewModel; seq: number; live: boolean;
-  /** 从别处定位过来的条目（或段落）的键。 */
+  /** 回放：时间轴拨到了过去的某一刻。 */
+  replay?: boolean;
+  /** 进度带右侧的操作（给出指导、停下并交付），由任务页给。 */
+  actions?: React.ReactNode;
+  /** 从别处定位过来的条目（或段落）的键；“lease:<会话>”是那个会话的章节。 */
   focus?: string | null;
   /** 跳到“结构 → 执行轨迹”；key 为空只是打开。 */
   onExec?: (key: string | null) => void;
@@ -176,6 +180,7 @@ export function TaskStory({ data, vm, seq, live, focus, onExec, onGraph, onScope
   const { trace, error, actErrors, t0 } = data;
   const story = useMemo(() => (trace ? storyOf(trace) : null), [trace]);
   const [q, setQ] = useState("");
+  const [othersOpen, setOthersOpen] = useState(false);
   const [allOpen, setAllOpen] = useState(false);
   const [flipped, setFlipped] = useState<Set<string>>(() => new Set());
   const [rawOpen, setRawOpen] = useState<Set<string>>(() => new Set());
@@ -201,8 +206,13 @@ export function TaskStory({ data, vm, seq, live, focus, onExec, onGraph, onScope
   // 定位：键可以是条目的，也可以是段落的；那一段选中并展开，条目是调用的话原始面板也打开
   useEffect(() => {
     if (!focus || !story) return;
-    const pk = story.byEntry.get(focus) ?? (story.paras.some((p) => p.key === focus) ? focus : null);
+    // “lease:<会话>”：落到这个会话开始的那个章节（右栏会话上的入口；点的时候轨迹可能还没读完，所以在这里认）
+    const lease = focus.startsWith("lease:") ? focus.slice(6) : null;
+    const pk = lease !== null
+      ? story.paras.find((p) => p.type === "chapter" && p.entry?.kind === "session" && p.entry.lease === lease)?.key ?? null
+      : story.byEntry.get(focus) ?? (story.paras.some((p) => p.key === focus) ? focus : null);
     if (!pk) return;
+    if (lease !== null) { setSel(pk); setFollow(false); setQ(""); return; }
     setSel(pk); setFollow(false); setQ("");
     if (pk !== focus) {
       setFlipped((s) => { const n = new Set(s); if (allOpen) n.delete(pk); else n.add(pk); return n; });
@@ -213,7 +223,7 @@ export function TaskStory({ data, vm, seq, live, focus, onExec, onGraph, onScope
   useEffect(() => {
     const el = listRef.current;
     if (!el) return;
-    const target = sel && !follow ? el.querySelector<HTMLElement>(`[data-para="${CSS.escape(sel)}"]`) : live && follow ? [...el.querySelectorAll<HTMLElement>("[data-para]")].at(-1) : null;
+    const target = sel && !follow ? el.querySelector<HTMLElement>(`[data-para="${CSS.escape(sel)}"], [data-chapter="${CSS.escape(sel)}"]`) : live && follow ? [...el.querySelectorAll<HTMLElement>("[data-para]")].at(-1) : null;
     target?.scrollIntoView?.({ block: "nearest" });
   }, [sel, follow, live, navKeys]);
 
@@ -274,7 +284,7 @@ export function TaskStory({ data, vm, seq, live, focus, onExec, onGraph, onScope
       }
     }
     return (
-      <li key={p.key} className={`st-ch${x.kind === "deliver" ? " done" : ""}${g?.active && x.ev?.kind === "lease" ? " on" : ""}`} data-chapter={p.key} data-chapter-kind={x.ev?.kind ?? x.kind}>
+      <li key={p.key} className={`st-ch${x.kind === "deliver" ? " done" : ""}${g?.active && x.ev?.kind === "lease" ? " on" : ""}${sel === p.key ? " sel" : ""}`} data-chapter={p.key} data-chapter-kind={x.ev?.kind ?? x.kind} data-selected={sel === p.key || undefined}>
         <div className="st-ch-h">
           {g?.active && x.ev?.kind === "lease" && <span className="st-dot" aria-hidden="true" />}
           <span className="st-ch-t">{body}</span>
@@ -315,6 +325,10 @@ export function TaskStory({ data, vm, seq, live, focus, onExec, onGraph, onScope
     const thinks = p.heads.filter((x) => x.kind === "think").length;
     const turns = p.heads.length - thinks;
     const headsShown = headsOpen.has(p.key);
+    const markBtn = (m: Mark) => (
+      <button key={m.kind + (m.name ?? "")} type="button" className={`st-mark${m.kind === "silent" ? " quiet" : ""}`} aria-expanded={markOpen.has(`${p.key}|${m.kind}|${m.name ?? ""}`)} data-mark={m.kind} data-mark-n={m.n}
+        onClick={(e) => { e.stopPropagation(); toggleMark(`${p.key}|${m.kind}|${m.name ?? ""}`); }}>{markWord(m)}</button>
+    );
     const amber = tr.failed.length + tr.gone.length + tr.truncated.length + tr.cut.length + tr.refused.length > 0;
     return (
       <li key={p.key} className={`st-p st-w${p.human ? " you" : ""}${sel === p.key ? " sel" : ""}${open ? " is-open" : ""}${searching ? (hits.has(p.key) ? " hit" : " dim") : ""}`}
@@ -336,25 +350,24 @@ export function TaskStory({ data, vm, seq, live, focus, onExec, onGraph, onScope
                 {tr.now.length > 0 ? <span className="st-dot" aria-hidden="true" /> : <ListTree aria-hidden="true" />}
                 <span data-sum>{acts.map(sumWord).join(" · ") || `登记了 ${p.extras.length} 份文件`}</span>
                 {tr.now.length > 0 && <span className="st-live" data-flag="now">有 1 条在进行</span>}
-                <ChevronRight aria-hidden="true" className="st-chev" />
               </button>
-            ) : <span className="st-sum static"><Brain aria-hidden="true" /><span data-sum>没有动作</span></span>}
+            ) : <span className="st-sum static"><Brain aria-hidden="true" /><span data-sum>{p.says.length === 0 && !p.human ? "没有动作，也没有说明" : "没有动作"}</span></span>}
+            {p.marks.filter((m) => m.kind === "silent").map(markBtn)}
             {tr.failed.length > 0 && <span className="st-warn" data-flag="failed">其中 {tr.failed.length} 条失败</span>}
             {tr.gone.length > 0 && <span className="st-warn" data-flag="gone">{tr.gone.length} 条没等到结果</span>}
             {tr.truncated.length > 0 && <span className="st-warn" data-flag="truncated">{tr.truncated.length} 条输出被截断</span>}
             {tr.cut.length > 0 && <span className="st-warn" data-flag="cut">模型输出到上限</span>}
             {tr.refused.length > 0 && <span className="st-warn" data-flag="refused">模型拒绝回答</span>}
-            {p.marks.map((m) => (
-              <button key={m.kind + (m.name ?? "")} type="button" className={`st-mark${m.kind === "silent" ? " quiet" : ""}`} aria-expanded={markOpen.has(`${p.key}|${m.kind}|${m.name ?? ""}`)} data-mark={m.kind} data-mark-n={m.n}
-                onClick={(e) => { e.stopPropagation(); toggleMark(`${p.key}|${m.kind}|${m.name ?? ""}`); }}>{markWord(m)}</button>
-            ))}
-            {p.heads.length > 0 && (
-              <button type="button" className={`st-heads-b${thinks > 0 ? "" : " faint"}`} aria-expanded={headsShown} data-action="heads-toggle" onClick={(e) => { e.stopPropagation(); toggleHeads(p.key); }}>
-                {thinks > 0 ? `思考 ${thinks}` : ""}{thinks > 0 && turns > 0 ? " · " : ""}{turns > 0 ? `模型调用 ${turns}` : ""}
-              </button>
-            )}
-            {onGraph && p.calls.length > 0 && <button type="button" className="st-heads-b" data-action="story-to-graph" onClick={(e) => { e.stopPropagation(); onGraph(p.calls[0].key); }}>在执行图里看</button>}
-            {!p.human && p.says.length === 0 && <time className="st-tm k-mono">{mmss(p.at - t0)}</time>}
+            {p.marks.filter((m) => m.kind !== "silent").map(markBtn)}
+            <span className="st-line-r">
+              {!p.human && p.says.length === 0 && <time className="st-tm k-mono">{mmss(p.at - t0)}</time>}
+              {onGraph && p.calls.length > 0 && <button type="button" className="st-heads-b" data-action="story-to-graph" onClick={(e) => { e.stopPropagation(); onGraph(p.calls[0].key); }}>在执行图里看</button>}
+              {p.heads.length > 0 && (
+                <button type="button" className={`st-heads-b${thinks > 0 ? "" : " faint"}`} aria-expanded={headsShown} data-action="heads-toggle" onClick={(e) => { e.stopPropagation(); toggleHeads(p.key); }}>
+                  {thinks > 0 ? `思考 ${thinks}` : ""}{thinks > 0 && turns > 0 ? " · " : ""}{turns > 0 ? `模型调用 ${turns}` : ""}
+                </button>
+              )}
+            </span>
           </div>
         )}
         {p.marks.filter((m) => markOpen.has(`${p.key}|${m.kind}|${m.name ?? ""}`)).map((m) => (
@@ -375,18 +388,43 @@ export function TaskStory({ data, vm, seq, live, focus, onExec, onGraph, onScope
   return (
     <div className="st" data-story data-searching={searching}>
       <div className="st-band" data-story-band role="status" aria-label="进度">
+        <div className="st-band-1">
         <span className={`st-dot${prog.active && live ? "" : " off"}`} aria-hidden="true" />
         <b className="st-band-s" data-band-state>{prog.kind ? `${kindWord(prog.kind)}会话` : "任务"}{stateWord}</b>
         {prog.round !== null && <span className="st-band-r" data-band-round>第 {prog.round} 轮</span>}
-        {prog.doing
-          ? <button type="button" className="st-band-d" data-band-doing title={prog.doing} onClick={() => { if (prog.doingPara) pick(prog.doingPara); }}><Plain text={prog.doing} /></button>
-          : <span className="st-band-d static" data-band-doing>{prog.now ? <Plain text={prog.now} /> : prog.lease ? "还没有自述" : "还没有会话"}</span>}
         <span className="st-band-n k-mono">
           <span data-band-elapsed title="用时">{clock(vm.budget.wallSpent)}</span>
           <span data-band-spent title="花费">{usd(vm.budget.spent)}</span>
           <span data-band-counts>模型 {trace.totals.turns} · 工具 {trace.totals.calls}</span>
         </span>
+        </div>
+        <div className="st-band-2">
+        {prog.doing
+          ? <button type="button" className="st-band-d" data-band-doing title={prog.doing} onClick={() => { if (prog.doingPara) pick(prog.doingPara); }}><Plain text={prog.doing} /></button>
+          : <span className="st-band-d static" data-band-doing>{prog.now ? <Plain text={prog.now} /> : prog.lease ? "还没有自述" : "还没有会话"}</span>}
+        {prog.ledger && (
+          <span className="st-band-l" data-band-ledger title={replay ? "回放的是这一刻已入账的活动，与当时实时看到的逐字一致。" : "活动分段登记进事件账：入账后可在时间轴上回放，改动一个字都会被校验出来。"}>
+            {replay ? `已入账 ${prog.ledger.done} 条` : prog.ledger.done === prog.ledger.total ? "已全部入账" : `已入账 ${prog.ledger.done} / ${prog.ledger.total} 条`}
+          </span>
+        )}
+        {prog.others.length > 0 && (
+          <button type="button" className="st-band-o" aria-expanded={othersOpen} data-action="band-others" onClick={() => setOthersOpen((v) => !v)}>+{prog.others.length} 个会话</button>
+        )}
         {onExec && <button type="button" className="k-link st-band-x" data-action="story-open-exec" onClick={() => onExec(null)}>看执行记录</button>}
+        {actions && <span className="st-band-a" data-band-actions>{actions}</span>}
+        </div>
+        {othersOpen && prog.others.length > 0 && (
+          <ul className="st-band-ol" data-band-others>
+            {prog.others.map((o) => (
+              <li key={o.lease}>
+                <button type="button" className="st-band-oi" data-band-other={o.lease} disabled={!o.key || !story.byEntry.has(o.key)}
+                  onClick={() => { const k = o.key ? story.byEntry.get(o.key) : undefined; if (k) { pick(k); setOthersOpen(false); } }}>
+                  <span className="st-dot" aria-hidden="true" />{kindWord(o.kind)}会话 <span className="k-mono">{o.lease}</span><span className="st-band-ot">在做</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
       </div>
       <div className="st-tools" role="toolbar" aria-label="工作记录的工具">
         <label className="tr-search">

@@ -275,13 +275,29 @@
 .st-live { color: var(--dai); font-weight: 600; white-space: nowrap; }
 /* 进度带：吸在标签条下面，始终看得见 */
 .st-band { position: sticky; top: 37px; z-index: 3; display: flex; align-items: center; gap: 4px 12px; min-height: 40px; max-height: 56px; margin: -18px -32px 12px; padding: 6px 32px; background: var(--paper-2); border-bottom: 1px solid var(--rule); font-size: var(--fs-sm); }
+/* 两组：状态、轮次、读数｜正在做什么、入账、入口、操作。宽屏摊成一行（正在做什么排在读数前面），手机各占一行 */
+.st-band-1, .st-band-2 { display: contents; }
+.st-band-d { order: 1; }
+.st-band-n { order: 2; }
+.st-band-l, .st-band-o, .st-band-x, .st-band-a { order: 3; }
 .st-band-s { white-space: nowrap; }
 .st-band-r { color: var(--ink-2); white-space: nowrap; }
 .st-band-d { flex: 1; min-width: 0; padding: 0; border: 0; background: none; color: var(--ink); font: inherit; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
+.st-band-d * { white-space: nowrap; }
 .st-band-d.static { color: var(--ink-3); cursor: default; }
 .st-band-d:not(.static):hover { text-decoration: underline; }
 .st-band-n { display: inline-flex; gap: 12px; color: var(--ink-2); font-size: var(--fs-xs); white-space: nowrap; }
 .st-band-x { white-space: nowrap; font-size: var(--fs-xs); }
+/* 入账说明、同时在跑的其余会话、右侧的操作（原来会话活动面板里的东西，面板撤掉后落在这里） */
+.st-band-l { color: var(--ink-3); font-size: var(--fs-xs); white-space: nowrap; }
+.st-band-o { padding: 1px 8px; border: 1px solid var(--rule); border-radius: 999px; background: var(--paper); color: var(--ink-2); font: inherit; font-size: var(--fs-xs); white-space: nowrap; cursor: pointer; }
+.st-band-o:hover, .st-band-o[aria-expanded="true"] { color: var(--ink); border-color: var(--ink-3); }
+.st-band-a { display: inline-flex; align-items: center; gap: 2px; margin-left: -4px; }
+.st-band-ol { position: absolute; top: 100%; right: 32px; z-index: 4; list-style: none; margin: 4px 0 0; padding: 4px; min-width: 220px; background: var(--paper); border: 1px solid var(--rule); border-radius: var(--r-sm); box-shadow: 0 6px 20px rgb(0 0 0 / .12); }
+.st-band-oi { display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 8px; border: 0; border-radius: var(--r-sm); background: none; color: var(--ink); font: inherit; text-align: left; cursor: pointer; }
+.st-band-oi:hover:not(:disabled) { background: var(--sel); }
+.st-band-oi:disabled { cursor: default; }
+.st-band-ot { margin-left: auto; color: var(--ink-3); font-size: var(--fs-xs); }
 .st-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 8px; }
 .st-tools .grow { flex: 1; }
 /* 列表：段落之间空 14 像素；动作行与叙述之间空 4 像素 */
@@ -289,6 +305,8 @@
 .st-list { max-width: 880px; }
 .st-p { position: relative; margin: 14px 0 0; padding: 2px 8px 2px 12px; border-left: 2px solid transparent; border-radius: 0 var(--r-sm) var(--r-sm) 0; min-width: 0; scroll-margin-top: 96px; }
 .st-p.sel { border-left-color: var(--ink); background: var(--sel); }
+.st-ch { scroll-margin-top: 96px; }
+.st-ch.sel > .st-ch-h { background: var(--sel); border-radius: var(--r-sm); }
 /* 搜索时没命中的段落变淡：换成次要的字色而不是调透明度，淡下去以后仍然读得清（对比度照样过线） */
 .st-p.dim, .st-p.dim * { color: var(--ink-3) !important; font-weight: 400 !important; }
 .st-p.dim.you { border-left-color: var(--rule); }
@@ -306,8 +324,14 @@
 .st-you-body .reg, .st-you-body p, .st-you-body div, .st-ev-body .reg, .st-ev-body p, .st-ev-body div, .st-ch-t .reg, .st-points .reg { display: inline; margin: 0; padding: 0; border: 0; background: none; font: inherit; quotes: none; }
 .st-you .st-tm { float: none; flex: none; }
 /* 动作行：13 像素、灰色、图标加文字；箭头悬停才出现 */
-.st-line { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 12px; margin-top: 4px; font-size: var(--fs-sm); color: var(--ink-3); min-height: 24px; }
-.st-line .st-tm { margin-left: auto; float: none; }
+.st-line { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; margin-top: 4px; font-size: var(--fs-sm); color: var(--ink-3); min-height: 24px; }
+/* 动作摘要、紧贴着它的标记在左；思考与模型调用的入口、时刻靠行尾对齐 */
+.st-line-r { display: inline-flex; align-items: center; gap: 12px; margin-left: auto; }
+.st-line-r:empty { display: none; }
+.st-line .st-tm { float: none; }
+.st-sum[aria-expanded="true"] { color: var(--ink); }
+.st-mark.quiet { margin-left: -4px; }
+.st-mark.quiet::before { content: "· "; }
 .st-sum { display: inline-flex; align-items: center; gap: 6px; min-height: 24px; padding: 0 4px 0 0; border: 0; background: none; color: var(--ink-3); font: inherit; cursor: pointer; border-radius: var(--r-sm); text-align: left; }
 .st-sum.static { cursor: default; }
 .st-sum > svg, .st-ev-l > svg { flex: none; width: 14px; height: 14px; }
@@ -372,10 +396,16 @@
 .st-pt-b { padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .st-pt-b:hover { text-decoration: underline; }
 @media (max-width: 720px) {
-  /* 手机：折成两行——状态、轮次、读数一行；正在做什么与入口一行 */
-  .st-band { top: 37px; flex-wrap: wrap; gap: 2px 8px; margin: -18px -16px 10px; padding: 6px 16px; max-height: none; }
-  .st-band-d { flex: 1 1 calc(100% - 96px); order: 5; }
-  .st-band-x { order: 6; }
+  /* 手机：折成两行——状态、轮次、读数一行；正在做什么、入账说明与入口一行 */
+  .st-band { top: 37px; display: block; margin: -18px -16px 10px; padding: 6px 16px; max-height: none; }
+  .st-band-1, .st-band-2 { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 26px; }
+  .st-band-n { margin-left: auto; gap: 6px; }
+  .st-band-d { flex: 1 1 0; }
+  .st-band-a { display: none; }
+  .st-band-ol { right: 16px; }
+  /* 手机上没有悬停：只有模型调用、没有思考的那个淡入口不占一行（展开过的照常显示） */
+  .st-heads-b.faint:not([aria-expanded="true"]) { display: none; }
+  .st-line-r:not(:has(> :not(.faint), > .faint[aria-expanded="true"])) { display: none; }
   .st-band-n { margin-left: auto; gap: 6px; }
   .st-p { padding-left: 10px; padding-right: 2px; }
   .st-acts, .st-heads, .st-mark-l { margin-left: 4px; }
