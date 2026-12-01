@@ -44,7 +44,10 @@ for (const [name, width, height] of [["宽屏", 1360, 900], ["中等宽度", 100
     const dock = await page.locator("#tk-dock-in").boundingBox();
     if (dock && dock.y < height) expect(stage.y + stage.h).toBeLessThanOrEqual(dock.y);
     const nodes = await rects(page, "[data-exec-graph] [data-node]");
-    expect(nodes.length).toBeGreaterThan(20);
+    // 同规模示例第一次打开是骨架：不超过 30 个节点
+    await expect(page.locator("[data-exec-graph]")).toHaveAttribute("data-level", "skeleton");
+    expect(nodes.length).toBeGreaterThan(15);
+    expect(nodes.length).toBeLessThanOrEqual(30);
     for (const n of nodes) expect(inside(n, stage), n.t).toBe(true);
     for (const b of await rects(page, "[data-exec-graph] [data-box]")) expect(inside(b, stage)).toBe(true);
     // 二维：不是一条横带
@@ -52,7 +55,7 @@ for (const [name, width, height] of [["宽屏", 1360, 900], ["中等宽度", 100
     expect(new Set(nodes.map((n) => Math.round(n.x))).size).toBeGreaterThan(1);
     // 同一倍率下节点一样大、宽大于高（字是横排的），两两不重叠
     const zoom = (await view(page)).zoom;
-    for (const n of nodes) { expect(Math.abs(n.w - 196 * zoom)).toBeLessThan(1.5); expect(Math.abs(n.h - 48 * zoom)).toBeLessThan(1.5); }
+    for (const n of nodes) { expect(Math.abs(n.w - 184 * zoom)).toBeLessThan(1.5); expect(Math.abs(n.h - 48 * zoom)).toBeLessThan(1.5); }
     for (let i = 0; i < nodes.length; i++) for (let j = i + 1; j < nodes.length; j++) {
       const a = nodes[i], b = nodes[j];
       expect(a.x < b.x + b.w - 0.5 && b.x < a.x + a.w - 0.5 && a.y < b.y + b.h - 0.5 && b.y < a.y + a.h - 0.5, `${a.t} / ${b.t}`).toBe(false);
@@ -202,4 +205,41 @@ test("两头定位：过程里一段“在执行图里看”，图上那个节�
   await page.locator('[data-action="xg-locate"]').click();
   await expect(page.locator('[data-action="struct-trace"]')).toHaveAttribute("aria-pressed", "true");
   await expect(page.locator('[data-trace] [data-step][data-selected="true"]').first()).toBeVisible();
+});
+
+test("验收：同规模示例 1440×900 第一次打开，骨架不超过 30 个节点、适应窗口后不低于 0.8 倍；三层来回切，展开一组再收起", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openGraph(page);
+  const g = page.locator("[data-exec-graph]");
+  await expect(g).toHaveAttribute("data-level", "skeleton");
+  const skeleton = Number(await g.getAttribute("data-nodes"));
+  expect(skeleton).toBeLessThanOrEqual(30);
+  expect((await view(page)).zoom).toBeGreaterThanOrEqual(0.8);
+  const stage = await stageOf(page);
+  for (const n of await rects(page, "[data-exec-graph] [data-node]")) expect(inside(n, stage), n.t).toBe(true);
+  // 组上的字：两行以内，不溢出节点
+  const zoom = (await view(page)).zoom;
+  for (const b of await rects(page, "[data-exec-graph] .xg-lead")) expect(b.h).toBeLessThanOrEqual(36 * zoom + 1);
+  // 人的操作、出错、在做、交付都还单独看得见
+  for (const st of ["you", "bad", "now", "done"]) expect(await page.locator(`[data-node-state="${st}"]`).count(), st).toBeGreaterThan(0);
+  // 展开一组：多出它的各步，整张图重新收进画布；收回去复原
+  const first = page.locator('[data-action="xg-group-open"]').first();
+  const steps = Number((await first.textContent())!.replace("×", ""));
+  await first.click();
+  await expect(g).toHaveAttribute("data-nodes", String(skeleton + steps - 1));
+  await page.waitForTimeout(400);
+  for (const n of await rects(page, "[data-exec-graph] [data-node]")) expect(inside(n, stage), n.t).toBe(true);
+  await page.locator('[data-action="xg-group-close"]').click();
+  await expect(g).toHaveAttribute("data-nodes", String(skeleton));
+  // 展开到步、全部展开
+  await page.locator('[data-action="xg-open-steps"]').click();
+  await expect(g).toHaveAttribute("data-level", "steps");
+  const stepsN = Number(await g.getAttribute("data-nodes"));
+  expect(stepsN).toBeGreaterThan(60);
+  await expect(page.locator('[data-node-kind="group"]')).toHaveCount(0);
+  await page.locator('[data-action="xg-open-all"]').click();
+  await expect(g).toHaveAttribute("data-level", "full");
+  expect(Number(await g.getAttribute("data-nodes"))).toBeGreaterThan(stepsN);
+  await page.locator('[data-action="xg-fold-all"]').click();
+  await expect(g).toHaveAttribute("data-nodes", String(skeleton));
 });

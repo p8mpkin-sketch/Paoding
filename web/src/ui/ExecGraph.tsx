@@ -1,5 +1,6 @@
 // 任务页“结构”的执行图：一张二维的图，先看骨架，再看细节。
-// 会话是框，轮是框里的框，轮里的节点是「段」（连续同类的一组步，带计数）或「步」（一次模型调用连同它发起的工具调用），
+// 会话是框，轮是框里的框，轮里的节点分三层：「组」（连续的几步，骨架看的就是它）、「段」（连续同类的几步，带计数）、
+// 「步」（一次模型调用连同它发起的工具调用）；
 // 一行排不下就换行；人的操作（指导、授权、追问、叫停）作为带颜色的节点插在它发生的位置上。
 // 分组用的是与过程列表同一套规则（model/groups.ts），同一段在两处是同一个键、同一批成员。
 // 布局是纯函数（model/execgraph.ts）；画布（缩放、拖拽、小地图）在 ExecCanvas.tsx，连同图库按需加载。
@@ -7,7 +8,7 @@
 // 时间轴拨到哪一刻，图就是哪一刻的（数据本身就是那一刻的）。
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Maximize2, Minimize2, Minus, Plus, Scan, X } from "lucide-react";
-import { defaultOpen, layoutExec, SKELETON_OVER } from "../model/execgraph";
+import { defaultOpen, GROUP_MAX, layoutExec, levelOf, openAt, SKELETON_OVER } from "../model/execgraph";
 import { dur } from "../model/trace";
 import { btnClass } from "../kit";
 import { usd } from "../model/text";
@@ -38,7 +39,7 @@ export function ExecGraph({ data, vm, seq, live, onLocate, focus }: {
   const [touched, setTouched] = useState(false);
   const [full, setFull] = useState(false);
   const [aspect, setAspect] = useState(1.6);
-  /** 用户自己展开或收起过：此后以这一份为准；没动过就按缺省（不多就全部展开，多了只显示骨架）。 */
+  /** 用户自己展开或收起过：此后以这一份为准；没动过就按缺省（节点不多就显示细的一层，多了只显示骨架）。 */
   const [manual, setManual] = useState<ReadonlySet<string> | null>(null);
   const [rows, setRows] = useState<ReadonlySet<string>>(NONE);
   const [ev, setEv] = useState<string | null>(null);
@@ -83,7 +84,7 @@ export function ExecGraph({ data, vm, seq, live, onLocate, focus }: {
   // 从别处定位过来：找到装着那一条的节点（段收着就是那个段），选中它
   useEffect(() => {
     if (!focus || !g) return;
-    const n = g.nodes.find((x) => x.id === focus || x.run === focus || x.entries.some((e) => e.key === focus));
+    const n = g.nodes.find((x) => x.id === focus || x.run === focus || x.group === focus || x.entries.some((e) => e.key === focus));
     if (n) setSel(n.id);
   }, [focus, drawn]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -96,19 +97,24 @@ export function ExecGraph({ data, vm, seq, live, onLocate, focus }: {
 
   const fit = () => { measure(); setTouched(false); canvas.current?.fit(); };
   const toggleFull = () => { setFull((v) => !v); setTouched(false); };
-  const folded = g.runs.length - g.runs.filter((k) => open.has(k)).length;
+  const level = levelOf(g, open);
+  const setLevel = (l: "skeleton" | "steps" | "full") => { setManual(openAt(g, l)); setSel(null); };
+  const groupsFolded = g.nodes.filter((n) => n.type === "group").length;
+  const folded = g.nodes.filter((n) => n.type === "run").length;
   const group = selNode?.lease ? trace.sessions.find((s) => s.lease === selNode.lease) : undefined;
   const h = { onEvidence: setEv, pendingScope: new Set(vm.todo.filter((t) => t.why === "scope_request").map((t) => t.target)) };
   const selText = selNode ? nodeText(selNode) : null;
   const cost = selNode ? selNode.entries.reduce((a, x) => a + (x.cost?.usd_milli ?? 0), 0) : 0;
 
   return (
-    <div className={`xg${full ? " full" : ""}`} data-exec-graph data-full={full} data-touched={touched} data-inspect={selNode ? "node" : "none"} data-nodes={g.nodes.length} data-runs-folded={folded}>
+    <div className={`xg${full ? " full" : ""}`} data-exec-graph data-full={full} data-touched={touched} data-inspect={selNode ? "node" : "none"} data-nodes={g.nodes.length} data-level={level ?? "mixed"} data-groups-folded={groupsFolded} data-runs-folded={folded}>
       <div className="xg-bar">
-        {g.runs.length > 0 && (
+        {(g.groups.length > 0 || g.runs.length > 0) && (
           <div className="tr-seg" role="group" aria-label="详略">
-            <button type="button" aria-pressed={folded === g.runs.length} data-action="xg-fold-all" onClick={() => { setManual(new Set()); setSel(null); }}>骨架</button>
-            <button type="button" aria-pressed={folded === 0} data-action="xg-open-all" onClick={() => { setManual(new Set(g.runs)); setSel(null); }}>全部展开</button>
+            {/* 没有组的小图里，骨架就是“段收着”的那一层 */}
+            <button type="button" aria-pressed={level === (g.groups.length > 0 ? "skeleton" : "steps")} data-action="xg-fold-all" title={`${g.skeletonCount} 个节点：连续的几步并成一组`} onClick={() => setLevel(g.groups.length > 0 ? "skeleton" : "steps")}>骨架</button>
+            {g.groups.length > 0 && <button type="button" aria-pressed={level === "steps"} data-action="xg-open-steps" title={`${g.stepCount} 个节点：每一步一个节点，连续同类的并成一段`} onClick={() => setLevel("steps")}>展开到步</button>}
+            {g.runs.length > 0 && <button type="button" aria-pressed={level === "full"} data-action="xg-open-all" title={`${g.fullCount} 个节点：每一步都摊开`} onClick={() => setLevel("full")}>全部展开</button>}
           </div>
         )}
         <div className="tr-seg" role="group" aria-label="缩放">
@@ -116,18 +122,20 @@ export function ExecGraph({ data, vm, seq, live, onLocate, focus }: {
           <button type="button" aria-label="放大" title="放大" data-action="xg-zoom-in" onClick={() => { onTouch(); canvas.current?.zoom(1); }}><Plus aria-hidden="true" /></button>
           <button type="button" data-action="xg-fit" title="把整张图收进画布" onClick={fit}><Scan aria-hidden="true" />适应窗口</button>
         </div>
-        <span className="t2 k-mono" data-exec-count>{g.nodes.length} 个节点 · {trace.sessions.length} 个会话{folded > 0 ? ` · ${folded} 段收着` : ""}</span>
+        <span className="t2 k-mono" data-exec-count>{g.nodes.length} 个节点 · {trace.sessions.length} 个会话{groupsFolded > 0 ? ` · ${groupsFolded} 组收着` : ""}{folded > 0 ? ` · ${folded} 段收着` : ""}</span>
         <span className="grow" />
         <details className="xg-legend">
           <summary>图例与操作</summary>
           <div className="xg-legend-b t2">
             <span><i className="lg" />一步：一次模型调用连同它发起的工具调用</span>
+            <span><i className="lg grp" />一组：连续的几步（最多 {GROUP_MAX} 步），写的是这一组里第一条自述的首句，×N 是步数，点它展开</span>
             <span><i className="lg run" />一段：连续同类的几步，×N 是次数，点它展开</span>
             <span><i className="lg now" />在做</span><span><i className="lg bad" />出错</span><span><i className="lg warn" />输出被截断、到输出上限</span>
             <span><i className="lg you" />你的操作、等你批</span><span><i className="lg done" />交付</span>
             <span>节点下沿的细条是用时，越长越久。</span>
             <span>拖动平移；滚轮平移；按住 Ctrl 或 ⌘ 滚轮、双指捏合缩放。</span>
-            <span>全部展开后不超过 {SKELETON_OVER} 个节点时缺省全部展开，多了缺省只显示骨架。</span>
+            <span>缺省显示节点数不超过 {SKELETON_OVER} 的最细一层：全部展开、展开到步、骨架。</span>
+            <span>人的操作、出错、在做、交付、判定总是单独一个节点，不并进组里。</span>
           </div>
         </details>
         {live && <button type="button" className={`tr-follow${follow ? " on" : ""}`} aria-pressed={follow} data-action="xg-follow" onClick={() => setFollow((v) => !v)}><span className="tl-dot" aria-hidden="true" />跟到最新</button>}
@@ -140,7 +148,7 @@ export function ExecGraph({ data, vm, seq, live, onLocate, focus }: {
         {selNode && selText && (
           <aside className="xg-insp" aria-label="检视" data-exec-inspect>
             <div className="xg-insp-h">
-              <h2 className="ws-h">{selText.kind}{selText.name && <span className="k-mono">{selText.name}</span>}{selNode.type === "run" && <span className="ct k-mono">连续 {selNode.calls.length} 次</span>}</h2>
+              <h2 className="ws-h">{selNode.type === "group" ? "一组" : selText.kind}{selText.name && <span className="k-mono">{selText.name}</span>}{selNode.type === "run" && <span className="ct k-mono">连续 {selNode.calls.length} 次</span>}{selNode.type === "group" && <span className="ct k-mono">共 {selNode.steps} 步</span>}</h2>
               <button type="button" className="tr-chev" aria-label="关闭检视" data-action="xg-insp-close" onClick={() => setSel(null)}><X aria-hidden="true" /></button>
             </div>
             <p className="xg-meta t2">
@@ -150,6 +158,7 @@ export function ExecGraph({ data, vm, seq, live, onLocate, focus }: {
               {selNode.dur !== null && <span>用时 {dur(selNode.dur)}</span>}
               {cost > 0 && <span>花费 {usd(cost)}</span>}
             </p>
+            {selNode.type === "group" && <p className="xg-lead-p">{selText.brief}{selText.sub && <span className="t2 k-mono"> {selText.sub}</span>}</p>}
             <ol className="tr-list-in xg-rows" data-exec-rows={selNode.entries.length}>
               {selNode.entries.map((x) => (
                 <Row key={x.key} x={x} t0={t0} h={h} sel={false} open={rows.has(x.key)} onSel={() => {}}
@@ -159,6 +168,7 @@ export function ExecGraph({ data, vm, seq, live, onLocate, focus }: {
             <div className="xg-acts">
               <button type="button" className={btnClass("bare", "sm")} data-action="xg-locate" onClick={() => onLocate((selNode.calls[0] ?? selNode.entries[0]).key)}>在过程里定位</button>
               {selNode.type === "run" && <button type="button" className={btnClass("bare", "sm")} data-action="xg-insp-open-run" onClick={() => toggleRun(selNode.id)}>在图上展开这一段</button>}
+              {selNode.type === "group" && <button type="button" className={btnClass("bare", "sm")} data-action="xg-insp-open-group" onClick={() => toggleRun(selNode.id)}>在图上展开这一组</button>}
             </div>
           </aside>
         )}

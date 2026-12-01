@@ -1,5 +1,9 @@
-// 执行图的布局（纯函数）：会话是框，轮是框里的框，轮里的节点是「段」（model/groups.ts 的连续同类组）或「步」，
-// 一行排不下就换到下一行。输入轨迹、哪些段展开了、画布的宽高比；输出每个节点、每个框的坐标与连线的路径。
+// 执行图的布局（纯函数）：会话是框，轮是框里的框，轮里的节点分三层：
+//   「组」：连续的若干步并在一起（不管有没有自述），只用于这张图，骨架看的就是它；
+//   「段」：model/groups.ts 的连续同类组（与执行轨迹同一个键、同一批成员）；
+//   「步」：一次模型调用连同它发起的工具调用。
+// 组展开是它里面的段与步，段展开是它的各步。一行排不下就换到下一行。
+// 输入轨迹、哪些组与段展开了、画布的宽高比；输出每个节点、每个框的坐标与连线的路径。
 // 不依赖界面，不读时钟；同样的输入得到同样的图。
 //
 // 三层都用同一个排法（flow）：一行从左到右，放不下换行，行与行之间留出走折返线的空。
@@ -8,30 +12,40 @@
 //   轮框里：段与步。
 // 每行排几个（perRow）由宽高比定：挑那个「适应窗口后节点最大」的。
 //
+// 组怎么分（coarse）：人的操作、出错、在做、等批、交付、判定各自单独成点，并把组断开；
+// 两个断点之间连续的步并成一组，一组最多 GROUP_MAX 步，满了另起一组；只有一步的不成组。
+// 从前往后贪心地分，所以轨迹往后长的时候，前面分好的组不变，只有最后一组在长。
+//
 // 每条轨迹条目恰好落在一处：某个节点的 entries，或某个会话框的 entries（会话的起止就是这个框本身）。
 // tests/execgraph.test.ts 的性质测试看着这一条，以及节点互不重叠、都在各自的框里、展开再收起回到原样。
 import { group, itemsOf, type Unit } from "./groups";
 import { byHuman, entryAtom, flagsOf, type Entry, type Flag, type SessionGroup, type Trace } from "./trace";
 
-/** 全部展开后的节点数不超过这个数，缺省就全部展开；多了缺省只显示骨架。 */
+/**
+ * 一屏放得下、看得清的节点数。缺省显示哪一层由它定，从细到粗数过去，取第一个不超过它的：
+ * 全部展开（每一步）的节点数不超过它，就全部展开；否则看「展开到步」（组展开、段收着）的节点数；
+ * 再超过，就只显示骨架（组）。骨架本身的节点数不受它限制（组已经是最粗的一层）。
+ */
 export const SKELETON_OVER = 40;
+/** 一组最多几步（段按它的步数算）。 */
+export const GROUP_MAX = 12;
 
-export const NODE_W = 196, NODE_H = 48;
-const GAP_X = 22, GAP_Y = 30;
+export const NODE_W = 184, NODE_H = 48;
+const GAP_X = 16, GAP_Y = 24;
 /** 轮框：四周留白与框头。 */
-const R_PAD = 12, R_HEAD = 26;
+const R_PAD = 8, R_HEAD = 24;
 /** 会话框：四周留白与框头。 */
-const S_PAD = 14, S_HEAD = 34;
+const S_PAD = 10, S_HEAD = 32;
 /** 叠在同一列的会话之间。 */
-const STACK_GAP = 18;
+const STACK_GAP = 14;
 /** 画布四周。 */
-const MARGIN = 24;
+const MARGIN = 12;
 
 export type XState = "now" | "bad" | "warn" | "you" | "need" | "done" | "end" | "idle";
 export type XNode = {
-  /** 段：与过程列表同一个键（"run:" 加首个调用的 key）；步："s:" 加首个条目的 key。 */
+  /** 组："g:" 加首个条目的 key；段：与执行轨迹同一个键（"run:" 加首个调用的 key）；步："s:" 加首个条目的 key。 */
   id: string;
-  type: "run" | "step";
+  type: "group" | "run" | "step";
   x: number; y: number; w: number; h: number;
   /** 这个节点里的全部条目，原次序。 */
   entries: Entry[];
@@ -43,6 +57,11 @@ export type XNode = {
   runHead: boolean;
   /** 所属段一共几次调用（展开后的步用它写“收起这 N 次”）。 */
   runCalls: number;
+  /** 展开的组里的节点：所属组的键；它是不是这一组的头一个（收起的把手放在头一个上）。 */
+  group: string | null;
+  groupHead: boolean;
+  /** 组（或所属的组）一共几步。 */
+  steps: number;
   state: XState;
   flags: Flag[];
   lease: string | null;
@@ -68,7 +87,11 @@ export type XLayout = {
   perRow: number;
   /** 图里所有的段（不论展开与否），按出现次序。 */
   runs: string[];
-  /** 全部展开时的节点数（定缺省用）。 */
+  /** 图里所有的组（不论展开与否），按出现次序。 */
+  groups: string[];
+  /** 三层各有多少个节点（定缺省、写工具栏用）：骨架（组都收着）、展开到步（组展开、段收着）、全部展开。 */
+  skeletonCount: number;
+  stepCount: number;
   fullCount: number;
   /** 节点里最长的用时（画用时条用）；没有用时为 0。 */
   maxDur: number;
@@ -132,7 +155,39 @@ type Draft = Omit<XNode, "x" | "y" | "w" | "h">;
 function draft(type: XNode["type"], id: string, entries: Entry[], calls: Entry[], sig: string | null, lease: string | null, round: number | null, run: string | null = null, runHead = false, runCalls = 0): Draft {
   const flags = [...new Set(entries.flatMap(flagsOf))];
   const timed = calls.filter((c) => c.dur !== null && c.dur !== undefined);
-  return { id, type, entries, calls, sig, run, runHead, runCalls, state: stateOf(entries, flags), flags, lease, round, dur: timed.length ? timed.reduce((a, c) => a + (c.dur ?? 0), 0) : null };
+  return { id, type, entries, calls, sig, run, runHead, runCalls, group: null, groupHead: false, steps: 0, state: stateOf(entries, flags), flags, lease, round, dur: timed.length ? timed.reduce((a, c) => a + (c.dur ?? 0), 0) : null };
+}
+
+const unitItems = (u: Unit<Entry>): Entry[] => (u.type === "run" ? u.run.items : itemsOf(u));
+const unitCalls = (u: Unit<Entry>): Entry[] => (u.type === "run" ? u.run.calls : u.step.calls);
+const unitSteps = (u: Unit<Entry>): number => (u.type === "run" ? u.run.steps.length : 1);
+
+/** 这个单元单独成点、并把组断开：人的操作、出错、在做、等批、交付、判定。 */
+function breaks(u: Unit<Entry>): boolean {
+  const items = unitItems(u);
+  if (items.some((x) => x.kind === "judge" || x.kind === "deliver" || byHuman(x))) return true;
+  const st = stateOf(items, [...new Set(items.flatMap(flagsOf))]);
+  return st !== "idle" && st !== "warn";
+}
+
+/** 组的键。 */
+export function groupKey(units: readonly Unit<Entry>[]): string {
+  return `g:${unitItems(units[0])[0].key}`;
+}
+
+/** 一串单元分成组：返回的每一项是一组（两个以上的单元）或单独的一个单元。 */
+export function coarse(units: readonly Unit<Entry>[]): Unit<Entry>[][] {
+  const out: Unit<Entry>[][] = [];
+  let buf: Unit<Entry>[] = [], n = 0;
+  const flush = () => { if (buf.length) out.push(buf); buf = []; n = 0; };
+  for (const u of units) {
+    if (breaks(u)) { flush(); out.push([u]); continue; }
+    const k = unitSteps(u);
+    if (buf.length && n + k > GROUP_MAX) flush();
+    buf.push(u); n += k;
+  }
+  flush();
+  return out;
 }
 
 /** 段的键：与过程列表一致。 */
@@ -140,10 +195,36 @@ export function runKey(u: Extract<Unit<Entry>, { type: "run" }>): string {
   return `run:${u.run.calls[0].key}`;
 }
 
+type Tally = { runs: string[]; groups: string[]; skeleton: number; step: number; full: number };
+
+/** 一串单元 → 节点：先分组；组收着是一个节点，展开是它里面的段与步。 */
+function draftsOf(units: readonly Unit<Entry>[], open: ReadonlySet<string>, lease: string | null, round: number | null, tally: Tally): Draft[] {
+  const out: Draft[] = [];
+  for (const part of coarse(units)) {
+    if (part.length < 2) { out.push(...unitDrafts(part, open, lease, round, tally)); tally.skeleton++; continue; }
+    const key = groupKey(part);
+    const steps = part.reduce((a, u) => a + unitSteps(u), 0);
+    tally.groups.push(key);
+    tally.skeleton++;
+    // 不论展开与否都数一遍里面的段与步（三层的节点数与段的名单不随展开状态变）
+    const inner = unitDrafts(part, open, lease, round, tally);
+    if (!open.has(key)) {
+      const d = draft("group", key, part.flatMap(unitItems), part.flatMap(unitCalls), null, lease, round);
+      out.push({ ...d, steps });
+      continue;
+    }
+    inner.forEach((d, i) => out.push({ ...d, group: key, groupHead: i === 0, steps }));
+  }
+  return out;
+}
+
 /** 一串单元 → 节点（段收着是一个节点，展开是它的各步）。 */
-function draftsOf(units: readonly Unit<Entry>[], open: ReadonlySet<string>, lease: string | null, round: number | null, runs: string[], count: { full: number }): Draft[] {
+function unitDrafts(units: readonly Unit<Entry>[], open: ReadonlySet<string>, lease: string | null, round: number | null, tally: Tally): Draft[] {
+  const { runs } = tally;
+  const count = tally;
   const out: Draft[] = [];
   for (const u of units) {
+    count.step++;
     if (u.type === "step") {
       const items = itemsOf(u);
       out.push(draft("step", `s:${items[0].key}`, items, u.step.calls, u.step.sig, lease, round));
@@ -163,22 +244,21 @@ type RoundPlan = { n: number; framed: boolean; drafts: Draft[] };
 type SessionPlan = { g: SessionGroup; own: Entry[]; rounds: RoundPlan[] };
 type TopPlan = { type: "node"; d: Draft } | { type: "stack"; sessions: SessionPlan[] };
 
-function plan(trace: Trace, open: ReadonlySet<string>): { top: TopPlan[]; runs: string[]; fullCount: number } {
-  const runs: string[] = [];
-  const count = { full: 0 };
+function plan(trace: Trace, open: ReadonlySet<string>): { top: TopPlan[]; tally: Tally } {
+  const tally: Tally = { runs: [], groups: [], skeleton: 0, step: 0, full: 0 };
   const top: TopPlan[] = [];
   let stackEnd: number | null = 0;
   for (const b of trace.blocks) {
     if (b.type === "entry") {
       // 会话之外的事，一条一个节点（分组规则里它们本来就各自成步）
-      for (const u of group([b.entry], entryAtom)) top.push(...draftsOf([u], open, null, null, runs, count).map((d) => ({ type: "node" as const, d })));
+      for (const u of group([b.entry], entryAtom)) top.push(...draftsOf([u], open, null, null, tally).map((d) => ({ type: "node" as const, d })));
       continue;
     }
     const g = b.group;
     const own = g.entries.filter((x) => x.kind === "session" && x.lease === g.lease);
     const rounds: RoundPlan[] = g.rounds.map((r) => ({
       n: r.n, framed: r.n > 0,
-      drafts: draftsOf(group(r.entries.filter((x) => !(x.kind === "session" && x.lease === g.lease)), entryAtom), open, g.lease, r.n, runs, count),
+      drafts: draftsOf(group(r.entries.filter((x) => !(x.kind === "session" && x.lease === g.lease)), entryAtom), open, g.lease, r.n, tally),
     })).filter((r) => r.drafts.length > 0);
     const sp: SessionPlan = { g, own, rounds };
     const last = top[top.length - 1];
@@ -191,7 +271,7 @@ function plan(trace: Trace, open: ReadonlySet<string>): { top: TopPlan[]; runs: 
       stackEnd = g.end;
     }
   }
-  return { top, runs, fullCount: count.full };
+  return { top, tally };
 }
 
 function place(top: readonly TopPlan[], perRow: number, aspect: number): Pick<XLayout, "nodes" | "boxes" | "wires" | "width" | "height"> {
@@ -254,7 +334,7 @@ function place(top: readonly TopPlan[], perRow: number, aspect: number): Pick<XL
  */
 export function layoutExec(trace: Trace, open: ReadonlySet<string>, aspect: number, perRow?: number): XLayout {
   const a = Number.isFinite(aspect) && aspect > 0 ? Math.min(Math.max(aspect, 0.3), 5) : 1.6;
-  const { top, runs, fullCount } = plan(trace, open);
+  const { top, tally } = plan(trace, open);
   const longest = Math.max(1, ...top.flatMap((t) => (t.type === "stack" ? t.sessions.flatMap((s) => s.rounds.map((r) => r.drafts.length)) : [])));
   let k = perRow !== undefined ? Math.max(1, Math.floor(perRow)) : 1;
   let best = place(top, k, a);
@@ -267,12 +347,29 @@ export function layoutExec(trace: Trace, open: ReadonlySet<string>, aspect: numb
     }
   }
   const maxDur = Math.max(0, ...best.nodes.map((n) => n.dur ?? 0));
-  return { ...best, perRow: k, runs, fullCount, maxDur };
+  return { ...best, perRow: k, runs: tally.runs, groups: tally.groups, skeletonCount: tally.skeleton, stepCount: tally.step, fullCount: tally.full, maxDur };
 }
 
-/** 缺省的展开状态：全部展开后不多就全部展开，多了只留骨架。 */
-export function defaultOpen(layout: Pick<XLayout, "runs" | "fullCount">): Set<string> {
-  return layout.fullCount <= SKELETON_OVER ? new Set(layout.runs) : new Set();
+/** 三层：骨架（组都收着）、展开到步（组展开、段收着）、全部展开。 */
+export type Level = "skeleton" | "steps" | "full";
+export function openAt(layout: Pick<XLayout, "runs" | "groups">, level: Level): Set<string> {
+  return level === "skeleton" ? new Set() : level === "steps" ? new Set(layout.groups) : new Set([...layout.groups, ...layout.runs]);
+}
+/** 现在的展开状态正好是哪一层；都不是（用户零散地开过几个）为 null。 */
+export function levelOf(layout: Pick<XLayout, "runs" | "groups">, open: ReadonlySet<string>): Level | null {
+  const g = layout.groups.filter((k) => open.has(k)).length, r = layout.runs.filter((k) => open.has(k)).length;
+  if (g === layout.groups.length && r === layout.runs.length) return "full";
+  if (g === layout.groups.length && r === 0) return "steps";
+  // 组收着的时候，里面的段开没开看不出来，不计
+  if (g === 0) return "skeleton";
+  return null;
+}
+/** 缺省显示哪一层：从细到粗，取第一个节点数不超过 SKELETON_OVER 的；都超过就是骨架。 */
+export function defaultLevel(layout: Pick<XLayout, "stepCount" | "fullCount">): Level {
+  return layout.fullCount <= SKELETON_OVER ? "full" : layout.stepCount <= SKELETON_OVER ? "steps" : "skeleton";
+}
+export function defaultOpen(layout: Pick<XLayout, "runs" | "groups" | "stepCount" | "fullCount">): Set<string> {
+  return openAt(layout, defaultLevel(layout));
 }
 
 /** 在途的节点（跟到最新、边缘指示用）：最后一个状态是 now 的。 */

@@ -331,8 +331,17 @@ for (const theme of THEMES) {
       await expect(page.locator("[data-exec-graph] [data-node]").first()).toBeVisible();
       await scan("全部展开");
       await page.locator('[data-action="xg-fold-all"]').click();
-      await expect(page.locator('[data-exec-graph] [data-node-kind="run"]')).toHaveCount(3);
+      await expect(page.locator("[data-exec-graph]")).toHaveAttribute("data-level", "skeleton");
       await scan("骨架");
+      await page.locator('[data-exec-graph] [data-node-kind="group"]').first().click();
+      await expect(page.locator("[data-exec-inspect]")).toBeVisible();
+      await scan("检视一组");
+      await page.locator('[data-action="xg-insp-open-group"]').click();
+      await expect(page.locator('[data-action="xg-group-close"]')).toHaveCount(1);
+      await scan("展开一组");
+      await page.locator('[data-action="xg-open-steps"]').click();
+      await expect(page.locator('[data-exec-graph] [data-node-kind="run"]')).toHaveCount(3);
+      await scan("展开到步");
       await page.locator(".xg-legend summary").click();
       await scan("图例");
       await page.locator(".xg-legend summary").click();

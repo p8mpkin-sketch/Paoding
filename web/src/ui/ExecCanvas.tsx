@@ -6,7 +6,7 @@
 //   - 第一次打开自动适应窗口；用户没动过之前，图长了就重新收拢。
 //   - 用户拖过或缩放过之后不再自动挪；只有“跟到最新”开着时，把在途的节点平移进视野（不缩放）。
 //   - 普通滚轮平移；按住 Ctrl（苹果机是 ⌘）滚轮、触控板双指捏合才缩放——这张图嵌在会滚动的页面里，滚轮直接缩放容易误触。
-import { createContext, forwardRef, memo, useCallback, useContext, useEffect, useImperativeHandle, useMemo, useRef } from "react";
+import { createContext, forwardRef, memo, useCallback, useContext, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import { getViewportForBounds, MiniMap, ReactFlow, ReactFlowProvider, useReactFlow, useViewport, type Node, type NodeProps, type Viewport } from "@xyflow/react";
 import "@xyflow/react/dist/base.css";
 import { ChevronsDownUp, ChevronsUpDown, Scissors, TriangleAlert } from "lucide-react";
@@ -39,8 +39,8 @@ export type CanvasProps = {
   onToggleRun: (key: string) => void;
 };
 
-type Ctx = { sel: string | null; maxDur: number; sessions: Map<string, SessionGroup>; onSelect: (id: string | null) => void; onToggleRun: (key: string) => void };
-const CanvasCtx = createContext<Ctx>({ sel: null, maxDur: 0, sessions: new Map(), onSelect: () => {}, onToggleRun: () => {} });
+type Ctx = { sel: string | null; maxDur: number; sessions: Map<string, SessionGroup>; onSelect: (id: string | null) => void; onToggleRun: (key: string) => void; hl: string | null; setHl: (key: string | null) => void };
+const CanvasCtx = createContext<Ctx>({ sel: null, maxDur: 0, sessions: new Map(), onSelect: () => {}, onToggleRun: () => {}, hl: null, setHl: () => {} });
 
 type LeafNode = Node<{ n: XNode }, "leaf">;
 type BoxNode = Node<{ b: XBox }, "box">;
@@ -49,28 +49,37 @@ type AnyNode = LeafNode | BoxNode | WireNode;
 
 const Leaf = memo(function Leaf({ data }: NodeProps<LeafNode>) {
   const { n } = data;
-  const { sel, maxDur, onSelect, onToggleRun } = useContext(CanvasCtx);
+  const { sel, maxDur, onSelect, onToggleRun, hl, setHl } = useContext(CanvasCtx);
   const t = nodeText(n);
   const on = sel === n.id;
   const extra = nodeExtra(n);
   const bar = n.dur !== null && maxDur > 0 ? Math.max(4, Math.round((n.dur / maxDur) * 100)) : 0;
   return (
-    <div className={`xg-n ${n.type} st-${n.state}${on ? " sel" : ""}${n.run ? " in-run" : ""}`} data-node-box={n.id}>
+    <div className={`xg-n ${n.type} st-${n.state}${on ? " sel" : ""}${n.run ? " in-run" : ""}${n.group ? " in-group" : ""}${n.group && n.group === hl ? " hl" : ""}`} data-node-box={n.id}>
       {/* 不另写 aria-label：按钮的名字就是框里的字（读屏与语音操作对得上），框里没有的补在看不见的一段里 */}
       <button type="button" className="xg-n-b" data-node={n.id} data-node-kind={n.type} data-node-state={n.state} data-node-flags={n.flags.join(" ") || undefined}
         data-node-name={nodeName(n)} aria-pressed={on} onClick={() => onSelect(on ? null : n.id)}>
-        <span className="xg-n-1">
-          <t.Icon aria-hidden="true" />
-          <span className="xg-k">{t.kind}</span>{" "}
-          {t.name && <><b className="k-mono">{t.name}</b>{" "}</>}
-          {t.count > 1 && n.type !== "run" && <><span className="xg-more k-mono">{t.count} 次</span>{" "}</>}
-          <span className="xg-marks">
-            {n.flags.includes("truncated") && <Scissors aria-hidden="true" />}
-            {(n.flags.includes("cut") || n.flags.includes("refused") || n.flags.includes("abnormal")) && <TriangleAlert aria-hidden="true" />}
-            {STATE_WORD[n.state] && <span className="xg-st">{STATE_WORD[n.state]}</span>}
-          </span>{" "}
-        </span>
-        <span className="xg-n-2 k-mono">{t.brief || " "}</span>
+        {n.type === "group" ? (
+          <>
+            <span className="xg-lead" title={t.sub}><t.Icon aria-hidden="true" /><b>{t.brief || " "}</b>{" "}</span>
+            {t.sub && <span className="sr-only">{t.sub} </span>}
+          </>
+        ) : (
+          <>
+            <span className="xg-n-1">
+              <t.Icon aria-hidden="true" />
+              <span className="xg-k">{t.kind}</span>{" "}
+              {t.name && <><b className="k-mono">{t.name}</b>{" "}</>}
+              {t.count > 1 && n.type !== "run" && <><span className="xg-more k-mono">{t.count} 次</span>{" "}</>}
+              <span className="xg-marks">
+                {n.flags.includes("truncated") && <Scissors aria-hidden="true" />}
+                {(n.flags.includes("cut") || n.flags.includes("refused") || n.flags.includes("abnormal")) && <TriangleAlert aria-hidden="true" />}
+                {STATE_WORD[n.state] && <span className="xg-st">{STATE_WORD[n.state]}</span>}
+              </span>{" "}
+            </span>
+            <span className="xg-n-2 k-mono">{t.brief || " "}</span>
+          </>
+        )}
         {extra && <span className="sr-only"> {extra}</span>}
         {bar > 0 && <span className="xg-dur" aria-hidden="true" style={{ width: `${bar}%` }} />}
         {n.state === "now" && <span className="xg-pulse" aria-hidden="true" />}
@@ -80,8 +89,19 @@ const Leaf = memo(function Leaf({ data }: NodeProps<LeafNode>) {
           ×{n.calls.length}<ChevronsUpDown aria-hidden="true" />
         </button>
       )}
+      {n.type === "group" && (
+        <button type="button" className="xg-count corner k-mono" data-action="xg-group-open" data-group={n.id} aria-label={`展开这 ${n.steps} 步`} title="展开成一步一步" onClick={() => onToggleRun(n.id)}>
+          ×{n.steps}<ChevronsUpDown aria-hidden="true" />
+        </button>
+      )}
+      {n.group && n.groupHead && (
+        <button type="button" className="xg-count fold grp k-mono" data-action="xg-group-close" data-group={n.group} aria-label={`收起这 ${n.steps} 步`} title="收回成一组" onClick={() => { setHl(null); onToggleRun(n.group!); }}
+          onMouseEnter={() => setHl(n.group)} onMouseLeave={() => setHl(null)} onFocus={() => setHl(n.group)} onBlur={() => setHl(null)}>
+          <ChevronsDownUp aria-hidden="true" />{n.steps}
+        </button>
+      )}
       {n.run && n.runHead && (
-        <button type="button" className="xg-count fold k-mono" data-action="xg-run-close" data-run={n.run} aria-label={`收起这 ${n.runCalls} 次`} title="收回成一段" onClick={() => onToggleRun(n.run!)}>
+        <button type="button" className={`xg-count fold k-mono${n.groupHead ? " shift" : ""}`} data-action="xg-run-close" data-run={n.run} aria-label={`收起这 ${n.runCalls} 次`} title="收回成一段" onClick={() => onToggleRun(n.run!)}>
           <ChevronsDownUp aria-hidden="true" />
         </button>
       )}
@@ -98,7 +118,7 @@ const Box = memo(function Box({ data }: NodeProps<BoxNode>) {
     const r = g?.rounds.find((x) => x.n === b.round);
     return (
       <div className="xg-box round" data-box={b.id}>
-        <span className="xg-box-h"><b>第 {b.round} 轮</b>{r && <span className="k-mono">模型 {r.turns} · 工具 {r.calls}{r.to > r.from ? ` · ${dur(r.to - r.from)}` : ""}</span>}</span>
+        <span className="xg-box-h"><b>第 {b.round} 轮</b>{r && <span className="k-mono">模型调用 {r.turns} · 工具调用 {r.calls}{r.to > r.from ? ` · ${dur(r.to - r.from)}` : ""}</span>}</span>
       </div>
     );
   }
@@ -154,7 +174,8 @@ const Inner = forwardRef<CanvasHandle, CanvasProps>(function Inner({ layout, tra
   const vp = useViewport();
   const nodes = useMemo(() => toNodes(layout), [layout]);
   const sessions = useMemo(() => new Map(trace.sessions.map((s) => [s.lease, s])), [trace]);
-  const ctx = useMemo<Ctx>(() => ({ sel, maxDur: layout.maxDur, sessions, onSelect, onToggleRun }), [sel, layout.maxDur, sessions, onSelect, onToggleRun]);
+  const [hl, setHl] = useState<string | null>(null);
+  const ctx = useMemo<Ctx>(() => ({ sel, maxDur: layout.maxDur, sessions, onSelect, onToggleRun, hl, setHl }), [sel, layout.maxDur, sessions, onSelect, onToggleRun, hl]);
   const now = live ? liveNode(layout) : null;
 
   const size = () => ({ w: wrap.current?.clientWidth ?? 0, h: wrap.current?.clientHeight ?? 0 });

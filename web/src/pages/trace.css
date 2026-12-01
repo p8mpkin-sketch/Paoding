@@ -139,7 +139,7 @@
 .xg-legend-b .lg.you { border-color: var(--zhu); background: var(--zhu-soft); }
 .xg-legend-b .lg.done { border-color: var(--qing); background: var(--qing); }
 /* 画布的高度：窗口高减去吸顶的标签条、结构切换条、工具栏与底部的时间轴和输入条；不低于 480。 */
-.xg-stage { position: relative; height: max(280px, calc(100dvh - 330px)); min-height: 0; border: 1px solid var(--rule); border-radius: var(--r); background: var(--paper-2); overflow: hidden; }
+.xg-stage { position: relative; height: max(280px, calc(100dvh - 310px)); min-height: 0; border: 1px solid var(--rule); border-radius: var(--r); background: var(--paper-2); overflow: hidden; }
 .xg-loading { padding: 16px; }
 .xg-flow { position: absolute; inset: 0; }
 .xg-flow .react-flow { --xy-background-color: transparent; background: transparent; }
@@ -159,8 +159,8 @@
 .xg-box.session { border: 1px solid var(--rule-2); background: var(--sheet); }
 .xg-box.session.on { border-color: var(--dai); box-shadow: 0 0 0 3px var(--dai-soft); }
 .xg-box.round { border: 1px dashed var(--rule-2); border-radius: 10px; background: var(--paper); }
-.xg-box-h { display: flex; align-items: center; gap: 10px; height: 34px; padding: 0 14px; font-size: var(--fs-xs); color: var(--ink-3); white-space: nowrap; overflow: hidden; }
-.xg-box.round .xg-box-h { height: 26px; padding: 0 12px; }
+.xg-box-h { display: flex; align-items: center; gap: 10px; height: 32px; padding: 0 10px; font-size: var(--fs-xs); color: var(--ink-3); white-space: nowrap; overflow: hidden; }
+.xg-box.round .xg-box-h { height: 24px; padding: 0 8px; }
 .xg-box-h b { font-size: var(--fs-sm); color: var(--ink); }
 .xg-box.round .xg-box-h b { font-size: var(--fs-xs); color: var(--ink-2); }
 .xg-box-h .pulse { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--dai); box-shadow: 0 0 0 3px var(--dai-soft); }
@@ -195,6 +195,17 @@
 .xg-count svg { width: 12px; height: 12px; color: var(--ink-3); }
 .xg-count.fold { right: auto; left: -9px; top: -9px; transform: none; width: 20px; height: 20px; padding: 0; justify-content: center; }
 .xg-n.in-run .xg-n-b { border-style: dashed; }
+/* 一组：叠了两层的样子；第一行是这一组里第一条自述的首句（正文字体），第二行是动作的计数 */
+.xg-n.group .xg-n-b { border-color: var(--ink-2); background: var(--sheet); box-shadow: 3px 3px 0 var(--paper-2), 3px 3px 0 1px var(--rule-2), 6px 6px 0 var(--paper-2), 6px 6px 0 1px var(--rule-2); }
+.xg-lead { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; min-width: 0; font-size: var(--fs-xs); line-height: 17px; white-space: normal; overflow-wrap: anywhere; }
+.xg-lead svg { display: inline-block; vertical-align: -2px; width: 13px; height: 13px; margin-right: 4px; color: var(--ink-3); }
+.xg-lead b { font-family: var(--sans); font-weight: 600; color: var(--ink); }
+/* 步数挂在右上角，不占字的地方 */
+.xg-count.corner { right: -8px; top: -11px; transform: none; height: 20px; padding: 0 5px; }
+.xg-count.fold.grp { width: auto; min-width: 20px; padding: 0 5px 0 3px; gap: 1px; }
+.xg-count.fold.shift { left: 30px; }
+.xg-n.in-group.hl .xg-n-b { border-color: var(--dai); box-shadow: 0 0 0 2px var(--dai-soft); }
+.xg-lead-p { margin: 0 0 8px; font-size: var(--fs-sm); line-height: 1.5; color: var(--ink); }
 /* 状态 */
 .xg-n.st-now .xg-n-b { border-color: var(--dai); background: var(--dai-soft); }
 .xg-n.st-now .xg-st { color: var(--dai); }

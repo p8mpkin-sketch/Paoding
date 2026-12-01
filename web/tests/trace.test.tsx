@@ -203,9 +203,32 @@ describe("任务页：过程追踪、执行图、文件、概要条", () => {
     expect(g.getAttribute("data-runs-folded")).toBe("0");
     expect(g.querySelectorAll('[data-node-kind="run"]')).toHaveLength(0);
     expect(g.querySelectorAll('[data-action="xg-run-close"]')).toHaveLength(3);
-    // 收成骨架：三段各一个节点，带次数
+    // 骨架：连续的几步并成组，组上写的是这一组里第一条自述的首句与步数；出错的、在做的、人的操作不在组里
     fireEvent.click($(g, '[data-action="xg-fold-all"]')!);
+    await waitFor(() => expect(g.getAttribute("data-level")).toBe("skeleton"));
+    const skeleton = Number(g.getAttribute("data-nodes"));
+    const groups = [...g.querySelectorAll('[data-node-kind="group"]')];
+    expect(groups.length).toBeGreaterThan(0);
+    expect(skeleton).toBeLessThan(full / 2);
+    expect(groups.every((n) => /共 \d+ 步/.test(n.getAttribute("data-node-name") ?? ""))).toBe(true);
+    expect(g.querySelectorAll('[data-node-state="bad"]').length).toBeGreaterThanOrEqual(2);
+    expect(g.querySelectorAll('[data-node-state="now"]')).toHaveLength(1);
+    expect($(g, "[data-exec-count]")!.textContent).toContain(`${groups.length} 组收着`);
+    // 点一个组：检视里是它的每一条；展开它，头一个成员上有收起的把手，收回去节点数复原
+    fireEvent.click(groups[0]);
+    const gi = await waitFor(() => { const x = $(g, "[data-exec-inspect]"); expect(x).not.toBeNull(); return x!; });
+    expect(gi.textContent).toMatch(/一组.*共 \d+ 步/);
+    expect(gi.querySelectorAll("[data-row]").length).toBeGreaterThan(1);
+    fireEvent.click($(gi, '[data-action="xg-insp-open-group"]')!);
+    await waitFor(() => expect(g.querySelectorAll('[data-node-kind="group"]')).toHaveLength(groups.length - 1));
+    expect(g.querySelectorAll('[data-action="xg-group-close"]')).toHaveLength(1);
+    expect(g.getAttribute("data-level")).toBe("mixed");
+    fireEvent.click($(g, '[data-action="xg-group-close"]')!);
+    await waitFor(() => expect(Number(g.getAttribute("data-nodes"))).toBe(skeleton));
+    // 展开到步：三段各一个节点，带次数
+    fireEvent.click($(g, '[data-action="xg-open-steps"]')!);
     await waitFor(() => expect(g.querySelectorAll('[data-node-kind="run"]')).toHaveLength(3));
+    expect(g.querySelectorAll('[data-node-kind="group"]')).toHaveLength(0);
     expect(Number(g.getAttribute("data-nodes"))).toBeLessThan(full);
     expect([...g.querySelectorAll('[data-action="xg-run-open"]')].map((b) => b.textContent)).toEqual(["×10", "×3", "×3"]);
     expect($(g, "[data-exec-count]")!.textContent).toContain("3 段收着");

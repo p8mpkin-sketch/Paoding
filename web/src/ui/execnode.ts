@@ -3,6 +3,7 @@ import type { LucideIcon } from "lucide-react";
 import type { ActSay, ActThink, ActTurn } from "../api/activity-types";
 import type { XNode } from "../model/execgraph";
 import { headline, programOf, sigParts } from "../model/groups";
+import { summarize, type ActSum } from "../model/story";
 import { commandOf, entryAtom, FLAG_WORD, isExec, STOP_WORD, tok } from "../model/trace";
 import { usd } from "../model/text";
 import { kindOf, labelOf } from "./TaskTrace";
@@ -10,8 +11,17 @@ import { kindOf, labelOf } from "./TaskTrace";
 export const STATE_WORD: Record<XNode["state"], string> = { now: "在做", bad: "出错", warn: "", you: "", need: "等你批", done: "", end: "", idle: "" };
 
 /** 节点上的字：种类、名字、一句话。默认只有这些；token、用时、谁发起的在检视里。 */
-export function nodeText(n: XNode): { Icon: LucideIcon; kind: string; name: string; brief: string; count: number } {
+const sumShort = (a: ActSum): string => (a.kind === "exec" ? `命令 ${a.n}` : a.kind === "read" ? `读 ${a.n}` : a.kind === "edit" ? `改 ${a.n}` : `${a.name} ${a.n}`);
+
+export function nodeText(n: XNode): { Icon: LucideIcon; kind: string; name: string; brief: string; count: number; sub?: string } {
   const first = n.entries[0];
+  if (n.type === "group") {
+    // 组：这一组里第一条自述的首句（模型自己的话）；没有自述就写头一个动作。第二行是动作按类数出来的数。
+    const say = n.entries.find((x) => x.kind === "say");
+    const c = n.calls[0];
+    const lead = say ? headline((say.item as ActSay).text, true, 120) : c ? `${c.tool ?? labelOf(c).label} ${headline(commandOf(c) ?? "", false, 80)}` : [...new Set(n.entries.map((x) => kindOf(x).word))].join("、");
+    return { Icon: say ? kindOf(say).Icon : kindOf(c ?? first).Icon, kind: "", name: "", brief: lead, count: n.steps, sub: summarize(n.calls).map(sumShort).join(" · ") };
+  }
   if (n.calls.length > 0) {
     const c = n.calls[0];
     const { Icon, word } = kindOf(c);
@@ -40,11 +50,12 @@ export function nodeText(n: XNode): { Icon: LucideIcon; kind: string; name: stri
 /** 框里看不见、但读屏要念的：标记的说法（图上只是个图标）与段的次数（图上在旁边的按钮里）。 */
 export function nodeExtra(n: XNode): string {
   const t = nodeText(n);
-  return [...n.flags.filter((f) => f !== "human" && f !== "failed").map((f) => FLAG_WORD[f]), n.type === "run" ? `连续 ${t.count} 次` : ""].filter(Boolean).join(" ");
+  return [...n.flags.filter((f) => f !== "human" && f !== "failed").map((f) => FLAG_WORD[f]), n.type === "run" ? `连续 ${t.count} 次` : n.type === "group" ? `共 ${n.steps} 步` : ""].filter(Boolean).join(" ");
 }
 
 /** 节点的名字（次序与框里的字一致）：测试与定位用。 */
 export function nodeName(n: XNode): string {
   const t = nodeText(n);
+  if (n.type === "group") return [t.brief, t.sub, nodeExtra(n)].filter(Boolean).join(" ");
   return [t.kind, t.name, t.count > 1 && n.type !== "run" ? `${t.count} 次` : "", STATE_WORD[n.state], t.brief, nodeExtra(n)].filter(Boolean).join(" ");
 }
