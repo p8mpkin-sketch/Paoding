@@ -1,0 +1,29 @@
+{
+ "sparse": {
+  "rc": 0,
+  "took_s": 3600,
+  "total": 90,
+  "stored": 90,
+  "truncated": false,
+  "tail": [
+   "tick 11",
+   "END"
+  ]
+ },
+ "chatty": {
+  "rc": 0,
+  "took_s": 3600,
+  "total": 3533500013,
+  "stored": 268435456,
+  "truncated": true,
+  "tail": [
+   "0000000000035334999 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "END 35335000"
+  ],
+  "lines_reported": 35335000,
+  "expected_total": 3533500013,
+  "no_loss": true
+ },
+ "rss_kb_first": 14564,
+ "rss_kb_max": 24212
+}

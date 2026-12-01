@@ -1,0 +1,83 @@
+
+== 环境
+Linux x86_64
+docker 29.9.3 linux/amd64
+cgroup v1; Ubuntu 24.04.5 LTS; userns=name=seccomp,profile=builtin 
+
+== 第 4 条：停再起之后，系统目录里的文件、工作区、/tmp 都在；后台进程没了
+stop 145 ms, start 143 ms（带 --init；不带时 stop 要等满 10 秒）
+系统目录: sys  工作区: ws  /tmp: tmp
+后台进程: 没了
+
+== 第 2、3 条：出口网关（执行环境加入网关的网络命名空间；网关装规则、答名字）
+网关就绪
+1 解析放行的名字 v16web           : OK 172.18.0.2
+1 连放行的 名字:端口 v16web:8080   : OK hello-web
+3 放行的名字、没放行的端口 :9090   : FAIL [Errno 111] Connection refused
+2 解析没放行的名字 v16web2        : FAIL [Errno -3] Temporary failure in name resolution
+2 按地址直连没放行的主机          : FAIL [Errno 111] Connection refused
+4 直接问容器引擎自带的解析器      : FAIL [Errno 1] Operation not permitted
+4 直接问外面的解析器（按地址）    : FAIL [Errno 1] Operation not permitted
+9 宿主在网桥上的地址（别的服务）  : FAIL [Errno 111] Connection refused
+5 给自己的套接字打放行标记        : FAIL [Errno 1] Operation not permitted
+  本机回环上自己起的服务          : OK
+-- 同一个网络命名空间里、同样的能力集，试着改规则（每一行都该是拒绝）
+Error: Could not process rule: Operation not permitted
+iptables v1.8.13 (nf_tables): Could not fetch rule set generation id: Permission denied (you must be root)
+RTNETLINK answers: Operation not permitted
+RTNETLINK answers: Operation not permitted
+
+== 第 5 条：管理员身份、缩减的能力集，经网关从真的包源装系统包与 pip 包（要公网）
+uid=0 CapEff=00000000000000fb NoNewPrivs=1
+apt-get update rc=0
+Err:3 http://deb.debian.org/debian-security trixie-security InRelease
+Err:2 http://deb.debian.org/debian trixie-updates InRelease
+Err:1 http://deb.debian.org/debian trixie InRelease
+apt-get install curl git rc=100
+E: Unable to locate package curl
+E: Unable to locate package git
+sh: 1: curl: not found
+pip install rc=1
+ERROR: Could not find a version that satisfies the requirement pycryptodome (from versions: none)
+ERROR: No matching distribution found for pycryptodome
+Traceback (most recent call last):
+  File "<string>", line 1, in <module>
+ModuleNotFoundError: No module named 'Crypto'
+sh: 1: curl: not found
+不在名单里的公网站点 example.com: 连不上（对）
+-- 不该做得到的（每一行都该是拒绝）
+mount: /mnt: permission denied.
+mknod: /tmp/blk: Operation not permitted
+unshare: unshare failed: Operation not permitted
+chroot: cannot change root directory to '/': Operation not permitted
+-- 网关记下的被拦目的地
+{ 172.18.0.3 . 53 expires 59m41s880ms, 172.18.0.1 . 18999 expires 59m41s880ms, 172.18.0.2 . 9090 expires 59m41s880ms, 172.18.0.3 . 8080 expires 59m41s880ms } } } 
+-- 网关放行过的地址数（包源背后的地址会有好几个）
+6
+-- 连接跟踪里的字节计数（二期访问账要用）
+1
+udp      17 15 src=127.0.0.1 dst=127.0.0.1 sport=60434 dport=53 packets=1 bytes=71 src=127.0.0.1 dst=127.0.0.1 sport=53 dport=60434 packets=1 bytes=71 mark=0 use=1
+
+== 工作区属主：执行环境里建的文件，会话后端那个用户改不改得动
+docker exec 里的 umask：0000（跟着容器服务的进程走，不一定是 0022）
+-rw-r--r-- 1 0 0 7 Dec  1 17:31 /workspace/env.txt
+sh: 1: cannot create /workspace/env.txt: Permission denied
+另一个用户：改不动
+把属主改回去：975 个文件，8 ms
+改回之后：改得动
+
+== 网关死掉、执行环境还活着：应当断网
+172.18.0.3 8080 连不上（对） [Errno 101] Network is unreachable
+172.18.0.1 18999 连不上（对） [Errno 101] Network is unreachable
+
+== 休眠再唤醒：先起网关再起执行环境
+1 解析放行的名字 v16web           : OK 172.18.0.2
+1 连放行的 名字:端口 v16web:8080   : OK hello-web
+3 放行的名字、没放行的端口 :9090   : FAIL [Errno 111] Connection refused
+
+== 第 8 条（短版，1 分钟）：容器外持续读一条吵的命令和一条安静的命令
+吵的：rc=0 收到 59200011 字节，应收 59200011，一个字节不少
+安静的（中间 55 秒没有任何输出）：rc=0 最后一行 'END'
+读的这个进程内存峰值 14904 （Linux 是 KB，macOS 是字节）
+
+== 完
