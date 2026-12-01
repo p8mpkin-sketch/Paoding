@@ -3,7 +3,7 @@
 import { describe, expect, it } from "vitest";
 import type { ActItem } from "../src/api/activity-types";
 import type { Event } from "../src/api/types";
-import { defaultLevel, defaultOpen, GROUP_MAX, inView, layoutExec, levelOf, liveNode, NODE_H, NODE_W, openAt, panInto, SKELETON_OVER, type XLayout } from "../src/model/execgraph";
+import { defaultLevel, defaultOpen, DETAIL_PAD, DETAIL_ROW, detailKey, detailRows, foldKey, GROUP_MAX, inView, layoutExec, levelOf, liveNode, NODE_H, NODE_W, openAt, panInto, SKELETON_OVER, stepTo, type XLayout } from "../src/model/execgraph";
 import { buildTrace, type ActFeed, type Trace } from "../src/model/trace";
 import { rng } from "./helpers";
 
@@ -89,13 +89,15 @@ function check(tr: Trace, g: XLayout, what: string) {
   expect(new Set(placed).size).toBe(new Set(tr.entries).size);
   for (const s of tr.sessions) {
     const inNodes = g.nodes.filter((n) => n.lease === s.lease).flatMap((n) => n.entries.map((x) => x.key));
-    const own = g.boxes.find((b) => b.id === `b:${s.lease}`)!.entries.map((x) => x.key);
+    // 收起的会话没有框：起止也在那个代表它的节点里
+    const own = (g.boxes.find((b) => b.id === `b:${s.lease}`)?.entries ?? []).map((x) => x.key);
     expect(inNodes, `${what}：次序`).toEqual(s.entries.filter((x) => !own.includes(x.key)).map((x) => x.key));
   }
   // 节点两两不重叠；节点尺寸一致；都在画布里
   for (let i = 0; i < g.nodes.length; i++) {
     const a = g.nodes[i];
-    expect([a.w, a.h]).toEqual([NODE_W, NODE_H]);
+    expect([a.w, a.h]).toEqual([NODE_W, a.detail ? NODE_H + DETAIL_PAD + detailRows(a).length * DETAIL_ROW : NODE_H]);
+    if (a.detail) expect(a.expandable && detailRows(a).length > 0).toBe(true);
     expect(within(a, { x: 0, y: 0, w: g.width, h: g.height }), `${what}：节点在画布里`).toBe(true);
     for (let j = i + 1; j < g.nodes.length; j++) expect(hit(a, g.nodes[j]), `${what}：${a.id} 与 ${g.nodes[j].id} 重叠`).toBe(false);
   }
@@ -103,7 +105,7 @@ function check(tr: Trace, g: XLayout, what: string) {
   const sess = g.boxes.filter((b) => b.type === "session");
   const rounds = g.boxes.filter((b) => b.type === "round");
   for (const n of g.nodes) {
-    if (n.lease === null) { for (const b of sess) expect(hit(n, b), `${what}：${n.id} 压在会话框上`).toBe(false); continue; }
+    if (n.lease === null || n.fold === `b:${n.lease}`) { for (const b of sess) expect(hit(n, b), `${what}：${n.id} 压在会话框上`).toBe(false); continue; }
     const rb = rounds.find((b) => b.lease === n.lease && b.round === n.round)!;
     expect(rb, `${what}：${n.id} 有轮框`).toBeDefined();
     expect(within(n, rb), `${what}：${n.id} 在轮框里`).toBe(true);
@@ -239,6 +241,56 @@ describe("执行图的布局（性质）", () => {
         expect(n.entries.every((x) => x.state !== "now" && x.state !== "bad" && x.state !== "gone" && x.kind !== "human")).toBe(true);
       }
     }
+  });
+
+  it("步展开成一小列、框收成一个节点：随机地开与收，每条记录仍恰好落在一处，不重叠、都在框里；收回去回到原样", () => {
+    let detailed = 0, foldedRounds = 0, foldedSessions = 0;
+    for (let seed = 1; seed <= 200; seed++) {
+      const tr = randomTrace(seed);
+      const r = rng(seed * 104729);
+      const aspect = 0.5 + r() * 2.5;
+      const base = layoutExec(tr, new Set(), aspect);
+      const full = layoutExec(tr, openAt(base, "full"), aspect);
+      // 随机展开一些步的细节（在全部展开的图上，每一步都在）
+      const some = new Set([...openAt(base, "full"), ...full.nodes.filter((n) => n.expandable && r() < 0.4).map((n) => detailKey(n.id))]);
+      const g1 = layoutExec(tr, some, aspect);
+      check(tr, g1, `种子 ${seed} 细节`);
+      for (const n of g1.nodes) expect(n.detail, n.id).toBe(n.expandable && some.has(detailKey(n.id)));
+      detailed += g1.nodes.filter((n) => n.detail).length;
+      // 展开细节不改变有哪些节点、它们的次序与条目
+      expect(g1.nodes.map((n) => [n.id, n.entries.length])).toEqual(full.nodes.map((n) => [n.id, n.entries.length]));
+      // 随机收起一些框（骨架、全部展开两种底子上各来一次）
+      for (const under of [new Set<string>(), some]) {
+        const folds = new Set(base.folds.filter(() => r() < 0.35).map(foldKey));
+        const g2 = layoutExec(tr, new Set([...under, ...folds]), aspect);
+        check(tr, g2, `种子 ${seed} 收框`);
+        expect(g2.folds).toEqual(base.folds);
+        expect([g2.skeletonCount, g2.stepCount, g2.fullCount]).toEqual([base.skeletonCount, base.stepCount, base.fullCount]);
+        for (const id of base.folds) {
+          const node = g2.nodes.find((n) => n.fold === id), box = g2.boxes.find((b) => b.id === id);
+          const sessionFolded = folds.has(foldKey(id.split("#")[0]));
+          if (!id.includes("#")) {
+            // 会话：收了就只有一个节点、没有框，节点里是这个会话的全部条目
+            expect(!!node, id).toBe(folds.has(foldKey(id)));
+            expect(!!box, id).toBe(!folds.has(foldKey(id)));
+            if (node) { expect(node.entries.length).toBe(tr.sessions.find((x) => `b:${x.lease}` === id)!.entries.length); foldedSessions++; }
+          } else if (!sessionFolded) {
+            expect(!!node, id).toBe(folds.has(foldKey(id)));
+            expect(box?.framed, id).toBe(!folds.has(foldKey(id)));
+            if (node) foldedRounds++;
+          } else expect(node).toBeUndefined();          // 会话已经收了，里面的轮不再单独出现
+        }
+        // 在做的、出错的不会因为收框而看不出来：代表它的节点带着那个状态
+        for (const n of g2.nodes.filter((x) => x.fold)) {
+          if (n.entries.some((x) => x.state === "now")) expect(n.state).toBe("now");
+        }
+        // 收回去：回到没收之前
+        expect(layoutExec(tr, new Set([...under]), aspect)).toEqual(under.size ? g1 : base);
+      }
+    }
+    expect(detailed).toBeGreaterThan(500);
+    expect(foldedRounds).toBeGreaterThan(100);
+    expect(foldedSessions).toBeGreaterThan(100);
   });
 
   it("轨迹往后长，前面分好的组不变（只有最后一组在长）", () => {
@@ -383,5 +435,39 @@ describe("执行图的布局（单测）", () => {
     expect(panInto(view, { x: 0, y: 0, w: 2000, h: 48 }).dx).toBe(500);
     expect(inView(view, { x: 0, y: 0, w: 1000, h: 600 })).toBe(true);
     expect(inView(view, { x: 900, y: 100, w: 196, h: 48 })).toBe(false);
+  });
+
+  it("方向键走图：左右按次序、到头不动；上下落在紧邻的那一行里横向最近的节点上，不跳行；Home、End 到头尾", () => {
+    for (let seed = 1; seed <= 40; seed++) {
+      const tr = randomTrace(seed);
+      const base = layoutExec(tr, new Set(), 1.6);
+      // 随机展开几步的调用：节点高矮不一，走法照样成立
+      const r = rng(seed);
+      const open = new Set([...openAt(base, "full"), ...layoutExec(tr, openAt(base, "full"), 1.6).nodes.filter((n) => n.expandable && r() < 0.3).map((n) => detailKey(n.id))]);
+      const g = layoutExec(tr, open, 1.6);
+      const ns = g.nodes;
+      if (ns.length === 0) { expect(stepTo(ns, "x", "ArrowRight")).toBeNull(); continue; }
+      expect(stepTo(ns, ns[0].id, "ArrowLeft")).toBe(ns[0].id);
+      expect(stepTo(ns, ns[ns.length - 1].id, "ArrowRight")).toBe(ns[ns.length - 1].id);
+      expect(stepTo(ns, ns[0].id, "End")).toBe(ns[ns.length - 1].id);
+      expect(stepTo(ns, ns[ns.length - 1].id, "Home")).toBe(ns[0].id);
+      expect(stepTo(ns, "不在图上", "ArrowDown")).toBe(ns[0].id);
+      ns.forEach((a, i) => {
+        if (i + 1 < ns.length) expect(stepTo(ns, a.id, "ArrowRight")).toBe(ns[i + 1].id);
+        if (i > 0) expect(stepTo(ns, a.id, "ArrowLeft")).toBe(ns[i - 1].id);
+        for (const key of ["ArrowDown", "ArrowUp"] as const) {
+          const to = ns.find((n) => n.id === stepTo(ns, a.id, key))!;
+          const gap = (b: typeof a) => (key === "ArrowDown" ? b.y - (a.y + a.h) : a.y - (b.y + b.h));
+          const beyond = ns.filter((b) => gap(b) >= 0);
+          if (beyond.length === 0) { expect(to.id, `${seed} ${a.id} ${key} 到头`).toBe(a.id); return; }
+          // 落在那个方向上、而且没有哪个节点整个夹在两者之间（没跳行）
+          expect(gap(to), `${seed} ${a.id} ${key}`).toBeGreaterThanOrEqual(0);
+          expect(beyond.some((b) => gap(b) + b.h <= gap(to) - NODE_H / 2), `${seed} ${a.id} ${key} 跳行`).toBe(false);
+          // 同一行里没有横向更近的
+          const cx = (b: typeof a) => Math.abs(b.x + b.w / 2 - (a.x + a.w / 2));
+          expect(beyond.filter((b) => Math.abs(gap(b) - gap(to)) < 1).every((b) => cx(b) >= cx(to)), `${seed} ${a.id} ${key} 最近`).toBe(true);
+        }
+      });
+    }
   });
 });
