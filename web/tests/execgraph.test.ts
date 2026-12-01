@@ -3,7 +3,7 @@
 import { describe, expect, it } from "vitest";
 import type { ActItem } from "../src/api/activity-types";
 import type { Event } from "../src/api/types";
-import { defaultLevel, defaultOpen, DETAIL_PAD, DETAIL_ROW, detailKey, detailRows, foldKey, GROUP_MAX, inView, layoutExec, levelOf, liveNode, NODE_H, NODE_W, openAt, panInto, SKELETON_OVER, stepTo, type XLayout } from "../src/model/execgraph";
+import { defaultLevel, defaultOpen, DETAIL_PAD, DETAIL_ROW, detailKey, detailRows, foldKey, GROUP_MAX, inView, layoutExec, levelOf, liveNode, NODE_H, NODE_W, openAt, panInto, SKELETON_OVER, type XLayout } from "../src/model/execgraph";
 import { buildTrace, type ActFeed, type Trace } from "../src/model/trace";
 import { rng } from "./helpers";
 
@@ -411,39 +411,5 @@ describe("执行图的布局（单测）", () => {
     expect(panInto(view, { x: 0, y: 0, w: 2000, h: 48 }).dx).toBe(500);
     expect(inView(view, { x: 0, y: 0, w: 1000, h: 600 })).toBe(true);
     expect(inView(view, { x: 900, y: 100, w: 196, h: 48 })).toBe(false);
-  });
-
-  it("方向键走图：左右按次序、到头不动；上下落在紧邻的那一行里横向最近的节点上，不跳行；Home、End 到头尾", () => {
-    for (let seed = 1; seed <= 40; seed++) {
-      const tr = randomTrace(seed);
-      const base = layoutExec(tr, new Set(), 1.6);
-      // 随机展开几步的调用：节点高矮不一，走法照样成立
-      const r = rng(seed);
-      const open = new Set([...openAt(base, "full"), ...layoutExec(tr, openAt(base, "full"), 1.6).nodes.filter((n) => n.expandable && r() < 0.3).map((n) => detailKey(n.id))]);
-      const g = layoutExec(tr, open, 1.6);
-      const ns = g.nodes;
-      if (ns.length === 0) { expect(stepTo(ns, "x", "ArrowRight")).toBeNull(); continue; }
-      expect(stepTo(ns, ns[0].id, "ArrowLeft")).toBe(ns[0].id);
-      expect(stepTo(ns, ns[ns.length - 1].id, "ArrowRight")).toBe(ns[ns.length - 1].id);
-      expect(stepTo(ns, ns[0].id, "End")).toBe(ns[ns.length - 1].id);
-      expect(stepTo(ns, ns[ns.length - 1].id, "Home")).toBe(ns[0].id);
-      expect(stepTo(ns, "不在图上", "ArrowDown")).toBe(ns[0].id);
-      ns.forEach((a, i) => {
-        if (i + 1 < ns.length) expect(stepTo(ns, a.id, "ArrowRight")).toBe(ns[i + 1].id);
-        if (i > 0) expect(stepTo(ns, a.id, "ArrowLeft")).toBe(ns[i - 1].id);
-        for (const key of ["ArrowDown", "ArrowUp"] as const) {
-          const to = ns.find((n) => n.id === stepTo(ns, a.id, key))!;
-          const gap = (b: typeof a) => (key === "ArrowDown" ? b.y - (a.y + a.h) : a.y - (b.y + b.h));
-          const beyond = ns.filter((b) => gap(b) >= 0);
-          if (beyond.length === 0) { expect(to.id, `${seed} ${a.id} ${key} 到头`).toBe(a.id); return; }
-          // 落在那个方向上、而且没有哪个节点整个夹在两者之间（没跳行）
-          expect(gap(to), `${seed} ${a.id} ${key}`).toBeGreaterThanOrEqual(0);
-          expect(beyond.some((b) => gap(b) + b.h <= gap(to) - NODE_H / 2), `${seed} ${a.id} ${key} 跳行`).toBe(false);
-          // 同一行里没有横向更近的
-          const cx = (b: typeof a) => Math.abs(b.x + b.w / 2 - (a.x + a.w / 2));
-          expect(beyond.filter((b) => Math.abs(gap(b) - gap(to)) < 1).every((b) => cx(b) >= cx(to)), `${seed} ${a.id} ${key} 最近`).toBe(true);
-        }
-      });
-    }
   });
 });

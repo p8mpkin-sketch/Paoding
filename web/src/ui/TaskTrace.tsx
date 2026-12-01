@@ -136,7 +136,7 @@ const KIND_ICON: Record<string, LucideIcon> = {
 };
 const STATE_WORD: Record<string, string> = { now: "进行中", ok: "成功", bad: "出错", gone: "没等到结果" };
 
-type Handlers = { onEvidence: (id: string) => void; onScope?: (requestId: string) => void; pendingScope: Set<string>; /** 回到“过程”工作记录里这一条所在的段落。 */ onStory?: (key: string) => void; /** 到“结构”的执行图上看这一条所在的节点。 */ onGraph?: (key: string) => void };
+type Handlers = { onEvidence: (id: string) => void; onScope?: (requestId: string) => void; pendingScope: Set<string>; /** 回到“过程”工作记录里这一条所在的段落。 */ onStory?: (key: string) => void };
 
 /** 一条的完整正文：命令全文与输出、思考全文、模型调用的各项用量。过程里点开一行、执行图的检视都用这一份。 */
 export function EntryBody({ x, h }: { x: Entry; h: Handlers }) {
@@ -293,7 +293,7 @@ export function Row({ x, t0, h, sel, open, onSel, onToggle }: RowProps) {
         <Meta x={x} h={h} />
         <button type="button" className="tr-chev" aria-expanded={open} aria-label={open ? "收起这一条" : "展开这一条"} data-action="row-toggle" onClick={(e) => { e.stopPropagation(); onSel(); onToggle(); }}><ChevronRight aria-hidden="true" /></button>
       </div>
-      {open && <div className="tr-detail" data-row-detail><EntryBody x={x} h={h} />{h.onStory && <button type="button" className="k-link tr-to-story" data-action="trace-to-story" onClick={() => h.onStory!(x.key)}>在过程里看这一段</button>}{h.onGraph && <button type="button" className="k-link tr-to-story" data-action="trace-to-graph" onClick={() => h.onGraph!(x.key)}>在执行图上看这一步</button>}</div>}
+      {open && <div className="tr-detail" data-row-detail><EntryBody x={x} h={h} />{h.onStory && <button type="button" className="k-link tr-to-story" data-action="trace-to-story" onClick={() => h.onStory!(x.key)}>在过程里看这一段</button>}</div>}
     </li>
   );
 }
@@ -345,7 +345,7 @@ function SessionHead({ g, t0 }: { g: SessionGroup; t0: number }) {
   );
 }
 
-export function TaskTrace({ data, vm, seq, live, filter, onFilter, focus, onScope, onStory, onGraph }: {
+export function TaskTrace({ data, vm, seq, live, filter, onFilter, focus, onScope, onStory }: {
   data: TraceData; vm: ViewModel; seq: number; live: boolean;
   filter: Filter; onFilter: (f: Filter) => void;
   /** 从执行图“在过程里定位”过来的条目。 */
@@ -353,7 +353,6 @@ export function TaskTrace({ data, vm, seq, live, filter, onFilter, focus, onScop
   onScope?: (requestId: string) => void;
   /** 回到“过程”的工作记录。 */
   onStory?: (key: string) => void;
-  onGraph?: (key: string) => void;
 }) {
   const { trace, error, actErrors, t0 } = data;
   const [q, setQ] = useState("");
@@ -368,7 +367,7 @@ export function TaskTrace({ data, vm, seq, live, filter, onFilter, focus, onScop
   const listRef = useRef<HTMLOListElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const pendingScope = useMemo(() => new Set(vm.todo.filter((t) => t.why === "scope_request").map((t) => t.target)), [vm.todo]);
-  const h: Handlers = { onEvidence: setEv, onScope, pendingScope, onStory, onGraph };
+  const h: Handlers = { onEvidence: setEv, onScope, pendingScope, onStory };
 
   const brief = (x: Entry) => detail || !(x.kind === "think" || x.kind === "turn" || x.kind === "cost" || x.kind === "end");
   const shown = (x: Entry) => brief(x) && matches(x, filter, q.trim(), lease);

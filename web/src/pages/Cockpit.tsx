@@ -279,7 +279,7 @@ function CockpitView({ session, pid, asOf, node }: { session: ProblemSession; pi
             </nav>
           )}
           {cur === "struct" && sview === "exec" && <ExecGraph data={tr} vm={vm} seq={vm.seq} live={live && asOf === null} onLocate={locate} focus={graphFocus} />}
-          {cur === "struct" && sview === "trace" && <TaskTrace data={tr} vm={vm} seq={vm.seq} live={live && asOf === null} filter={filter} onFilter={setFilter} focus={focus} onScope={openScope} onStory={toStory} onGraph={toGraph} />}
+          {cur === "struct" && sview === "trace" && <TaskTrace data={tr} vm={vm} seq={vm.seq} live={live && asOf === null} filter={filter} onFilter={setFilter} focus={focus} onScope={openScope} onStory={toStory} />}
           {cur === "struct" && sview === "reason" && (
             <div className="tk-struct">
               <div className="main">
