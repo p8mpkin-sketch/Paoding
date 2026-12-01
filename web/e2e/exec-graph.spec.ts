@@ -298,6 +298,44 @@ test.describe("第一次打开（没有“留在页内”的记号）", () => {
     await expect(g).toHaveAttribute("data-full", "true");
   });
 
+  test("Esc 一次只关最上面的一层：检视抽屉开着只关抽屉、图例开着只关图例，仍然铺满、不记；没有可关的才退出铺满、才记“留在页内”", async ({ page }) => {
+    // cz 2026-12-01 实测到的坑：铺满里开着检视按 Esc，结果退出了铺满并把以后的缺省都改了，抽屉却没关
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.goto("/p/demo-10");
+    await expect(page.locator("[data-conn-label]")).toHaveText("实时");
+    await page.locator('[data-task-tab="struct"]').click();
+    const g = page.locator("[data-exec-graph]");
+    await expect(g).toHaveAttribute("data-full", "true");
+    const stays = () => page.evaluate(() => localStorage.getItem("paoding.exec_graph.stay_in_page"));
+    await page.locator("[data-exec-graph] [data-node]").nth(3).click();
+    await expect(page.locator("[data-exec-inspect]")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.locator("[data-exec-inspect]")).toBeHidden();
+    await expect(g).toHaveAttribute("data-full", "true");
+    expect(await stays()).toBeNull();
+    // 图例与检视都开着：先图例，再检视，再铺满
+    await page.locator("[data-exec-graph] [data-node]").nth(3).click();
+    await page.locator(".xg-legend summary").click();
+    await expect(page.locator(".xg-legend-b")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.locator(".xg-legend-b")).toBeHidden();
+    await expect(page.locator("[data-exec-inspect]")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.locator("[data-exec-inspect]")).toBeHidden();
+    await expect(g).toHaveAttribute("data-full", "true");
+    expect(await stays()).toBeNull();
+    await page.keyboard.press("Escape");
+    await expect(g).toHaveAttribute("data-full", "false");
+    expect(await stays()).toBe("1");
+    // 页内：Esc 也关检视；再按没有东西可关，什么都不变
+    await page.locator("[data-exec-graph] [data-node]").nth(3).click();
+    await expect(page.locator("[data-exec-inspect]")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.locator("[data-exec-inspect]")).toBeHidden();
+    await page.keyboard.press("Escape");
+    await expect(g).toHaveAttribute("data-full", "false");
+  });
+
   test("页内放得下一张读得清的图、画布也够高（1920×1080）就留在页内，不盖住页面", async ({ page }) => {
     await page.setViewportSize({ width: 1920, height: 1080 });
     await page.goto("/p/demo-10");
@@ -357,3 +395,27 @@ test("适应窗口每个时刻都重算：第一次打开、进全屏、窗口�
   await page.locator('[data-action="xg-fit"]').click();
   await expectFitted(page, "点适应窗口");
 });
+
+test.describe("触屏手机第一次打开", () => {
+  test.use({ storageState: { cookies: [], origins: [] }, viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+
+  test("铺满时“退出全屏”排在工具栏最前面、整个在屏幕里；触屏没有 Esc 键，钮上不写这两个字；点它回到页内，输入条露出来", async ({ page }) => {
+    await page.goto("/p/demo-10");
+    await expect(page.locator("[data-conn-label]")).toHaveText("实时");
+    await page.locator('[data-task-tab="struct"]').tap();
+    const g = page.locator("[data-exec-graph]");
+    await expect(g).toHaveAttribute("data-full", "true");
+    const exit = page.locator('[data-action="xg-full"]');
+    await expect(exit).toContainText("退出全屏");
+    await expect(exit.locator(".xg-kbd")).toBeHidden();
+    const [b] = await rects(page, '[data-action="xg-full"]');
+    const others = await rects(page, ".xg-bar button:not([data-action=\"xg-full\"]), .xg-bar summary");
+    expect(others.every((o) => o.y > b.y - 1 && (o.y > b.y + 1 || o.x > b.x)), "排在最前").toBe(true);
+    expect(b.x >= 0 && b.x + b.w <= 390 && b.y >= 0 && b.h >= 24).toBe(true);
+    await exit.tap();
+    await expect(g).toHaveAttribute("data-full", "false");
+    await page.locator("#tk-dock-in").tap();                           // 没有东西盖着它，点得到
+    await expect(page.locator("#tk-dock-in")).toBeFocused();
+  });
+});
+
