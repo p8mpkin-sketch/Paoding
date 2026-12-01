@@ -3,6 +3,8 @@
 //   「段」：model/groups.ts 的连续同类组（与执行轨迹同一个键、同一批成员）；
 //   「步」：一次模型调用连同它发起的工具调用。
 // 组展开是它里面的段与步，段展开是它的各步。一行排不下就换到下一行。
+// 再往细一层：一步可以展开成一小列（节点变高），模型调用在上，它发起的工具调用与登记的文件叠在下面。
+// 往粗一层：轮框、会话框可以各自收成一个带合计的节点。
 // 输入轨迹、哪些组与段展开了、画布的宽高比；输出每个节点、每个框的坐标与连线的路径。
 // 不依赖界面，不读时钟；同样的输入得到同样的图。
 //
@@ -31,6 +33,11 @@ export const SKELETON_OVER = 40;
 export const GROUP_MAX = 12;
 
 export const NODE_W = 184, NODE_H = 48;
+/** 展开的一步里，每个工具调用、每个文件占一行的高度，以及这一列上下的留白。 */
+export const DETAIL_ROW = 22, DETAIL_PAD = 8;
+/** 展开状态里的键：步的细节是 "x:" 加步的 id；收起的框是 "fold:" 加框的 id。组与段直接用它们自己的键。 */
+export const detailKey = (id: string): string => `x:${id}`;
+export const foldKey = (boxId: string): string => `fold:${boxId}`;
 const GAP_X = 16, GAP_Y = 24;
 /** 轮框：四周留白与框头。 */
 const R_PAD = 8, R_HEAD = 24;
@@ -45,7 +52,7 @@ export type XState = "now" | "bad" | "warn" | "you" | "need" | "done" | "end" | 
 export type XNode = {
   /** 组："g:" 加首个条目的 key；段：与执行轨迹同一个键（"run:" 加首个调用的 key）；步："s:" 加首个条目的 key。 */
   id: string;
-  type: "group" | "run" | "step";
+  type: "group" | "run" | "step" | "fold";
   x: number; y: number; w: number; h: number;
   /** 这个节点里的全部条目，原次序。 */
   entries: Entry[];
@@ -62,6 +69,11 @@ export type XNode = {
   groupHead: boolean;
   /** 组（或所属的组）一共几步。 */
   steps: number;
+  /** 这一步能不能展开成一小列（有工具调用或登记的文件）；展开了没有。展开的节点更高。 */
+  expandable: boolean;
+  detail: boolean;
+  /** 收起的框：它代表的那个框的 id（"b:<lease>" 或 "b:<lease>#<n>"）。 */
+  fold: string | null;
   state: XState;
   flags: Flag[];
   lease: string | null;
@@ -89,6 +101,8 @@ export type XLayout = {
   runs: string[];
   /** 图里所有的组（不论展开与否），按出现次序。 */
   groups: string[];
+  /** 可以收起的框（会话框、有框线的轮框）的 id，不论收没收，按出现次序。 */
+  folds: string[];
   /** 三层各有多少个节点（定缺省、写工具栏用）：骨架（组都收着）、展开到步（组展开、段收着）、全部展开。 */
   skeletonCount: number;
   stepCount: number;
@@ -150,12 +164,24 @@ function stateOf(entries: readonly Entry[], flags: readonly Flag[]): XState {
   return "idle";
 }
 
-type Draft = Omit<XNode, "x" | "y" | "w" | "h">;
+type Draft = Omit<XNode, "x" | "y" | "w">;
+
+/** 一步展开后列出的行：它发起的工具调用，以及跟着登记的文件。 */
+export function detailRows(n: Pick<XNode, "entries" | "calls">): Entry[] {
+  return n.entries.filter((x) => n.calls.includes(x) || x.kind === "file");
+}
 
 function draft(type: XNode["type"], id: string, entries: Entry[], calls: Entry[], sig: string | null, lease: string | null, round: number | null, run: string | null = null, runHead = false, runCalls = 0): Draft {
   const flags = [...new Set(entries.flatMap(flagsOf))];
   const timed = calls.filter((c) => c.dur !== null && c.dur !== undefined);
-  return { id, type, entries, calls, sig, run, runHead, runCalls, group: null, groupHead: false, steps: 0, state: stateOf(entries, flags), flags, lease, round, dur: timed.length ? timed.reduce((a, c) => a + (c.dur ?? 0), 0) : null };
+  const expandable = type === "step" && detailRows({ entries, calls }).length > 0;
+  return { id, type, h: NODE_H, entries, calls, sig, run, runHead, runCalls, group: null, groupHead: false, steps: 0, expandable, detail: false, fold: null, state: stateOf(entries, flags), flags, lease, round, dur: timed.length ? timed.reduce((a, c) => a + (c.dur ?? 0), 0) : null };
+}
+
+/** 展开了细节的步：节点变高。 */
+function withDetail(d: Draft, open: ReadonlySet<string>): Draft {
+  if (!d.expandable || !open.has(detailKey(d.id))) return d;
+  return { ...d, detail: true, h: NODE_H + DETAIL_PAD + detailRows(d).length * DETAIL_ROW };
 }
 
 const unitItems = (u: Unit<Entry>): Entry[] => (u.type === "run" ? u.run.items : itemsOf(u));
@@ -195,7 +221,7 @@ export function runKey(u: Extract<Unit<Entry>, { type: "run" }>): string {
   return `run:${u.run.calls[0].key}`;
 }
 
-type Tally = { runs: string[]; groups: string[]; skeleton: number; step: number; full: number };
+type Tally = { runs: string[]; groups: string[]; folds: string[]; skeleton: number; step: number; full: number };
 
 /** 一串单元 → 节点：先分组；组收着是一个节点，展开是它里面的段与步。 */
 function draftsOf(units: readonly Unit<Entry>[], open: ReadonlySet<string>, lease: string | null, round: number | null, tally: Tally): Draft[] {
@@ -237,15 +263,15 @@ function unitDrafts(units: readonly Unit<Entry>[], open: ReadonlySet<string>, le
     if (!open.has(key)) { out.push(draft("run", key, u.run.items, u.run.calls, u.run.sig, lease, round)); continue; }
     u.run.steps.forEach((s, i) => out.push(draft("step", `s:${s.items[0].key}`, s.items, s.calls, u.run.sig, lease, round, key, i === 0, u.run.calls.length)));
   }
-  return out;
+  return out.map((d) => withDetail(d, open));
 }
 
 type RoundPlan = { n: number; framed: boolean; drafts: Draft[] };
-type SessionPlan = { g: SessionGroup; own: Entry[]; rounds: RoundPlan[] };
+type SessionPlan = { g: SessionGroup; own: Entry[]; rounds: RoundPlan[]; folded: Draft | null };
 type TopPlan = { type: "node"; d: Draft } | { type: "stack"; sessions: SessionPlan[] };
 
 function plan(trace: Trace, open: ReadonlySet<string>): { top: TopPlan[]; tally: Tally } {
-  const tally: Tally = { runs: [], groups: [], skeleton: 0, step: 0, full: 0 };
+  const tally: Tally = { runs: [], groups: [], folds: [], skeleton: 0, step: 0, full: 0 };
   const top: TopPlan[] = [];
   let stackEnd: number | null = 0;
   for (const b of trace.blocks) {
@@ -256,11 +282,22 @@ function plan(trace: Trace, open: ReadonlySet<string>): { top: TopPlan[]; tally:
     }
     const g = b.group;
     const own = g.entries.filter((x) => x.kind === "session" && x.lease === g.lease);
-    const rounds: RoundPlan[] = g.rounds.map((r) => ({
-      n: r.n, framed: r.n > 0,
-      drafts: draftsOf(group(r.entries.filter((x) => !(x.kind === "session" && x.lease === g.lease)), entryAtom), open, g.lease, r.n, tally),
-    })).filter((r) => r.drafts.length > 0);
-    const sp: SessionPlan = { g, own, rounds };
+    const sid = `b:${g.lease}`;
+    tally.folds.push(sid);
+    const rounds: RoundPlan[] = g.rounds.map((r) => {
+      const mine = r.entries.filter((x) => !(x.kind === "session" && x.lease === g.lease));
+      // 不论收没收都排一遍里面的节点（各层的节点数、组与段的名单不随收起变）
+      const drafts = draftsOf(group(mine, entryAtom), open, g.lease, r.n, tally);
+      const rid = `${sid}#${r.n}`;
+      if (r.n > 0 && drafts.length > 0) tally.folds.push(rid);
+      if (r.n > 0 && drafts.length > 0 && open.has(foldKey(rid))) {
+        const d = draft("fold", `f:${g.lease}#${r.n}`, mine, mine.filter((x) => x.kind === "call"), null, g.lease, r.n);
+        return { n: r.n, framed: false, drafts: [{ ...d, fold: rid }] };
+      }
+      return { n: r.n, framed: r.n > 0, drafts };
+    }).filter((r) => r.drafts.length > 0);
+    const folded = open.has(foldKey(sid)) ? { ...draft("fold", `f:${g.lease}`, g.entries, g.entries.filter((x) => x.kind === "call"), null, g.lease, null), fold: sid } : null;
+    const sp: SessionPlan = { g, own, rounds, folded };
     const last = top[top.length - 1];
     // 与上一个会话在时间上重叠（它还没结束这个就起了）：叠在同一列
     if (last?.type === "stack" && (stackEnd === null || g.start < stackEnd)) {
@@ -280,10 +317,11 @@ function place(top: readonly TopPlan[], perRow: number, aspect: number): Pick<XL
 
   // 自下而上量尺寸
   const measured = top.map((t) => {
-    if (t.type === "node") return { t, size: nodeSize, sessions: [] as { sp: SessionPlan; size: Size; rf: Flow; rounds: { r: RoundPlan; size: Size; uf: Flow }[] }[] };
+    if (t.type === "node") return { t, size: { w: NODE_W, h: t.d.h }, sessions: [] as { sp: SessionPlan; size: Size; rf: Flow; rounds: { r: RoundPlan; size: Size; uf: Flow }[] }[] };
     const sessions = t.sessions.map((sp) => {
+      if (sp.folded) return { sp, size: nodeSize, rf: flow([], 0, 0, 0), rounds: [] };
       const rounds = sp.rounds.map((r) => {
-        const uf = flow(r.drafts.map(() => nodeSize), cell, GAP_X, GAP_Y);
+        const uf = flow(r.drafts.map((d) => ({ w: NODE_W, h: d.h })), cell, GAP_X, GAP_Y);
         const size = r.framed ? { w: uf.w + R_PAD * 2, h: uf.h + R_PAD * 2 + R_HEAD } : { w: uf.w, h: uf.h };
         return { r, size, uf };
       });
@@ -307,10 +345,11 @@ function place(top: readonly TopPlan[], perRow: number, aspect: number): Pick<XL
   measured.forEach((m, i) => {
     const p = tf.pos[i];
     const ox = MARGIN + p.x, oy = MARGIN + p.y;
-    if (m.t.type === "node") { nodes.push({ ...m.t.d, x: ox, y: oy, w: NODE_W, h: NODE_H }); return; }
+    if (m.t.type === "node") { nodes.push({ ...m.t.d, x: ox, y: oy, w: NODE_W }); return; }
     let sy = oy;
     for (const s of m.sessions) {
       const lease = s.sp.g.lease;
+      if (s.sp.folded) { nodes.push({ ...s.sp.folded, x: ox, y: sy, w: NODE_W }); sy += s.size.h + STACK_GAP; continue; }
       boxes.push({ id: `b:${lease}`, type: "session", x: ox, y: sy, w: s.size.w, h: s.size.h, lease, round: null, framed: true, entries: s.sp.own });
       const rx0 = ox + S_PAD, ry0 = sy + S_HEAD + S_PAD;
       wires.push(...wiresOf(`r:${lease}`, s.rf, rx0, ry0, GAP_Y));
@@ -320,7 +359,7 @@ function place(top: readonly TopPlan[], perRow: number, aspect: number): Pick<XL
         boxes.push({ id: `b:${lease}#${r.r.n}`, type: "round", x: bx, y: by, w: r.size.w, h: r.size.h, lease, round: r.r.n, framed: r.r.framed, entries: [] });
         const ux0 = bx + (r.r.framed ? R_PAD : 0), uy0 = by + (r.r.framed ? R_PAD + R_HEAD : 0);
         wires.push(...wiresOf(`u:${lease}#${r.r.n}`, r.uf, ux0, uy0, GAP_Y));
-        r.r.drafts.forEach((d, di) => { const up = r.uf.pos[di]; nodes.push({ ...d, x: ux0 + up.x, y: uy0 + up.y, w: NODE_W, h: NODE_H }); });
+        r.r.drafts.forEach((d, di) => { const up = r.uf.pos[di]; nodes.push({ ...d, x: ux0 + up.x, y: uy0 + up.y, w: NODE_W }); });
       });
       sy += s.size.h + STACK_GAP;
     }
@@ -329,7 +368,7 @@ function place(top: readonly TopPlan[], perRow: number, aspect: number): Pick<XL
 }
 
 /**
- * 排出整张图。open：展开了的段（键）；aspect：画布的宽高比（宽除以高）。
+ * 排出整张图。open：展开状态（展开了的组与段的键、展开了细节的步的 detailKey、收起的框的 foldKey）；aspect：画布的宽高比（宽除以高）。
  * perRow 不给时自己挑：让整张图缩进这个宽高比的窗口后节点最大。
  */
 export function layoutExec(trace: Trace, open: ReadonlySet<string>, aspect: number, perRow?: number): XLayout {
@@ -347,7 +386,7 @@ export function layoutExec(trace: Trace, open: ReadonlySet<string>, aspect: numb
     }
   }
   const maxDur = Math.max(0, ...best.nodes.map((n) => n.dur ?? 0));
-  return { ...best, perRow: k, runs: tally.runs, groups: tally.groups, skeletonCount: tally.skeleton, stepCount: tally.step, fullCount: tally.full, maxDur };
+  return { ...best, perRow: k, runs: tally.runs, groups: tally.groups, folds: tally.folds, skeletonCount: tally.skeleton, stepCount: tally.step, fullCount: tally.full, maxDur };
 }
 
 /** 三层：骨架（组都收着）、展开到步（组展开、段收着）、全部展开。 */
