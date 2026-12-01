@@ -1,6 +1,7 @@
 // 浏览器里的驾驶舱、审批卡、时间轴回放与窄屏（P2-2）。后端是假后端（e2e/server.ts），剧本由测试推进。
 import { expect, test, type Page } from "@playwright/test";
 import { KAITI } from "../mock/kaiti";
+import { WIDEN_PID, widenTask } from "./widen-task";
 
 const TOKEN = "mock-human-token";
 
@@ -296,6 +297,22 @@ test("运行时扩权：横幅点开扩权卡，批准后横幅的数字减一�
   await card.locator('[data-action="approve"]').click();
   await expect(banner).toContainText("等你批准访问 1 个地址");
   await expect(page.locator('.tick[data-tick="S"]')).toHaveCount(before + 1);
+});
+
+test("扩权卡：把申请的端口改成一段端口再批准，右栏“可以访问”里是批成的那一段", async ({ page, request }) => {
+  await widenTask(request);
+  await openCockpit(page, WIDEN_PID);
+  await page.locator('[data-banner="scope"]').click();
+  const card = page.locator('[data-card="scope"]');
+  await expect(card.locator("[data-widen] legend")).toContainText("svc.lab");
+  await card.locator('[data-widen-mode="span"]').check();
+  await expect(card.locator('[data-action="approve"]')).toBeDisabled(); // 后一格还没填
+  await card.locator("[data-widen-lo]").fill("30000");
+  await card.locator("[data-widen-hi]").fill("32767");
+  await expect(card.locator("[data-widen-note]")).toContainText("svc.lab:30000-32767");
+  await card.locator('[data-action="approve"]').click();
+  await expect(page.locator("[data-rail-scope]")).toContainText("svc.lab:30000-32767");
+  await expect(page.locator('[data-banner="scope"]')).toHaveCount(0);
 });
 
 test("任务列表：删除进回收站，30 天内可恢复；账不动", async ({ page }) => {
