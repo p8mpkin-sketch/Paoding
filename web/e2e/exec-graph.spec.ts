@@ -243,3 +243,117 @@ test("验收：同规模示例 1440×900 第一次打开，骨架不超过 30 �
   await page.locator('[data-action="xg-fold-all"]').click();
   await expect(g).toHaveAttribute("data-nodes", String(skeleton));
 });
+
+// ── 适应窗口与铺满 ──
+/** 图的外沿（所有节点与会话框合起来）到画布四边的距离。 */
+const margins = (page: Page) => page.evaluate(() => {
+  const st = document.querySelector(".xg-stage")!.getBoundingClientRect();
+  const rs = [...document.querySelectorAll("[data-exec-graph] [data-node], [data-exec-graph] .xg-box.session")].map((e) => e.getBoundingClientRect());
+  return { l: Math.min(...rs.map((r) => r.left)) - st.left, r: st.right - Math.max(...rs.map((r) => r.right)), t: Math.min(...rs.map((r) => r.top)) - st.top, b: st.bottom - Math.max(...rs.map((r) => r.bottom)), w: st.width, h: st.height };
+});
+/** 适应好了：不出界；左右、上下各自对称（居中）；至少一个方向撑到了边（或者已经放到了适应的上限 1.25 倍）。 */
+async function expectFitted(page: Page, what: string) {
+  await expect.poll(async () => {
+    const m = await margins(page), z = (await view(page)).zoom;
+    const inside = m.l >= 0 && m.r >= 0 && m.t >= 0 && m.b >= 0;
+    const centred = Math.abs(m.l - m.r) <= 12 && Math.abs(m.t - m.b) <= 12;
+    const filled = z >= 1.24 || Math.min(m.l, m.r) <= m.w * 0.04 + 4 || Math.min(m.t, m.b) <= m.h * 0.04 + 4;
+    return inside && centred && filled ? "ok" : `${what} ${JSON.stringify({ ...m, z })}`;
+  }).toBe("ok");
+}
+
+test.describe("第一次打开（没有“留在页内”的记号）", () => {
+  test.use({ storageState: { cookies: [], origins: [] } });
+
+  test("验收：1280×720 第一次打开骨架，画布铺满窗口、占窗口高度三分之二以上，适应后不低于 0.8 倍，图居中不出界；Esc 回到页内并记住，再点全屏又记回来", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.goto("/p/demo-10");
+    await expect(page.locator("[data-conn-label]")).toHaveText("实时");
+    await page.locator('[data-task-tab="struct"]').click();
+    const g = page.locator("[data-exec-graph]");
+    await expect(g).toHaveAttribute("data-full", "true");
+    await expect(g).toHaveAttribute("data-level", "skeleton");
+    expect(Number(await g.getAttribute("data-nodes"))).toBeLessThanOrEqual(30);
+    await expectFitted(page, "铺满");
+    expect((await view(page)).zoom).toBeGreaterThanOrEqual(0.8);
+    expect((await stageOf(page)).h).toBeGreaterThanOrEqual(720 * 2 / 3);
+    // 退出的钮看得见，写着 Esc
+    await expect(page.locator('[data-action="xg-full"]')).toContainText("退出全屏");
+    await expect(page.locator('[data-action="xg-full"]')).toContainText("Esc");
+    expect(await page.locator('[data-action="xg-full"]').evaluate((e) => { const c = getComputedStyle(e); return c.color !== c.backgroundColor; }), "退出的钮字与底不同色").toBe(true);
+    await page.keyboard.press("Escape");
+    await expect(g).toHaveAttribute("data-full", "false");
+    await expectFitted(page, "回到页内");
+    // 记住了：刷新后再打开，留在页内
+    await page.reload();
+    await page.locator('[data-task-tab="struct"]').click();
+    await expect(page.locator("[data-exec-graph] [data-node]").first()).toBeVisible();
+    await page.waitForTimeout(500);
+    await expect(g).toHaveAttribute("data-full", "false");
+    // 自己点全屏：下次又缺省铺满
+    await page.locator('[data-action="xg-full"]').click();
+    await expect(g).toHaveAttribute("data-full", "true");
+    await page.reload();
+    await page.locator('[data-task-tab="struct"]').click();
+    await expect(g).toHaveAttribute("data-full", "true");
+  });
+
+  test("页内放得下一张读得清的图、画布也够高（1920×1080）就留在页内，不盖住页面", async ({ page }) => {
+    await page.setViewportSize({ width: 1920, height: 1080 });
+    await page.goto("/p/demo-10");
+    await expect(page.locator("[data-conn-label]")).toHaveText("实时");
+    await page.locator('[data-task-tab="struct"]').click();
+    await expect(page.locator("[data-exec-graph] [data-node]").first()).toBeVisible();
+    await page.waitForTimeout(500);
+    await expect(page.locator("[data-exec-graph]")).toHaveAttribute("data-full", "false");
+    expect((await view(page)).zoom).toBeGreaterThanOrEqual(0.8);
+    expect((await stageOf(page)).h).toBeGreaterThanOrEqual(1080 * 2 / 3);
+    await expectFitted(page, "页内");
+  });
+
+  test("手机第一次打开也铺满；从过程里“在执行图里看”跳过来，铺满着选中那个节点", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto("/p/demo-10");
+    await expect(page.locator("[data-conn-label]")).toHaveText("实时");
+    await page.locator('[data-task-tab="steps"]').click();
+    const to = page.locator('[data-story] [data-action="story-to-graph"]').nth(3);
+    await to.scrollIntoViewIfNeeded();
+    await to.click();
+    const g = page.locator("[data-exec-graph]");
+    await expect(g).toHaveAttribute("data-full", "true");
+    await expect(g).toHaveAttribute("data-inspect", "node");
+    expect((await stageOf(page)).h).toBeGreaterThanOrEqual(844 * 2 / 3);
+    expect(await pageWider(page)).toBeLessThanOrEqual(0);
+  });
+});
+
+test("适应窗口每个时刻都重算：第一次打开、进全屏、窗口变大变小、退出全屏、点“适应窗口”，图都居中、不出界、撑到边；用户动过之后窗口再变不挪", async ({ page }) => {
+  // cz 2026-12-01 量到的：1280×720 进全屏后图只占上面一半、右边空着，倍数没变——窗口变了而每行个数没变时没有重算
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await openGraph(page);
+  await expectFitted(page, "第一次打开");
+  const z0 = (await view(page)).zoom;
+  await page.locator('[data-action="xg-full"]').click();
+  await expectFitted(page, "进全屏");
+  const z1 = (await view(page)).zoom;
+  expect(z1).toBeGreaterThan(z0 * 1.3);                              // 画布大了一截，图跟着大
+  for (const [w, h] of [[1600, 900], [1100, 700], [900, 900], [1280, 720]] as const) {
+    await page.setViewportSize({ width: w, height: h });
+    await expectFitted(page, `全屏 ${w}×${h}`);
+  }
+  expect(Math.abs((await view(page)).zoom - z1)).toBeLessThan(0.02);  // 回到原来的窗口，回到原来的倍数
+  await page.keyboard.press("Escape");
+  await expectFitted(page, "退出全屏");
+  await page.setViewportSize({ width: 1500, height: 950 });
+  await expectFitted(page, "页内窗口变大");
+  // 用户动过（放大）之后，窗口再变也不重排、不挪
+  await page.locator('[data-action="xg-zoom-in"]').click();
+  await page.waitForTimeout(300);
+  const v = await view(page);
+  await page.setViewportSize({ width: 1400, height: 900 });
+  await page.waitForTimeout(400);
+  expect(await view(page)).toEqual(v);
+  // 点“适应窗口”：按现在的窗口重算
+  await page.locator('[data-action="xg-fit"]').click();
+  await expectFitted(page, "点适应窗口");
+});

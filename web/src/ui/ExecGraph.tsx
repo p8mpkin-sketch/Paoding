@@ -27,6 +27,15 @@ const mmss = (ms: number) => { const s = Math.max(0, Math.floor(ms / 1000)); ret
 
 /** 检视抽屉的宽度（与 trace.css 的 .xg-insp 一致）。 */
 const DRAWER = 420;
+/**
+ * 第一次打开时要不要直接铺满窗口：留在页内的话整张图要缩到这个倍数以下才放得进画布（字读不清），
+ * 或者画布不到窗口高度的这个份额（页头、时间轴、输入条占掉太多），就铺满；Esc 或“退出全屏”回到页内。
+ * 用户自己退出过，就记住留在页内（存在这台浏览器里），直到他再点“全屏”。
+ */
+export const AUTO_FULL_ZOOM = 0.8, AUTO_FULL_SHARE = 2 / 3;
+const STAY_KEY = "paoding.exec_graph.stay_in_page";
+const stays = (): boolean => { try { return localStorage.getItem(STAY_KEY) === "1"; } catch { return false; } };
+const setStays = (v: boolean) => { try { if (v) localStorage.setItem(STAY_KEY, "1"); else localStorage.removeItem(STAY_KEY); } catch { /* 存不了就不记 */ } };
 
 export function ExecGraph({ data, vm, seq, live, onLocate, focus }: {
   data: TraceData; vm: ViewModel; seq: number; live: boolean; onLocate: (key: string) => void;
@@ -46,6 +55,9 @@ export function ExecGraph({ data, vm, seq, live, onLocate, focus }: {
   const stage = useRef<HTMLDivElement>(null);
   const canvas = useRef<CanvasHandle>(null);
   const pin = useRef<number | undefined>(undefined);
+  /** 画布在页内的尺寸（与宽高比同时量）；第一次量到时决定要不要铺满。 */
+  const [box, setBox] = useState({ w: 0, h: 0 });
+  const decided = useRef(false);
 
   const base = useMemo(() => (trace ? layoutExec(trace, NONE, 1, 1) : null), [trace]);
   const open = useMemo(() => manual ?? (base ? defaultOpen(base) : NONE), [manual, base]);
@@ -55,11 +67,21 @@ export function ExecGraph({ data, vm, seq, live, onLocate, focus }: {
 
   const measure = useCallback(() => {
     const r = stage.current?.getBoundingClientRect();
-    if (r && r.width > 0 && r.height > 0) setAspect(r.width / r.height);
+    if (r && r.width > 0 && r.height > 0) { setAspect(r.width / r.height); setBox({ w: r.width, h: r.height }); }
   }, []);
-  // 宽高比只在这几个时刻量：第一次打开、进出全屏、点“适应窗口”。平时窗口变了不重排。
+  // 宽高比在这几个时刻量：第一次打开、进出全屏、点“适应窗口”，以及画布的尺寸变了而用户没动过视角时
+  // （窗口拉大拉小、旁边的栏收起）。用户动过之后窗口再变也不重排：他正看着的地方不该自己挪走。
   const drawn = g !== null;
   useLayoutEffect(() => { measure(); }, [measure, full, drawn]);
+  const touchedNow = useRef(touched);
+  touchedNow.current = touched;
+  useEffect(() => {
+    const el = stage.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => { if (!touchedNow.current) measure(); });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [measure, drawn]);
   // 打开执行图的那一下把画布整个带进页面的可见范围：在画布上滚轮是平移图，不该还要先滚页面才看得全
   // （整栏贴着滚动区的底：标签条吸在顶上，工具栏与画布正好都在）
   useEffect(() => {
@@ -67,9 +89,17 @@ export function ExecGraph({ data, vm, seq, live, onLocate, focus }: {
     const pane = stage.current?.closest('[role="tabpanel"]');
     if (pane) pane.scrollIntoView?.({ block: "end" }); else stage.current?.scrollIntoView?.({ block: "nearest" });
   }, [drawn]);
+  // 第一次量到画布：页内放不下一张读得清的图，就直接铺满
+  useEffect(() => {
+    if (decided.current || !g || box.w <= 0 || g.nodes.length === 0) return;
+    decided.current = true;
+    if (full || stays()) return;
+    const zoom = Math.min(box.w / g.width, box.h / g.height);
+    if (zoom < AUTO_FULL_ZOOM || box.h < window.innerHeight * AUTO_FULL_SHARE) setFull(true);
+  }, [g, box, full]);
   useEffect(() => {
     if (!full) return;
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setFull(false); };
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") { setFull(false); setTouched(false); setStays(true); } };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [full]);
@@ -96,7 +126,7 @@ export function ExecGraph({ data, vm, seq, live, onLocate, focus }: {
   if (g.nodes.length === 0 && g.boxes.length === 0) return <p className="t2" data-exec-empty>{live ? "正在起会话，第一步出来后图会从这里长出来。" : "这一刻还没有执行过程。"}</p>;
 
   const fit = () => { measure(); setTouched(false); canvas.current?.fit(); };
-  const toggleFull = () => { setFull((v) => !v); setTouched(false); };
+  const toggleFull = () => { setStays(full); setFull(!full); setTouched(false); };
   const level = levelOf(g, open);
   const setLevel = (l: "skeleton" | "steps" | "full") => { setManual(openAt(g, l)); setSel(null); };
   const groupsFolded = g.nodes.filter((n) => n.type === "group").length;
@@ -139,7 +169,7 @@ export function ExecGraph({ data, vm, seq, live, onLocate, focus }: {
           </div>
         </details>
         {live && <button type="button" className={`tr-follow${follow ? " on" : ""}`} aria-pressed={follow} data-action="xg-follow" onClick={() => setFollow((v) => !v)}><span className="tl-dot" aria-hidden="true" />跟到最新</button>}
-        <button type="button" className="tr-follow" aria-pressed={full} data-action="xg-full" onClick={toggleFull}>{full ? <Minimize2 aria-hidden="true" /> : <Maximize2 aria-hidden="true" />}{full ? "退出全屏" : "全屏"}</button>
+        <button type="button" className="tr-follow" aria-pressed={full} data-action="xg-full" onClick={toggleFull}>{full ? <Minimize2 aria-hidden="true" /> : <Maximize2 aria-hidden="true" />}{full ? <>退出全屏<kbd className="xg-kbd">Esc</kbd></> : "全屏"}</button>
       </div>
       <div className="xg-stage" ref={stage}>
         <Suspense fallback={<p className="t2 xg-loading">正在准备画布…</p>}>
