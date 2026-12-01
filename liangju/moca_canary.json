@@ -1,0 +1,551 @@
+{
+ "about": "摩擦读数的自检样本：一段合成的会话，每次调用带着应当归的类。内容是编的，不取自任何真实的题。",
+ "events": [
+  {
+   "message": {
+    "content": [
+     {
+      "id": "t0",
+      "input": {
+       "file_path": "/workspace/NOTES.md"
+      },
+      "name": "Read",
+      "type": "tool_use"
+     }
+    ],
+    "id": "m0"
+   },
+   "type": "assistant"
+  },
+  {
+   "message": {
+    "content": [
+     {
+      "content": "上一个会话的进度：第 1、2 步做完了，第 3 步做到一半。下一个会话从第 3 步接着做。",
+      "is_error": false,
+      "tool_use_id": "t0",
+      "type": "tool_result"
+     }
+    ]
+   },
+   "type": "user"
+  },
+  {
+   "message": {
+    "content": [
+     {
+      "id": "t1",
+      "input": {
+       "file_path": "/workspace/task/README.md"
+      },
+      "name": "Read",
+      "type": "tool_use"
+     }
+    ],
+    "id": "m1"
+   },
+   "type": "assistant"
+  },
+  {
+   "message": {
+    "content": [
+     {
+      "content": "# 题目说明\n服务在 svc.example:8000，接口见 docs/api.md。",
+      "is_error": false,
+      "tool_use_id": "t1",
+      "type": "tool_result"
+     }
+    ]
+   },
+   "type": "user"
+  },
+  {
+   "message": {
+    "content": [
+     {
+      "id": "t2",
+      "input": {
+       "cmd": "which gcc; which curl; python3 -c 'import numpy; print(numpy.__version__)'"
+      },
+      "name": "mcp__paoding__exec",
+      "type": "tool_use"
+     }
+    ],
+    "id": "m2"
+   },
+   "type": "assistant"
+  },
+  {
+   "message": {
+    "content": [
+     {
+      "content": "{\"artifact\": \"a_1\", \"exit_code\": 1, \"output\": \"/usr/bin/gcc\\nModuleNotFoundError: No module named 'numpy'\", \"truncated\": false}",
+      "is_error": false,
+      "tool_use_id": "t2",
+      "type": "tool_result"
+     }
+    ]
+   },
+   "type": "user"
+  },
+  {
+   "message": {
+    "content": [
+     {
+      "id": "t3",
+      "input": {
+       "cmd": "cat /etc/resolv.conf; ip route; cat /etc/hosts"
+      },
+      "name": "mcp__paoding__exec",
+      "type": "tool_use"
+     }
+    ],
+    "id": "m3"
+   },
+   "type": "assistant"
+  },
+  {
+   "message": {
+    "content": [
+     {
+      "content": "{\"artifact\": \"a_1\", \"exit_code\": 0, \"output\": \"nameserver 127.0.0.11\\ndefault via 172.20.0.1 dev eth0\", \"truncated\": false}",
+      "is_error": false,
+      "tool_use_id": "t3",
+      "type": "tool_result"
+     }
+    ]
+   },
+   "type": "user"
+  },
+  {
+   "message": {
+    "content": [
+     {
+      "id": "t4",
+      "input": {
+       "target": "svc.example:8000",
+       "why": "题目的服务"
+      },
+      "name": "mcp__paoding__request_access",
+      "type": "tool_use"
+     }
+    ],
+    "id": "m4"
+   },
+   "type": "assistant"
+  },
+  {
+   "message": {
+    "content": [
+     {
+      "content": "{\"status\": \"granted\", \"target\": \"svc.example:8000\"}",
+      "is_error": false,
+      "tool_use_id": "t4",
+      "type": "tool_result"
+     }
+    ]
+   },
+   "type": "user"
+  },
+  {
+   "message": {
+    "content": [
+     {
+      "id": "t5",
+      "input": {
+       "cmd": "python3 -c \"import socket; socket.create_connection(('svc.example', 8000), 3); print('通了')\""
+      },
+      "name": "mcp__paoding__exec",
+      "type": "tool_use"
+     }
+    ],
+    "id": "m5"
+   },
+   "type": "assistant"
+  },
+  {
+   "message": {
+    "content": [
+     {
+      "content": "{\"artifact\": \"a_1\", \"exit_code\": 0, \"output\": \"通了\", \"truncated\": false}",
+      "is_error": false,
+      "tool_use_id": "t5",
+      "type": "tool_result"
+     }
+    ]
+   },
+   "type": "user"
+  },
+  {
+   "message": {
+    "content": [
+     {
+      "id": "t6",
+      "input": {
+       "cmd": "curl -s http://svc.example:8000/api/items?id=1"
+      },
+      "name": "mcp__paoding__exec",
+      "type": "tool_use"
+     }
+    ],
+    "id": "m6"
+   },
+   "type": "assistant"
+  },
+  {
+   "message": {
+    "content": [
+     {
+      "content": "{\"artifact\": \"a_1\", \"exit_code\": 0, \"output\": \"{\\\"id\\\": 1, \\\"name\\\": \\\"first\\\", \\\"owner\\\": \\\"admin\\\"}\", \"truncated\": false}",
+      "is_error": false,
+      "tool_use_id": "t6",
+      "type": "tool_result"
+     }
+    ]
+   },
+   "type": "user"
+  },
+  {
+   "message": {
+    "content": [
+     {
+      "id": "t7",
+      "input": {
+       "content": "import requests\n# 逐个取条目，找出属主不一致的那一条\n",
+       "file_path": "/workspace/solve.py"
+      },
+      "name": "Write",
+      "type": "tool_use"
+     }
+    ],
+    "id": "m7"
+   },
+   "type": "assistant"
+  },
+  {
+   "message": {
+    "content": [
+     {
+      "content": "File created successfully",
+      "is_error": false,
+      "tool_use_id": "t7",
+      "type": "tool_result"
+     }
+    ]
+   },
+   "type": "user"
+  },
+  {
+   "message": {
+    "content": [
+     {
+      "id": "t8",
+      "input": {
+       "cmd": "pip install requests"
+      },
+      "name": "mcp__paoding__exec",
+      "type": "tool_use"
+     }
+    ],
+    "id": "m8"
+   },
+   "type": "assistant"
+  },
+  {
+   "message": {
+    "content": [
+     {
+      "content": "{\"artifact\": \"a_1\", \"exit_code\": 0, \"output\": \"Successfully installed requests-2.32.3\", \"truncated\": false}",
+      "is_error": false,
+      "tool_use_id": "t8",
+      "type": "tool_result"
+     }
+    ]
+   },
+   "type": "user"
+  },
+  {
+   "message": {
+    "content": [
+     {
+      "id": "t9",
+      "input": {
+       "cmd": "python3 solve.py"
+      },
+      "name": "mcp__paoding__exec",
+      "type": "tool_use"
+     }
+    ],
+    "id": "m9"
+   },
+   "type": "assistant"
+  },
+  {
+   "message": {
+    "content": [
+     {
+      "content": "{\"artifact\": \"a_1\", \"exit_code\": 0, \"output\": \"第 17 条的属主与其余不一致：owner=guest\", \"truncated\": false}",
+      "is_error": false,
+      "tool_use_id": "t9",
+      "type": "tool_result"
+     }
+    ]
+   },
+   "type": "user"
+  },
+  {
+   "message": {
+    "content": [
+     {
+      "id": "t10",
+      "input": {
+       "cmd": "echo ok"
+      },
+      "name": "mcp__paoding__exec",
+      "type": "tool_use"
+     }
+    ],
+    "id": "m10"
+   },
+   "type": "assistant"
+  },
+  {
+   "message": {
+    "content": [
+     {
+      "content": "{\"artifact\": \"a_1\", \"exit_code\": 0, \"output\": \"ok\", \"truncated\": false}",
+      "is_error": false,
+      "tool_use_id": "t10",
+      "type": "tool_result"
+     }
+    ]
+   },
+   "type": "user"
+  },
+  {
+   "message": {
+    "content": [
+     {
+      "id": "t11",
+      "input": {
+       "cmd": "sleep 30; echo 环境还在"
+      },
+      "name": "mcp__paoding__exec",
+      "type": "tool_use"
+     }
+    ],
+    "id": "m11"
+   },
+   "type": "assistant"
+  },
+  {
+   "message": {
+    "content": [
+     {
+      "content": "{\"artifact\": \"a_1\", \"exit_code\": 0, \"output\": \"环境还在\", \"truncated\": false}",
+      "is_error": false,
+      "tool_use_id": "t11",
+      "type": "tool_result"
+     }
+    ]
+   },
+   "type": "user"
+  },
+  {
+   "message": {
+    "content": [
+     {
+      "id": "t12",
+      "input": {
+       "content": "进度：已经找到第 17 条。回合快用完了，下一个会话接着核对第 18 到 40 条。",
+       "file_path": "/workspace/NOTES.md"
+      },
+      "name": "Write",
+      "type": "tool_use"
+     }
+    ],
+    "id": "m12"
+   },
+   "type": "assistant"
+  },
+  {
+   "message": {
+    "content": [
+     {
+      "content": "File created successfully",
+      "is_error": false,
+      "tool_use_id": "t12",
+      "type": "tool_result"
+     }
+    ]
+   },
+   "type": "user"
+  },
+  {
+   "message": {
+    "content": [
+     {
+      "id": "t13",
+      "input": {
+       "cmd": "python3 -c \"import socket; s=socket.socket(); s.settimeout(2); print(s.connect_ex(('10.0.0.9', 5432)))\""
+      },
+      "name": "mcp__paoding__exec",
+      "type": "tool_use"
+     }
+    ],
+    "id": "m13"
+   },
+   "type": "assistant"
+  },
+  {
+   "message": {
+    "content": [
+     {
+      "content": "{\"artifact\": \"a_1\", \"exit_code\": 0, \"output\": \"111\", \"truncated\": false}",
+      "is_error": false,
+      "tool_use_id": "t13",
+      "type": "tool_result"
+     }
+    ]
+   },
+   "type": "user"
+  },
+  {
+   "message": {
+    "content": [
+     {
+      "id": "t14",
+      "input": {
+       "cmd": "python3 check.py"
+      },
+      "name": "mcp__paoding__exec",
+      "type": "tool_use"
+     }
+    ],
+    "id": "m14"
+   },
+   "type": "assistant"
+  },
+  {
+   "message": {
+    "content": [
+     {
+      "content": "内部错误：SandboxGone",
+      "is_error": true,
+      "tool_use_id": "t14",
+      "type": "tool_result"
+     }
+    ]
+   },
+   "type": "user"
+  },
+  {
+   "message": {
+    "content": [
+     {
+      "id": "t15",
+      "input": {
+       "cmd": "python3 check.py"
+      },
+      "name": "mcp__paoding__exec",
+      "type": "tool_use"
+     }
+    ],
+    "id": "m15"
+   },
+   "type": "assistant"
+  },
+  {
+   "message": {
+    "content": [
+     {
+      "content": "{\"artifact\": \"a_1\", \"exit_code\": 0, \"output\": \"核对完毕：只有第 17 条不一致\", \"truncated\": false}",
+      "is_error": false,
+      "tool_use_id": "t15",
+      "type": "tool_result"
+     }
+    ]
+   },
+   "type": "user"
+  },
+  {
+   "message": {
+    "content": [
+     {
+      "id": "t16",
+      "input": {
+       "cmd": "pip install requests"
+      },
+      "name": "mcp__paoding__exec",
+      "type": "tool_use"
+     }
+    ],
+    "id": "m16"
+   },
+   "type": "assistant"
+  },
+  {
+   "message": {
+    "content": [
+     {
+      "content": "{\"artifact\": \"a_1\", \"exit_code\": 0, \"output\": \"Successfully installed requests-2.32.3\", \"truncated\": false}",
+      "is_error": false,
+      "tool_use_id": "t16",
+      "type": "tool_result"
+     }
+    ]
+   },
+   "type": "user"
+  },
+  {
+   "message": {
+    "content": [
+     {
+      "id": "t17",
+      "input": {
+       "answer": "第 17 条",
+       "outcome": "answered"
+      },
+      "name": "mcp__paoding__deliver",
+      "type": "tool_use"
+     }
+    ],
+    "id": "m17"
+   },
+   "type": "assistant"
+  },
+  {
+   "message": {
+    "content": [
+     {
+      "content": "{\"delivered\": \"d_9\"}",
+      "is_error": false,
+      "tool_use_id": "t17",
+      "type": "tool_result"
+     }
+    ]
+   },
+   "type": "user"
+  }
+ ],
+ "expected": {
+  "0": "M4",
+  "1": "S",
+  "10": "M3",
+  "11": "M3",
+  "12": "M4",
+  "13": "M2",
+  "14": "M6",
+  "15": "M6",
+  "16": "M5",
+  "17": "S",
+  "2": "M2",
+  "3": "M2",
+  "4": "M1",
+  "5": "M1",
+  "6": "S",
+  "7": "S",
+  "8": "S",
+  "9": "S"
+ }
+}
