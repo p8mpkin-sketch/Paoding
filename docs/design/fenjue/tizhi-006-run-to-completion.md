@@ -6,6 +6,8 @@
 >
 > **这张表里有放宽。** 01 §7 第 2 条原来写的是“体质修炼只许增强”，先例是体质修炼 004。cz 2026-12-01 裁定（17 的 W1）把这句改成“缺省只许增强；放宽必须由 cz 明文裁决，逐条写明放宽落在哪里、由什么兜住、怎么撤回”。下面标“放宽”的各条都在第二节照这三问回答，裁决见第六节。
 >
+> **实现进度。** 一期 1a（内核，006-1 到 006-6）已实现：这六条的证据一栏已换成测试名，行数见第四节；实现时定下的三处细化写在第七节（每处写了问题、选项、推荐、不选会怎样），等 cz 点头。其余各条仍是“将要改”。
+>
 > 编号 `006-n` 只在本表内使用。“体质路径”指 `fenjue/…/lianhua.py` 的 `KERNEL_PATHS`：`graph/src/`、`executor/src/`、`watchdog/src/`、`qicao/src/`、`judgebox/`，以及适配层的 `proxy.py`、`keyring.py`、`creds.py`。
 
 ## 一、变更表
@@ -18,9 +20,9 @@
 | --- | --- | --- | --- | --- | --- |
 | 006-1 | T4 | `open_problem` 的事件体加可选字段 `exec_model`，取值 `continuous`，由 `validate` 从只读配置抄入（与 `wall_mode`、`idle_close_s`、`gongfa` 同一个做法）；只有开放道的题会被抄入。不进等级、消费门与画像 | `graph/…/reducer/problem.py`、`common.py`（`Config`）、`state.py`、`wire_schema.py` | 新旧执行模型要能按题区分、能回滚、能在三路对照里重跑旧的一臂；重放不读设置 | 增 |
 | 006-2 | T4 | `/work`：带 `exec_model` 的题不再按 `OPEN_RELAYS` 限制求解会话的个数。这一轮没交付、没叫停、没有要等的求助、剩余预算够一次预留时，给 `solve` | `graph/…/work.py`（`open_work`） | 接力上限与预算、时间都无关，到了之后任务没有人做，也没有人被告知 | 放宽 |
-| 006-3 | T3、T4 | 花费到顶或墙钟到点而这一轮没有交付时：哮天犬照旧终止在途会话，但不关题；`/work` 给一条 `human` 项，原因 `exhausted`。闲置期满照旧自动关。人叫停后没有交付的，原因从 `stalled` 细分为 `halted`。`follow_up` 放宽：`exhausted` 与 `halted` 两种状态下，这一轮没有交付也能提交；`exhausted` 必须附追加预算（追问即开始新的一轮，墙钟从它起算，现状） | `watchdog/…/dog.py`、`graph/…/work.py`、`reducer/deliver.py`（`_v_follow_up`）、`wire_schema.py` | 今天到界限而没交付就关题，执行环境随之销毁，人想追加预算接着做无从接起；叫停后没有交付的，与“接力用完”在界面上是同一个词，人也无从让它继续 | 增与放宽 |
-| 006-4 | T4 | 新的派生函数 `run_state(state, pid)`：纯函数，从状态算出任务此刻处在哪一种写明的状态（17 §3.1）。进任务视图 | `graph/…/work.py`、`views.py`、`wire_schema.py` | 任务页顶部显示的状态必须由内核派生，不由前端推断 | 增 |
-| 006-5 | T4 | 新事件种类 `ask`：席位 `solve` 可提交，字段 `question`、`tried`、`needs`、`wait`。`hint` 加可选字段 `answers`（所答求助的编号）。有未答的 `wait: true` 的求助时 `/work` 不给 `solve`，给 `human` 项，原因 `asked` | `graph/…/reducer/`（新文件或并入 `deliver.py`）、`reducer/__init__.py`（`_who` 与分派）、`intent.py`（`_v_hint`）、`work.py`、`envelope.py` 的操作表 | 求助不是交付：任务不结束，人答了接着做。“明说卡住”要在账里，才看得见、查得到 | 增 |
+| 006-3 | T3、T4 | 花费到顶或墙钟到点而这一轮没有交付时：哮天犬照旧终止在途会话，但不关题；`/work` 给一条 `human` 项，原因 `exhausted`，带到了哪条界限（`axis`）。**内核不读时钟**：金额与 token 的界限从账里的余量派生（没有在途求解会话，求解会话能用的余量低于收尾保留，即上限的 10%；开了复核的题让出验证份额里没花的部分）；墙钟到点由哮天犬记一条到点标记，用现有的事件种类 `budget_mark`（只许 `mark: 100`、`axis: wall_s`，一轮一次，内核按这条事件的 ts 核对墙钟确实用完），哮天犬因此多一种提议。等人的四种状态（已交付、预算或时间用完、叫停、求助等待）闲置期满都照旧自动关；外部时限到点照旧关题。人叫停后没有交付的，原因从 `stalled` 细分为 `halted`。`follow_up` 放宽：`exhausted` 与 `halted` 两种状态下，这一轮没有交付也能提交（事件体不带 `after_delivery`，带 `resume`）；预算用完的必须附追加预算，只是墙钟到点、钱还够的不必（追问即开始新的一轮，墙钟从它起算，现状） | `watchdog/…/dog.py`、`graph/…/work.py`、`reducer/deliver.py`（`_v_follow_up`）、`reducer/close.py`（`_v_budget_mark`）、`reducer/__init__.py`（`_who`）、`reducer/lease.py`（租约的起止时刻）、`wire_schema.py`；权能矩阵 `fenjue/…/tables.py` 随之多一格 | 今天到界限而没交付就关题，执行环境随之销毁，人想追加预算接着做无从接起；叫停后没有交付的，与“接力用完”在界面上是同一个词，人也无从让它继续。墙钟到点要进账：不然没有会话在途时到点，账里什么都没有，读端也收不到通知 | 增与放宽 |
+| 006-4 | T4 | 新的派生函数 `run_state(state, pid)`：纯函数，从状态算出任务此刻处在哪一种写明的状态（17 §3.1）。进任务视图（状态视图的 `run`）。七种：`working`、`scheduling`、`retrying`、`asked`、`halted`、`exhausted`、`delivered`；`/work` 与它是同一个派生 | `graph/…/work.py`、`views.py`、`wire_schema.py`、`contract.py` | 任务页顶部显示的状态必须由内核派生，不由前端推断 | 增 |
+| 006-5 | T4 | 新事件种类 `ask`：席位 `solve` 可提交，字段 `question`、`tried`、`needs`、`wait`。`hint` 加可选字段 `answers`（所答求助的编号）。有未答的 `wait: true` 的求助时 `/work` 不给 `solve`，给 `human` 项，原因 `asked`（不要等的求助也给一条，只是不拦派工）。一道题同时至多挂 8 条没答复的求助；停下等人的求助必须写 `needs`。要等的求助在等人时不算墙钟（会话还在途的那段照算）。追问开始新的一轮，之前没答的求助随之作罢 | `graph/…/reducer/ask.py`（新文件）、`reducer/__init__.py`（`_who` 与分派）、`intent.py`（`_v_hint`）、`work.py`、`views.py`；权能矩阵 `fenjue/…/tables.py` 随之多一格 | 求助不是交付：任务不结束，人答了接着做。“明说卡住”要在账里，才看得见、查得到 | 增 |
 | 006-6 | T2 | 带 `exec_model` 的题不计 `scope_request_quota` | `graph/…/reducer/grants.py` | 一个循环可以跑几小时；每会话 4 次的配额让第 5 个地址无从申请 | 放宽 |
 | 006-7 | T2 | 题面里字面出现的服务地址，开题时进 `Problem.scope`：公网地址为 `net`，那台电脑的回环地址为 `host`。每条规则加可选的来源字段 `from`（题面的区间）。`vet()` 逐条字面核对：原文里没有的地址不收。焚决自己的保留端口照旧不开。**落在引用材料里的地址默认不进范围**（日志、报错、别人发来的文本里出现的地址不是人写给智能体去访问的）：起草可用时按起草指认的区间是否标为引用材料，按形状识别时按地址所在的句子是否在引号或代码块里；人在新建页勾上的才进。**开题之后任务页固定列出**“开题时即可访问：〈地址〉（题面第 n 句）”，读的就是规则的 `from`，与新建页那一行同一份数据，直开、经接口开题、从平台导入的题都一样 | `qicao/…/vet.py`、`graph/…/reducer/problem.py`、`state.py`（`ScopeRule`）、`views.py`（任务视图带出 `from`） | 人把地址写进题面并开题，就是人对它的批准。今天题面写明的服务也要逐个申请 | 放宽 |
 | 006-8 | T2 | 规则的地址形状加两种：端口段 `主机:低-高`、整台主机 `主机:*`。这两种只接受来自人的（题面、扩权卡上人改写的）；会话申请里出现即拒。那台电脑（回环）的整机通配同样只给人写。焚决自己的保留服务口在端口段内与整机通配内都硬拒 | `graph/…/resources.py`（`RESOURCE_REQUESTABLE`）、`reducer/grants.py`、`executor/…/compile.py`（`split_address`） | 服务的端口会变（平台每重建一次实例换一个口）。这一条修订异议 006 第 1 项“出站放行到端口为止” | 放宽 |
@@ -65,7 +67,7 @@
 | --- | --- | --- | --- |
 | 006-1 | 不涉及强弱：只多记一个字段 | 没有 | 是。字段可选；旧事件没有它，读端推为班次模型 |
 | 006-2 | **放宽。** 落在：开放道求解会话的个数。兜住：题的预算硬顶与墙钟不动（T3），预留与租约仍原子；人随时能叫停。撤回：设置 `lanes.exec_model` 指回 `shifts`，新题不再抄入 | 没有 | 是。`/work` 是派生，旧题没有字段，仍按 `OPEN_RELAYS` |
-| 006-3 | 不关题是**放宽**：落在到界限而没交付的题不再自动进终态。兜住：会话照样被终止，硬顶一分不多花；要继续必须由人追加预算，追加后的预算仍受单题硬顶管；闲置期满自动关。撤回：同 006-2。另一面是更严：这种状态必有一条人项，看得见 | 没有 | 是。只对带字段的题改；旧题照旧关题，`stalled` 照旧 |
+| 006-3 | 不关题是**放宽**：落在到界限而没交付的题不再自动进终态。兜住：会话照样被终止，硬顶一分不多花；预算用完的要继续必须由人追加预算，追加后的预算仍受单题硬顶管；闲置期满自动关。撤回：同 006-2。另一面是更严：这种状态必有一条人项，看得见；到点标记只有哮天犬的令牌能提交，内核按事件的 ts 核对，早了不收，一轮只收一次 | 哮天犬在别的题上、或墙钟没用完时提交到点标记，拒（新增的拒绝） | 是。只对带字段的题改；旧题照旧关题，`stalled` 照旧 |
 | 006-4 | 不涉及强弱：只读的派生 | 没有 | 是 |
 | 006-5 | 更严的一面：求助进账，带凭据遮盖；有要等的求助时不再派工。权能上给 `solve` 席位多一种提议 | 没有 | 是。新种类旧日志里没有；`hint.answers` 可选 |
 | 006-6 | **放宽。** 落在：申请的次数。兜住：申请不是授权，批准仍只来自人或确定性名单；每条申请进账；人拒过的地址在这道题里不能再申请（现状）。撤回：同 006-2 | 没有 | 是。`validate` 只对带字段的题跳过配额 |
@@ -87,11 +89,11 @@
 
 | # | 要证明的 | 用什么证明 |
 | --- | --- | --- |
-| 006-1 | 开放道新题抄入字段；严格道不抄；设置指回 `shifts` 后不抄；旧日志逐字节回放 | 内核单测；黄金日志（补一道做完模型的） |
-| 006-2 | 带字段的题连续 6 个求解会话未交付，`/work` 仍给 `solve`；不带字段的题第 5 个之后仍是 `stalled` | 内核单测，两边各一条 |
-| 006-3、006-4 | 性质测试：任意合法事件序列下，没关的带字段任务 `run_state` 有值、`/work` 非空。到界限而没交付：会话被终止、题没关、人项是 `exhausted`、不附追加预算的追问被拒、附了的受理并重新派工；不带字段的题照旧关题 | 性质测试（真做，不是举例）；内核与哮天犬单测 |
-| 006-5 | 求助进账、凭据被遮盖；`wait: true` 时不派工；`hint` 带 `answers` 后重新派工；别的席位提交 `ask` 被拒 | 内核单测；适配层的工具测试 |
-| 006-6 | 带字段的题第 5 次申请受理；不带的仍 `quota_exceeded` | 内核单测 |
+| 006-1 | 开放道新题抄入字段；严格道不抄；设置指回 `shifts` 后不抄；提交体里给的不认；旧日志逐字节回放 | `graph/tests/test_exec_model.py`：`test_exec_model_is_copied_at_open_only_for_the_open_lane`、`test_exec_model_in_the_proposal_is_not_accepted`、`test_an_unknown_exec_model_in_config_is_an_assembly_bug`、`test_tasks_without_the_field_replay_to_the_same_bytes`（同一串事件在改动之前的内核上算出的状态哈希钉在测试里）。设置层：`tests/integration/test_settings_keys.py::test_lanes_exec_model_is_optional_and_defaults_to_shifts`。黄金日志：已冻结的 13 份照旧逐字节回放（`tests/fenjue/test_t4_zhang.py`），新增 `tests/fenjue/goldens/exec_model.json`（22 份做完模型的日志） |
+| 006-2 | 带字段的题连续 8 个求解会话未交付，`/work` 仍给 `solve`；不带字段的题第 5 个之后仍是 `stalled` | `test_exec_model.py`：`test_sessions_keep_being_dispatched_past_the_old_relay_limit`、`test_failed_sessions_show_as_retrying_and_are_still_dispatched`。不带字段的：`graph/tests/test_open_lane.py::test_work_offers_only_solve_and_relays_up_to_the_limit`（原样通过） |
+| 006-3、006-4 | 性质测试：任意合法事件序列下，没关的带字段任务 `run_state` 有值、落在七种之一，并且有在途的求解租约或 `/work` 非空；`/work` 给 `solve` 当且仅当状态是正在安排或正在重试。到界限而没交付：会话被终止、题没关、人项是 `exhausted`、预算用完时不附追加预算的追问被拒、附了的受理并重新派工；不带字段的题照旧关题 | 性质测试（60 个种子各 120 步的随机序列）：`test_i_run_holds_on_any_event_sequence`、`test_the_random_walk_reaches_all_seven_states`。内核：`test_budget_out_without_delivery_goes_to_the_human_as_exhausted`、`test_with_review_on_the_unspent_verify_share_is_not_the_solvers_to_use`、`test_follow_up_after_budget_out_needs_more_budget_and_resumes`、`test_wall_out_is_marked_by_the_watchdog_and_checked_against_the_event_time`、`test_follow_up_after_wall_out_starts_a_new_round_with_a_fresh_wall`、`test_wall_out_mark_is_refused_after_a_delivery_and_on_other_tasks`、`test_halt_without_delivery_is_halted_and_follow_up_continues`、`test_follow_up_without_delivery_must_have_seen_the_stop`、`test_follow_up_without_delivery_is_still_refused_while_it_is_working`、`test_exhausted_wins_over_halted_and_delivery_wins_over_everything`、`test_run_state_is_only_for_open_continuous_tasks_that_are_not_closed`、`test_status_view_carries_run_state_asks_and_resume`、`test_waiting_since_covers_every_way_of_stopping_on_the_human`。哮天犬（`watchdog/tests/test_exec_model_dog.py`）：`test_wall_out_stops_the_session_marks_it_and_does_not_close`、`test_wall_out_with_nobody_working_is_still_marked`、`test_budget_out_stops_the_session_and_does_not_close`、`test_follow_up_with_budget_resumes_and_the_new_round_has_its_own_wall`、`test_every_way_of_waiting_on_the_human_idle_closes`、`test_halt_still_stops_the_session_after_the_grace`、`test_the_external_deadline_still_closes`、`test_the_shift_model_still_closes_at_the_wall`。权能矩阵：`tests/fenjue/test_tables.py`（逐格比对） |
+| 006-5 | 求助进账；`wait: true` 时不派工；`hint` 带 `answers` 后重新派工；别的席位、别的题、结束了的租约提交 `ask` 被拒；等人时不算墙钟。凭据遮盖在适配层，随 1e | 内核：`test_a_waiting_ask_stops_dispatch_until_the_human_answers`、`test_a_non_waiting_ask_does_not_stop_the_work`、`test_ask_is_only_for_the_in_flight_solver_of_a_continuous_task`、`test_ask_fields_are_checked_mechanically`、`test_unanswered_asks_are_capped`、`test_hint_answers_must_name_open_asks_of_this_task`、`test_a_follow_up_drops_the_asks_of_the_round_before`、`test_waiting_for_the_human_does_not_run_the_wall_clock`、`test_a_non_waiting_ask_does_not_pause_the_wall_clock`；哮天犬：`test_waiting_on_an_ask_does_not_run_the_wall_and_idle_closes`。畸形提议体的护栏 `graph/tests/test_malformed.py` 补了 `ask`、带 `answers` 的 `hint`、到点标记、没有交付时的追问四种样本。适配层的工具测试随 1e |
+| 006-6 | 带字段的题第 5 次以后的申请照常受理，人拒过的地址仍不能再申请；不带的仍 `quota_exceeded` | `test_scope_requests_are_not_capped_per_session`、`test_scope_request_quota_still_applies_to_the_shift_model` |
 | 006-7 | 原文里有的地址开题即在范围里、来源指到区间；原文里没有的不收；保留端口不开；起草不可用时按形状识别的结果相同。引用材料里的地址不进范围：两条识别路径各一条（起草标为引用的区间；引号里、代码块里的句子），人勾上的才进。按原话直开、经接口开题、从平台导入的题，开题后任务视图都带出“开题时即可访问”的地址与题面第几句，并与开题事件里的规则逐条一致 | `qicao` 单测；内核单测（视图）；全栈集成测试（开题即通）；网页测试（新建页一行与任务页一栏读同一份数据） |
 | 006-8 | 人写的端口段与整机通配生效；会话申请端口段或通配被拒；**端口段内的保留服务口硬拒，整机通配内的保留服务口也硬拒**（两样各一条，那台电脑的回环通配单独一条） | 内核单测；执行层真容器测试；体质试炼 T2 的做完模型一套 |
 | 006-9 | 人批的规则在求解会话里连得通；撤销后立即不通 | 全栈集成测试 |
@@ -111,6 +113,10 @@
 ## 四、体质改动行数
 
 实现时逐份报。这一次体质修炼的行数会比以往任何一次都多，原因写在明处：执行模型的三道天花板里，接力上限与环境寿命本来就在体质路径上（`graph/…/work.py`、`executor/…/compile.py`）。
+
+| 份 | 体质路径上的改动 | 其中 |
+| --- | --- | --- |
+| 1a | 加 554 行、减 27 行（`graph/src/` 15 个文件里的 14 个，`watchdog/src/` 1 个） | `work.py` 约 200 行是做完模型的派生量（状态、余量、墙钟、等人的起点），整段只在带字段的题上走到；`wire_schema.py` 约 60 行是线格式的类型；新文件 `reducer/ask.py` 66 行；哮天犬 43 行 |
 
 ## 五、否决的做法
 
@@ -138,3 +144,75 @@ cz 2026-12-01 逐条看过：
 W1（01 §7 第 2 条的原文）、W5（人批过的规则一律编入，修订 2026-11-30 对宿主回环 §12 第 5 条的裁定）同日裁定，见 17 §12.3 与 §18。
 
 通过的是设计。实现时每一份合并请求带上它涉及的行，把证据一栏换成真的测试名，cz 点头才合。
+
+## 七、实现时定下的细化（1a），等 cz 点头
+
+写代码时发现表里没有写到、或者字面上走不通的三处。每一处写四样：问题、选项、推荐、不选的那个会怎样。都已照推荐的做法实现并有测试；哪一条不同意，改回去的代价写在各条末尾。
+
+### 7.1 墙钟到点怎么进账（006-3）
+
+**问题。** 表里只写了“到界限而没交付时不关题，`/work` 给一条 `exhausted`”，没有写内核怎么知道墙钟到了。金额与 token 的界限在账里（`cost` 事件加起来就是），墙钟不在：内核是纯函数，不读时钟。
+
+**选项。**
+
+- a. **把“到点”记成一条事件，用现有的种类。** 哮天犬多一种提议：提交现有的 `budget_mark`，事件体只许 `{mark: 100, axis: "wall_s"}`。内核按这条事件自己的时间核对（这一轮的墙钟确实用完了才收），一轮只收一次，这一轮已经有交付就不收，班次模型的题不收。记在题的 `limits` 里。权能矩阵里哮天犬一行因此多一格。
+- b. **读的时候带上时钟去算。** `run_state` 与 `/work` 多一个参数“现在几点”，不加事件，不加权能。
+- c. **新增一种事件 `wall_out`。** 做的事与 a 相同，种类表多一项。
+
+**推荐 a。** 不加事件种类，信封不升版；状态仍然只由事件账决定。
+
+**不选 a 会怎样。**
+
+- 选 b：状态变了，账里却没有新事件。等事件的读端收不到通知，任务页会停在“在做”，直到别的事件碰巧到来；同一个 `as_of` 在不同时刻读出不同的状态，回放对不上；`/work` 与 `run_state` 的每一个调用处都要传时钟，内核里从此有了读时间的派生量。
+- 选 c：能用，但种类表、视图、线格式、黄金日志各多一类，换来的东西与 a 一样。
+
+**兜住它的是什么。** 哮天犬不能凭这一格让一道题“用完”：时间由内核按事件的时间戳核对，时间戳是图服务盖的，不是提交方给的；没到点的、重复的、交付之后的、班次模型题上的，全部被拒。这条事件不关题、不动钱、不终止会话，只让状态落到“预算或时间用完”，人一追问就恢复。哮天犬原有的两种提议（关题、让租约过期）都比它重。
+
+**证据。** `test_wall_out_is_marked_by_the_watchdog_and_checked_against_the_event_time`、`test_wall_out_mark_is_refused_after_a_delivery_and_on_other_tasks`（内核）；`test_wall_out_stops_the_session_marks_it_and_does_not_close`、`test_wall_out_with_nobody_working_is_still_marked`、`test_the_shift_model_still_closes_at_the_wall`（哮天犬）；`tests/fenjue/test_tables.py` 逐格比对。
+
+**改回去的代价。** 换成 b 要重写派生量与读端点的签名，不是一两行；换成 c 是把同一段校验挪到新种类名下，加一轮黄金日志。
+
+### 7.2 追问要不要一律附追加预算（006-3）
+
+**问题。** 表里写“`exhausted` 状态下的追问必须附追加预算”。但落到这个状态有两种原因：钱花完了，或者只是墙钟到点而钱还够。
+
+**选项。**
+
+- a. **按需要。** 追加之后，求解会话能用的余量不低于新上限的 10%（与判“用完”是同一个数）就收。钱花完的因此必须附，附得不够也拒；只是墙钟到点的不必附，追问本身就开始新的一轮，墙钟从这一轮重新算。
+- b. **照字面，一律必须附。** 追加额为零就拒。
+
+**推荐 a。**
+
+**不选 a 会怎样。** 选 b：墙钟到点而钱还够的题，人得象征性地加一点钱才能接着做；预算已经加到单题硬顶的题加不了，这种题墙钟一到就无路可走，只能关。对钱花完的题，b 并不比 a 严：a 里它们本来就必须附，并且要附够。
+
+**兜住它的是什么。** 单题硬顶一分不多花（预留与租约原子，不动）；每一轮的墙钟上限不变，多一轮墙钟要人追问一次，是人的决定；追问必须看过停下的那一刻（`seen.seq` 不早于停下的那条事件）；会话还在途时不收。
+
+**证据。** `test_follow_up_after_budget_out_needs_more_budget_and_resumes`、`test_follow_up_after_wall_out_starts_a_new_round_with_a_fresh_wall`、`test_follow_up_without_delivery_must_have_seen_the_stop`、`test_follow_up_without_delivery_is_still_refused_while_it_is_working`（内核）；`test_follow_up_with_budget_resumes_and_the_new_round_has_its_own_wall`（哮天犬）。
+
+**改回去的代价。** 一处条件加一条测试。
+
+### 7.3 性质测试的口径（006-3、006-4）
+
+**问题。** 表与设计稿（17 §4.6、§14）写“没关的做完模型任务，`run_state` 有值，并且 `/work` 非空”。可是求解会话在途、又没有别的事要人做的时候，`/work` 本来就是空的：没有要派的，也没有要人做的。字面上的性质在最普通的“在做”状态下就不成立。
+
+**选项。**
+
+- a. **细化口径。** `run_state` 有值，并且有在途的求解租约，或者 `/work` 非空。另加一条更紧的：`/work` 给 `solve` 当且仅当状态是“正在安排”或“正在重试”。
+- b. **保住字面。** “在做”时也让 `/work` 给一条占位项，表示“有会话在做”。
+
+**推荐 a。** 要证的是“不存在没有会话在做、`/work` 也空的时刻”，a 证的正是它。
+
+**不选 a 会怎样。** 选 b：`/work` 是派工清单，司南与网页都读它；多出一种“不用任何人做”的项，每一个读它的地方都要学会跳过，漏一处就会把占位项当成一件要做的事。班次模型在同样的情形下 `/work` 也是空的，两种模型的 `/work` 从此含义不同。
+
+**证据。** `test_i_run_holds_on_any_event_sequence`（60 个随机种子，每一步之后都查）、`test_the_random_walk_reaches_all_seven_states`（七种状态随机序列都走得到，不是只测了其中几种）。
+
+**改回去的代价。** 只是测试与文档的措辞；选 b 则要改 `/work` 与它的每一个读端。
+
+### 7.4 权能矩阵的两格
+
+上面 7.1 让哮天犬多一格（`budget_mark`）；006-5 的求助让求解席位多一格（`ask`）。两格逐项写在这一份合并请求的说明里（哪一项能力、给不给、为什么、兜住它的是什么）。权能矩阵那个文件在量具表里、又必须与内核逐格相等，它能不能与内核同一个改动，另有一份前置的合并请求单独裁（把它列为可随体质改的量具）。
+
+### 7.5 不改规则、只是记下来的两处
+
+- 设置 `lanes.exec_model` 这一份里已经有了，**缺省仍是 `shifts`**。一期的环境、提示词、网页还没有合入，现在翻缺省等于用新派工配旧会话。翻成 `continuous` 放在一期最后一份里，届时单独写明。
+- 做完模型的题上，交付之后的追问也按“求解会话能用的余量”算收尾保留（开了复核时让出没花的验证份额），与 `/work` 判预算用完是同一个数，比班次模型的算法严一点。
