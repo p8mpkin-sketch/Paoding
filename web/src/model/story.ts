@@ -262,19 +262,35 @@ export function paraMatches(p: Para, q: string): boolean {
   return p.items.some((x) => x.text.toLowerCase().includes(needle));
 }
 
-/** 顶上的进度带：在途（没有就最近）的会话、第几轮、正在做什么（最后一条自述的首句）。只取已有的字段。 */
-export type Progress = { lease: string | null; kind: string | null; active: boolean; round: number | null; doing: string | null; doingPara: string | null; now: string | null; model: string | null };
+/** 顶上的进度带：正在动的那个会话（在途的求解优先；没有在途的就取最近的）、第几轮、正在做什么（最后一条自述的首句）。
+ *  同时在跑的其余会话只给个数，点开才列；入账说明数的是这个会话的活动条目里已经登记进事件账的有几条。只取已有的字段。 */
+export type Other = { lease: string; kind: string; key: string | null };
+export type Progress = {
+  lease: string | null; kind: string | null; active: boolean; round: number | null; doing: string | null; doingPara: string | null; now: string | null; model: string | null;
+  /** 活动条目里已入账的条数与总条数；这个会话的活动不登记进事件账（或还没有活动）时为空。 */
+  ledger: { done: number; total: number } | null;
+  /** 同时在途的其余会话；key 是它开始那一条的键（用来跳到它的章节）。 */
+  others: Other[];
+};
 export function progressOf(trace: Trace, story: Story): Progress {
-  const g = [...trace.sessions].reverse().find((s) => s.active) ?? trace.sessions[trace.sessions.length - 1];
-  if (!g) return { lease: null, kind: null, active: false, round: null, doing: null, doingPara: null, now: null, model: null };
+  const live = trace.sessions.filter((s) => s.active);
+  const g = [...live].reverse().find((s) => s.kind === "solve") ?? live[live.length - 1] ?? trace.sessions[trace.sessions.length - 1];
+  if (!g) return { lease: null, kind: null, active: false, round: null, doing: null, doingPara: null, now: null, model: null, ledger: null, others: [] };
   const own = g.entries.filter((x) => x.lease === g.lease && x.item);
   const round = own.reduce((a, x) => Math.max(a, x.round), 0) || null;
   const say = [...own].reverse().find((x) => x.kind === "say");
   const now = [...own].reverse().find((x) => x.kind === "call" && x.state === "now");
   const model = g.model ?? ([...own].reverse().find((x) => x.kind === "turn")?.item as ActTurn | undefined)?.model ?? null;
+  const tracked = own.filter((x) => x.anchored !== null && x.anchored !== undefined);
+  const others = live.filter((s) => s.lease !== g.lease).map((s) => ({
+    lease: s.lease, kind: s.kind,
+    key: s.entries.find((x) => x.kind === "session" && x.lease === s.lease)?.key ?? null,
+  }));
   return {
     lease: g.lease, kind: g.kind, active: g.active, round,
     doing: say ? headline(say.text, true) : null, doingPara: say ? story.byEntry.get(say.key) ?? null : null,
     now: now ? `${now.tool ?? ""} ${headline((now.item as ActCall | undefined)?.gist ?? "")}`.trim() : null, model,
+    ledger: tracked.length ? { done: tracked.filter((x) => x.anchored === true).length, total: tracked.length } : null,
+    others,
   };
 }

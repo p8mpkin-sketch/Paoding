@@ -15,12 +15,13 @@ import { useServices } from "../app/context";
 import { btnClass, Kbd } from "../kit";
 import { usd } from "../model/text";
 import type { ViewModel } from "../model/viewmodel";
-import { ACTIVITY_POLL_MS } from "./SessionActivity";
 import { Plain } from "./registers";
 import { LEASE_WORD } from "./Sessions";
 import { stepOf, useEvents } from "./TaskLog";
 import { EvidenceDrawer } from "./TaskResult";
 
+/** 在途会话的活动按游标轮询的间隔。 */
+export const ACTIVITY_POLL_MS = 3000;
 const NO_LEASES: LeaseRow[] = [];
 const SKIP_KINDS = new Set(["judge", "rejudge"]); // 判定会话在判定箱里跑，没有 CLI 活动
 const MAX_LEASES = 60;
