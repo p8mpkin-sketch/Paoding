@@ -16,6 +16,7 @@ afterEach(cleanup);
 
 const $ = (c: ParentNode, sel: string) => c.querySelector<HTMLElement>(sel);
 const $$ = (c: ParentNode, sel: string) => [...c.querySelectorAll<HTMLElement>(sel)];
+const within = (c: ParentNode, sel: string) => { const e = c.querySelector<HTMLElement>(sel); if (!e) throw new Error(`找不到 ${sel}`); return e; };
 let seq = 0;
 const ev = (kind: string, body: Record<string, unknown>, actor: Partial<Event["actor"]> = { kind: "sinan", id: "sinan" }, ts?: number): Event => {
   seq++;
@@ -438,6 +439,27 @@ describe("过程：工作记录（假后端 demo-10：两个会话、八十多�
     await waitFor(() => expect($(v.container, "[data-story] [data-chapter]")).not.toBeNull());
     expect($(v.container, '[data-story] [data-chapter-kind="deliver"]')).toBeNull();
     expect($(v.container, "[data-story] [data-points]")).toBeNull();
+  });
+
+  it("假后端 demo-11（求解与复核同时在途，复核开始得更晚）：进度带是求解，复核折成“+1 个会话”，点开列出、点了落到复核的章节", async () => {
+    const { story } = await open10("demo-11");
+    const band = within(story, "[data-story-band]");
+    await waitFor(() => expect(within(band, "[data-band-state]").textContent).toBe("求解会话在做"));
+    expect(within(band, "[data-band-doing]").textContent).toBe("只导出了第一批：循环里忘了把游标往后推。");
+    const more = await waitFor(() => { const b = band.querySelector<HTMLElement>('[data-action="band-others"]'); expect(b).not.toBeNull(); return b!; });
+    expect(more.textContent).toBe("+1 个会话");
+    expect(band.querySelector("[data-band-others]")).toBeNull();
+    // 记录里两个在途会话的章节都在；复核那个开始得晚
+    const live = [...story.querySelectorAll<HTMLElement>('[data-chapter-kind="lease"].on')];
+    expect(live.map((x) => x.textContent!.slice(0, 4))).toEqual(["求解会话", "复核会话"]);
+    fireEvent.click(more);
+    const row = await waitFor(() => { const x = band.querySelector<HTMLElement>("[data-band-other]"); expect(x).not.toBeNull(); return x!; });
+    expect(row.textContent).toContain("复核会话");
+    expect(band.querySelectorAll("[data-band-other]")).toHaveLength(1);
+    fireEvent.click(row);
+    await waitFor(() => expect(story.querySelector<HTMLElement>('[data-chapter][data-selected="true"]')!.textContent).toContain("复核会话"));
+    // 复核自己的那一段也在记录里
+    expect(story.textContent).toContain("先把交付引用的那条测试重跑一遍");
   });
 
   it("两个会话同时在跑：进度带是在途的求解，其余折成“+1 个会话”，点开才列，点一条落到它的章节", async () => {
