@@ -99,9 +99,9 @@
 | 006-9 | 人批的规则在求解会话里连得通；撤销后立即不通 | 全栈集成测试 |
 | 006-10 | 包源连得通、装得上一个包；表外的公网地址不通；焚决的口、宿主其他口、私网不通（“包源”档位下三样各一条）；名字解析不泄到表外（直接去问容器引擎自带的解析器与外面的解析器都被拒）；执行环境给自己的连接打不上放行标记；网关没了执行环境即断网 | 执行层真容器测试；体质试炼 T2 的做完模型一套 |
 | 006-11 | 系统包装得上（含建系统用户、改属主、设置组位的安装脚本）；容器里改不了网络规则、挂不了设备、建不了设备节点、换不了根、看不到宿主进程；命令写的文件会话后端改得动，会话后端写的文件命令改得动；工作区里的文件很多时，改属主这一步的时间不随文件总数涨（只改这一条命令期间新建或改过的）；新建文件的权限不随机器变 | 执行层真容器测试；体质试炼 |
-| 006-12 | 环境活过 600 秒；换届后装过的包在；外部删掉容器后下一条命令自动重建并说明；休眠再唤醒后文件与包在；休眠时在跑的后台任务：留档登记为 exec 类、结束方式是“因环境休眠中止”、唤醒后第一条工具返回里说明；执行层重启后认领；题关了容器被清 | 执行层真容器测试；适配层工具测试 |
-| 006-13 | 跑 3 分钟的命令转后台、不被杀、跑完有通知、输出登记为 exec 类；运行中的尾部不能当依据（引用它被 `deliver` 的校验拒） | 执行层与全栈测试 |
-| 006-14 | 每种环境类失败的原因码与那句话；不再出现“内部错误：SandboxGone” | 适配层工具测试 |
+| 006-12 | 环境活过 600 秒；换届后装过的包在；外部删掉容器后下一条命令自动重建并说明；休眠再唤醒后文件与包在；休眠时在跑的后台任务：留档登记为 exec 类、结束方式是“因环境休眠中止”、唤醒后第一条工具返回里说明；执行层重启后认领；题关了容器被清 | 执行层真容器测试（`executor/tests/test_taskenv.py`）。寿命与换届：`test_one_environment_per_task_that_no_time_limit_ends`（时限给 1 秒照样活着、启动命令里没有时限、标签是题与数据标识、没有租约标签、第二次派工是同一个容器、装进系统的与工作区里的都在）；真等 620 秒的一条 `test_the_environment_and_a_job_in_it_outlive_the_old_600_seconds`（其间每 30 秒照巡查的样子清扫一轮；要 `PD_LONG=1` 才跑，CI 不跑，合并请求里报跑的结果）。重建：`test_a_removed_container_is_rebuilt_on_the_next_command_and_says_so`、`test_the_agent_can_ask_for_a_rebuild`、`test_an_environment_that_cannot_come_back_is_reported_not_raised`、`test_a_container_service_that_does_not_answer_is_reported_and_nothing_is_torn_down`。休眠：`test_hibernation_stops_without_removing_and_the_next_use_wakes_it`、`test_jobs_running_at_hibernation_are_kept_on_record_and_reported_after_waking`、`test_hibernating_when_idle_never_cuts_a_command_that_has_just_started`、`test_allowed_targets_stay_reachable_across_hibernation_and_rebuild_and_follow_the_scope`。重启与认领：`test_closing_the_executor_stops_environments_and_keeps_them`、`test_a_restarted_executor_adopts_environments_by_task`、`test_a_state_file_that_cannot_be_read_is_treated_as_absent`。清扫：`test_orphan_sweep_never_touches_task_environments`、`test_tend_clears_environments_of_closed_or_missing_tasks_only`、`test_tend_hibernates_only_what_has_waited_long_enough_and_is_not_in_use`、`test_tend_adopts_what_an_earlier_process_left_and_clears_it_once_the_task_is_closed`、`test_what_is_left_of_an_environment_is_adopted_too_and_cleared_once_the_task_is_closed`。资源：`test_limits_take_half_of_what_the_host_has_when_the_host_has_less`、`test_the_container_gets_the_fitted_limits_and_status_says_what_was_halved`。清扫钩子与“这道题现在怎样”（`tests/integration/test_sweep_hook.py`）：`test_the_hook_tends_task_environments_with_the_configured_times`、`test_the_environment_times_are_config_items_with_defaults`、`test_a_fault_in_tending_does_not_touch_the_other_two`、`test_a_fault_in_the_reclaim_does_not_stop_the_tending`、`test_a_fault_in_the_old_sweep_surfaces_after_the_tending_has_run`、`test_one_data_directory_is_one_realm_however_it_is_spelled`、`test_task_state_answers_from_this_instances_books`、`test_a_closed_task_whose_closing_moment_cannot_be_read_is_left_alone`。按租约的沙箱：`executor/tests` 原有的 121 条一条不改，全过。适配层工具测试随 1e |
+| 006-13 | 跑 3 分钟的命令转后台、不被杀、跑完有通知、输出登记为 exec 类；运行中的尾部不能当依据（引用它被 `deliver` 的校验拒） | 执行层（`executor/tests/test_taskenv.py`）：`test_a_command_past_its_wait_moves_to_the_background_and_keeps_running`（等待时限给 1 秒的同一条路：到时返回任务号与到此刻的输出、没有留档编号、什么也没登记；任务自己跑完、退出码是它自己的；结束时登记为 exec 类、出处的 `tool` 是 `shell:background`；下一次工具返回里带通知）、`test_background_true_returns_at_once_and_jobs_lists_what_ran`、`test_stopping_a_job_kills_its_whole_tree_and_keeps_the_output`、`test_echo_is_32k_and_says_how_long_the_whole_output_is`。运行中的尾部没有留档编号，所以无从引用；“引用它被 `deliver` 拒”与真跑 3 分钟的那一条在全栈测试里，随 1e |
+| 006-14 | 每种环境类失败的原因码与那句话；不再出现“内部错误：SandboxGone” | 执行层（`executor/tests/test_taskenv.py`）：环境没了并已重建 `test_a_removed_container_is_rebuilt_on_the_next_command_and_says_so`（不抛 `SandboxGone`，回显里没有这个词）；起不来 `test_an_environment_that_cannot_come_back_is_reported_not_raised`、`test_a_container_service_that_does_not_answer_is_reported_and_nothing_is_torn_down`；运行期间没了 `test_a_command_running_when_the_environment_vanishes_ends_as_env_lost`；内存上限 `test_hitting_the_memory_limit_is_a_reason_code_and_the_environment_survives`；因环境休眠中止 `test_jobs_running_at_hibernation_are_kept_on_record_and_reported_after_waking`；转后台见 006-13；取值与摩擦量具一致 `test_the_codes_are_the_ones_the_friction_ruler_reads`。被出口拦下的那一种随 1c。适配层工具测试（智能体实际读到的那句话）随 1e |
 | 006-15 | 计划的校验与回放（`as_of` 看得到历史上的计划）；别的席位提交被拒 | 内核单测 |
 | 006-16 | 两个带目标的会话并行、预留不超分；带目标的会话交付被拒 | 内核单测；全栈并行测试 |
 | 006-17 | 公网连得通且每条有账；名单里的被拦并出卡；任务声明 `declared` 时零出站；不带字段的题行为不变 | 执行层真容器测试；体质试炼 |
@@ -117,6 +117,7 @@
 | 份 | 体质路径上的改动 | 其中 |
 | --- | --- | --- |
 | 1a | 加 611 行、减 29 行（`graph/src/` 15 个文件里的 14 个，`watchdog/src/` 1 个）。其中审读之后为 token 一轨的追问加了 58 行、减 3 行（`reducer/deliver.py` 加 38 减 2，`wire_schema.py` 加 20 减 1，后者是线格式的类型） | `work.py` 约 200 行是做完模型的派生量（状态、余量、墙钟、等人的起点），整段只在带字段的题上走到；`wire_schema.py` 约 60 行是线格式的类型；新文件 `reducer/ask.py` 66 行；哮天犬 43 行 |
+| 1b | 加 1065 行、减 22 行（`executor/src/` 4 个文件：新文件 `taskenv.py` 924 行；`runtime.py` 加 26 减 20；`capture.py` 加 74 减 1；`contract.py` 加 41 减 1）。组装层 `scripts/stack.py` 加 54 减 4（不在体质路径上，列在这里是因为清扫钩子在它里面） | `taskenv.py` 整个文件只有任务级环境走到，按租约的沙箱不经过它。`runtime.py` 的改动是四样：`ExecResult` 多三个带缺省值的字段；闸门的启动允许不带租约标签、不带时限；孤儿清扫与退出时的清理跳过带题号的；空的租约号什么也不销毁。`capture.py` 的 `Follow` 是新加的类，原有的 `pump` 没动 |
 
 ## 五、否决的做法
 
@@ -218,3 +219,110 @@ W1（01 §7 第 2 条的原文）、W5（人批过的规则一律编入，修订
 - 做完模型的题上，交付之后的追问也按“求解会话能用的余量”算收尾保留（开了复核时让出没花的验证份额），与 `/work` 判预算用完是同一个数，比班次模型的算法严一点。
 - **token 一轨的追问（cz 审读时指出，已修）。** 做完模型的题设了 token 上限、求解会话的 token 余量低于 10% 时，状态是“用完”、界限是 token；原先追问只能追加金额，追问被受理而任务再也不动。现在 `follow_up` 有 `budget_add_tokens`，规则与金额相同；token 没有单题硬顶（配置里只有金额与墙钟的），要加硬顶是另一条变更。班次模型的题与没设 token 上限的题不认这个字段。
 - **留给 1e 的一处。** 会话以 `nothing` 正常结束、一次工具调用都没有的，内核不算“正在重试”（它只数以故障或过期结束的租约），状态是“正在安排”。司南要把这一种也按失败退避，不然会一个接一个地起空会话。已写进 17 §4.3 的故障退避。
+
+## 八、实现时定下的细化（1b），等 cz 点头
+
+写执行层这一份时定下的六处。写法同第七节；都已照推荐的做法实现并有测试。
+
+### 8.1 并排加一套，不改原来那一套（006-12、006-14）
+
+**问题。** 表里写的落点是 `runtime.py`、`compile.py`（`Limits`）、`dog.py`（清扫的调用），读起来像是把现有的沙箱改成任务级的。
+
+**选项。**
+
+- a. **并排。** 新文件 `taskenv.py` 里是任务级环境；按租约的沙箱（`launch`、`exec`、`destroy_lease`、`reclaim`）不动，班次模型的题与判官、复核照旧用它。`runtime.py` 只做四处让两套共存的小改。`compile.py` 没有改：`Limits.wall_s` 还在，任务级环境不读它。`dog.py` 没有改：清扫的调用加在组装层已有的清扫钩子里（`scripts/stack.py`），与 2026-11-25 加按租约回收时是同一个做法。
+- b. **改原来那一套。** `launch` 按题里有没有 `exec_model` 分两种走法。
+
+**推荐 a。**
+
+**不选 a 会怎样。** 选 b：班次模型的题、判官的洁净容器、复核的容器都经过被改的代码，原有的 121 条执行层测试要跟着动；撤回 006-12 时要把分支一条条摘出来。a 的撤回是不用这个类。
+
+**兜住它的是什么。** 任务级环境的容器照旧 `--cap-drop ALL`、`no-new-privileges`、内部网络加闸门，建网络、起闸门、采集落盘用的是执行器原有的那几个函数，不是另写的一份。
+
+**证据。** `executor/tests` 原有的 121 条一条不改，全过；`test_orphan_sweep_never_touches_task_environments`。
+
+**改回去的代价。** 大：a 换 b 是把 `taskenv.py` 拆进 `runtime.py`。
+
+### 8.2 “后台”与“因环境休眠中止”记在出处的哪里（006-12、006-13、006-14）
+
+**问题。** 表里写“出处记‘后台’”“结束方式记‘因环境休眠中止’”。出处的字段集合是内核定死的（`_EXEC_FIELDS`），加不了字段；`ended_by` 历来只在工具返回里，不进账。
+
+**选项。**
+
+- a. **记在出处已有的 `tool` 字段的取值里。** 前台仍是 `shell`；后台是 `shell:background`；被休眠停掉的是 `shell:background:hibernated`。内核不解释这个字段，只要求是字符串。
+- b. **给出处加字段。** 改 `_EXEC_FIELDS`、线格式、黄金日志。
+
+**推荐 a。**
+
+**不选 a 会怎样。** 选 b：内核与线格式再改一次，旧日志里的出处少一个字段，回放要兼容两种形状。a 的代价是读这个字段的地方要认前缀：网页结构页现在按 `tool === "shell"` 显示“模型撰写的脚本”，要改成认 `shell` 开头（放在 1f）；在那之前后台任务的留档会显示成“类型化工具 shell:background”，字面不对，但不影响留档本身。
+
+**兜住它的是什么。** 这个取值是执行层写的，不是命令或模型给的。只凭事件账就看得出一份留档是后台任务的、是被休眠停掉的，量具不用靠工具返回。
+
+**证据。** `test_a_command_past_its_wait_moves_to_the_background_and_keeps_running`、`test_jobs_running_at_hibernation_are_kept_on_record_and_reported_after_waking`。
+
+**改回去的代价。** 一个表达式，加上读它的地方。
+
+### 8.3 “宿主不够时取一半”怎么读（006-12）
+
+**问题。** 17 §6.5 写“受宿主实际资源约束：宿主不够时取一半，取了一半要照实写”。一半是谁的一半、哪几项，没有写。
+
+**选项。**
+
+- a. **逐项，取宿主实有的一半。** 要的核数比宿主的核数多，核数取宿主实有的一半；内存同理；进程数不收。宿主的数读不到就原样用。
+- b. **逐项，取缺省值的一半**（2 核、4 GB）。
+- c. **有一项不够就全部减半。**
+
+**推荐 a。** 2 核 4 GB 的机器上是 1 核 2 GB，起得来，也给宿主自己留了一半。
+
+**不选 a 会怎样。** 选 b：宿主比缺省值的一半还小时（2 核 3 GB），上限仍然超过宿主，内存上限形同没有，先倒下的是宿主。选 c：只是内存不够的机器白白少一半的核。
+
+**兜住它的是什么。** 上限只会比设置层给的小，不会大。收过的项写在 `ensure` 的返回与 `status` 里，处境里照实写是 1e 的事。
+
+**证据。** `test_limits_take_half_of_what_the_host_has_when_the_host_has_less`、`test_the_container_gets_the_fitted_limits_and_status_says_what_was_halved`。
+
+**改回去的代价。** 一个十行的函数。
+
+### 8.4 清扫的几个时间（006-12）
+
+**问题。** 17 §6.2 的“关题后〔过一段宽限〕销毁”是占位；“题不存在”的环境什么时候清，没有写。
+
+**定的。**
+
+- 关题后 600 秒销毁（`env_close_grace_s`，组装层配置项，占位）。留这一段是让关题那一刻的收尾（交付时抓的环境清单、导出）先跑完。
+- 账上没有这道题：本进程认识这个环境满 120 秒才清。刚起来的进程，账可能还没读完；也防着把数据目录指错的那一下把别人的环境清掉（数据标识不同时本来就不认，这是第二道）。
+- 等人满 1800 秒休眠（`env_hibernate_s`，17 §6.2 定的 30 分钟）。
+- “这道题现在怎样”答不出来的（查询出错、关题那条事件的时刻读不到），这一轮不碰。
+
+**不这样会怎样。** 关题即删：收尾还在读环境时环境没了。题不存在即删：进程刚起来的那几秒里可能误删。
+
+**证据。** `test_tend_clears_environments_of_closed_or_missing_tasks_only`、`test_tend_hibernates_only_what_has_waited_long_enough_and_is_not_in_use`、`test_task_state_answers_from_this_instances_books`、`test_a_closed_task_whose_closing_moment_cannot_be_read_is_left_alone`。
+
+**改回去的代价。** 三个数。600 这个数请 cz 定。
+
+### 8.5 进程重启后丢了采集的后台任务：标丢失，不杀（006-13）
+
+**问题。** 17 §6.5 写“任务标为‘丢失’，照实告诉智能体，不假装它还在”。任务本身也许还在容器里跑着，杀不杀没有写。
+
+**选项。**
+
+- a. **不杀。** 标 `lost`，通知里写明：也许还在跑（用 `ps` 看），也许结束了；重启之后的输出没有留档，不能当依据。
+- b. **认领时杀掉。**
+
+**推荐 a。** 一个跑了几个小时的计算，结果多半写在工作区的文件里，输出流丢了不等于白跑。杀不杀让智能体自己定。
+
+**不选 a 会怎样。** 选 b：执行层的进程每重启一次，所有任务里跑着的长计算全部作废。
+
+**兜住它的是什么。** 留档的规矩没有松：丢了采集的那一段不登记，通知里写明不能当依据；它写进工作区的文件要当依据，仍然得用一条前台命令读出来，走正常的采集。
+
+**证据。** `test_a_restarted_executor_adopts_environments_by_task`。
+
+**改回去的代价。** 认领时多一条按记号杀进程的调用（现成的函数）。
+
+### 8.6 不改规则、只是记下来的几处
+
+- 一套数据的目录不再回来（删了、换了路径），它名下的环境没有人清，要人工清（`docker ps -a --filter label=paoding.realm`）。孤儿清扫故意不碰带题号的：属主进程死了正是任务级环境的常态。
+- 这一份合入后产品里还没有任何一处在用任务级环境：适配层的接线在 1e。组装层已经建了这个对象，并把清扫钩子的第三段接上了，所以 1e 一接线，休眠与销毁就有人管。
+- 出站仍是现有的闸门，休眠时拆、唤醒时重起。换成出口网关是 1c，届时顺序固定为先停环境再停网关、先起网关再起环境。
+- 休眠着的环境仍然占着它的网络。容器服务缺省的地址池只够约 30 张网络，开着没关的题多了会建不出新的。1c 重做网络时改成休眠让出、唤醒重建；在那之前没有一处在用任务级环境。
+- 容器里的身份、能力集、权限掩码、改属主都没有动，随 1d。
+- 起不来时“系统在重试”目前是每来一条命令试一次；会话层面的退避随 1e。

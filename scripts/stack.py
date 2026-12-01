@@ -26,6 +26,7 @@ TaskControl）交互，跨进程部署时把端口换成 HTTP 客户端即可，
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import json
 import logging
 import os
@@ -86,7 +87,7 @@ from paoding_adapter.contract import (  # noqa: E402
     local_launcher,
 )
 from paoding_adapter.purge import purge_workspaces  # noqa: E402
-from paoding_executor.contract import DockerExecutor, sweep_orphans  # noqa: E402
+from paoding_executor.contract import DockerExecutor, TaskEnvs, TaskState, sweep_orphans  # noqa: E402
 from paoding_fenjue.contract import (  # noqa: E402
     GONGFA_ENV,
     engine_gongfa_path,
@@ -106,6 +107,7 @@ from paoding_graph.contract import (  # noqa: E402
     TokenRegistry,
     load_policy,
     views,
+    waiting_since,
 )
 from paoding_qicao.contract import catalog_of  # noqa: E402
 from paoding_sinan.contract import Sinan, SinanConfig  # noqa: E402
@@ -151,6 +153,8 @@ class StackConfig:
     poll_s: float = 0.5  # 司南与判官的轮询间隔
     dog_interval_s: float = 2.0
     reclaim_grace_s: float = 60.0  # 租约结束后过这么久，才按租约标签回收它留下的沙箱（执行层 reclaim 的宽限）
+    env_hibernate_s: float = 1800.0  # 任务级执行环境：题等人满这么久就休眠（停而不删；执行模型重做 17 §6.2）
+    env_close_grace_s: float = 600.0  # 任务级执行环境：关题后过这么久销毁
     ttl_s: int = 600
     max_sessions: int = 3  # 每道题同时在途的会话上限（司南的线程池大小）；1 即串行
     renew_s: float = 60.0
@@ -216,7 +220,17 @@ class StackConfig:
             **({"bases": ex["bases"]} if "bases" in ex else {}),
             **{
                 k: raw[k]
-                for k in ("poll_s", "dog_interval_s", "reclaim_grace_s", "ttl_s", "renew_s", "stall_s", "max_sessions")
+                for k in (
+                    "poll_s",
+                    "dog_interval_s",
+                    "reclaim_grace_s",
+                    "env_hibernate_s",
+                    "env_close_grace_s",
+                    "ttl_s",
+                    "renew_s",
+                    "stall_s",
+                    "max_sessions",
+                )
                 if k in raw
             },
         )
@@ -321,6 +335,11 @@ def _program(v: object) -> tuple:
 
 def docker_available() -> bool:
     return bool(shutil.which("docker")) and subprocess.run(["docker", "info"], capture_output=True).returncode == 0
+
+
+def realm_of(home: Path) -> str:
+    """这一套数据的标识：数据目录（解析后的绝对路径）的摘要。同一个目录重启多少次都是它；换一个目录就是另一套。"""
+    return hashlib.sha256(str(home.resolve()).encode()).hexdigest()[:12]
 
 
 # ---------- 组装 ----------
@@ -473,6 +492,9 @@ class Stack:
             if cfg.executor == "docker"
             else None
         )
+        # 任务级执行环境（执行模型重做 17 §6）：寿命跟着题。这一套数据的标识取数据目录的摘要，进程重启不变，
+        # 重启后按它把在跑的环境认领回来。会话还不用它（适配层那一份接上）；清扫钩子已经管它。
+        self.taskenvs = TaskEnvs(self.executor, realm_of(home), home / "taskenv") if self.executor is not None else None
 
         # Adapter：上游（假上游或真模型端点）→ 端点代理 → 工具端点 → 会话运行器
         real = cfg.backend == "real"
@@ -615,6 +637,7 @@ class Stack:
         )
         self.url = ""
         self._lease_end_ts: dict[str, int] = {}
+        self._close_ts: dict[str, int] = {}
 
     def _lease_ended_s(self, lease_id: str) -> float | None:
         """执行层按租约标签回收时问的那一句：这个租约在本实例的账上结束多久了（秒）。
@@ -630,9 +653,29 @@ class Stack:
             self._lease_end_ts[lease_id] = evs[0]["ts"]
         return (int(time.time() * 1000) - self._lease_end_ts[lease_id]) / 1000
 
+    def _task_state(self, pid: str) -> TaskState | None:
+        """任务级环境的清扫问的那一句：这道题现在怎样。账上没有这道题答“不存在”；关了的答关了多久；
+        没关的答等人多久了（不在等人是 None）。查不到关题那条事件的时刻答 None（执行层就不碰）。"""
+        st = self.graph.state
+        p = st["problems"].get(pid)
+        if p is None:
+            return TaskState(exists=False)
+        now = int(time.time() * 1000)
+        if p.get("closed"):
+            if pid not in self._close_ts:
+                seq = p.get("closed_seq")
+                evs = self.graph.events(pid, seq - 1, limit=1, upto=seq) if seq else []
+                if not evs or evs[0]["seq"] != seq:
+                    return None
+                self._close_ts[pid] = evs[0]["ts"]
+            return TaskState(closed_s=(now - self._close_ts[pid]) / 1000)
+        since = waiting_since(st, pid)
+        return TaskState(waiting_s=None if since is None else max(0.0, (now - since) / 1000))
+
     def _sweep(self) -> list[str]:
-        """哮天犬的清扫钩子：原有的孤儿清扫（属主进程已死的），加上执行层的回收（启动失败的复查、按租约标签兜底）。
-        两段互不牵连：哪一段出错都不耽误另一段；原有那一段的环境故障照旧抛给巡查循环去记。"""
+        """哮天犬的清扫钩子：原有的孤儿清扫（属主进程已死的），加上执行层的回收（启动失败的复查、按租约标签兜底），
+        再加任务级环境的料理（认领、题关了或不存在的销毁、等人久了的休眠）。
+        三段互不牵连：哪一段出错都不耽误别的；原有那一段的环境故障照旧抛给巡查循环去记。"""
         assert self.executor is not None
         first: BaseException | None = None
         names: list[str] = []
@@ -644,6 +687,11 @@ class Stack:
             names += self.executor.reclaim(self._lease_ended_s, self.cfg.reclaim_grace_s)
         except Exception:  # noqa: BLE001  新回收的缺陷不能带倒巡查（过期回收、预算、原有清扫）
             log("watchdog").exception("按租约标签回收出错，本轮跳过")
+        try:
+            if self.taskenvs is not None:
+                names += self.taskenvs.tend(self._task_state, self.cfg.env_hibernate_s, self.cfg.env_close_grace_s)
+        except Exception:  # noqa: BLE001  同上：任务级环境的料理出错不能带倒巡查
+            log("watchdog").exception("任务级环境的料理出错，本轮跳过")
         if first is not None:
             raise first
         return names
@@ -1081,6 +1129,8 @@ class Stack:
             L.warning("这些线程没在 %.0f 秒内收尾：%s", grace_s, stuck)
             for lid in list(self.runner.live):
                 self.runner.kill(lid, "shutdown")
+        if self.taskenvs is not None:
+            self.taskenvs.close()  # 停下，不删：题没关，下一次起来认领回来
         if self.executor is not None:
             self.executor.close()
         if self.launch_mode == "container":
