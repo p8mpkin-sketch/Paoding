@@ -48,6 +48,13 @@ def default_transport() -> str:
     return "tcp" if sys.platform == "darwin" else "unix"
 
 
+def short_dir(prefix: str) -> Path:
+    """给 Unix 套接字用的临时目录，建在 /tmp 下。套接字的路径有长度上限（macOS 上一百字节出头），而系统临时目录
+    在 macOS 上本身就有五十来个字节，再加目录名与文件名就在上限边上。/tmp 用不了时才退回系统临时目录。"""
+    base = "/tmp" if os.path.isdir("/tmp") and os.access("/tmp", os.W_OK | os.X_OK) else None
+    return Path(tempfile.mkdtemp(prefix=prefix, dir=base))
+
+
 class BaselineBox:
     """一次 baseline 运行的沙箱。用法：
 
@@ -117,7 +124,7 @@ class BaselineBox:
         self.relay = f"{self.sid}-ep"
         labels = ["--label", f"{LABEL}={self.sid}", "--label", f"{ROLE}=endpoints"]
         if self.transport == "unix":
-            self._sock_dir = Path(tempfile.mkdtemp(prefix="pd-eval-"))  # 套接字路径有长度上限，放短路径
+            self._sock_dir = short_dir("pd-eval-")
             self._sock_dir.chmod(0o700)
             self._bridge = UnixBridge(self._sock_dir / "proxy.sock", self.proxy_port)
             mount = ["--mount", f"type=bind,src={self._sock_dir},dst=/run/pd,readonly", "--user", self.user]
