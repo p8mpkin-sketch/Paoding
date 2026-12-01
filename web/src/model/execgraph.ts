@@ -71,7 +71,7 @@ export type XNode = {
   groupHead: boolean;
   /** 组（或所属的组）一共几步。 */
   steps: number;
-  /** 收着的组里有几步出错（别的节点为 0；出错的步自己的状态就是出错）。 */
+  /** 收着的组里有几步出错、收起的框里有几次调用出错（别的节点为 0；出错的步自己的状态就是出错）。 */
   fails: number;
   /** 这一步能不能展开成一小列（有工具调用或登记的文件）；展开了没有。展开的节点更高。 */
   expandable: boolean;
@@ -280,6 +280,13 @@ function unitDrafts(units: readonly Unit<Entry>[], open: ReadonlySet<string>, le
   return out.map((d) => withDetail(d, open));
 }
 
+/** 收起的框那个节点：与组一样，里面有出错的不把它整个标成出错，出错的调用数另记在角标上。 */
+function foldDraft(id: string, entries: Entry[], lease: string, round: number | null, box: string): Draft {
+  const calls = entries.filter((x) => x.kind === "call");
+  const d = draft("fold", id, entries, calls, null, lease, round);
+  return { ...d, fold: box, fails: calls.filter((x) => x.state === "bad" || x.state === "gone").length, state: d.state === "bad" ? "idle" : d.state };
+}
+
 type RoundPlan = { n: number; framed: boolean; drafts: Draft[] };
 type SessionPlan = { g: SessionGroup; own: Entry[]; rounds: RoundPlan[]; folded: Draft | null };
 type TopPlan = { type: "node"; d: Draft } | { type: "stack"; sessions: SessionPlan[] };
@@ -305,12 +312,11 @@ function plan(trace: Trace, open: ReadonlySet<string>): { top: TopPlan[]; tally:
       const rid = `${sid}#${r.n}`;
       if (r.n > 0 && drafts.length > 0) tally.folds.push(rid);
       if (r.n > 0 && drafts.length > 0 && open.has(foldKey(rid))) {
-        const d = draft("fold", `f:${g.lease}#${r.n}`, mine, mine.filter((x) => x.kind === "call"), null, g.lease, r.n);
-        return { n: r.n, framed: false, drafts: [{ ...d, fold: rid }] };
+        return { n: r.n, framed: false, drafts: [foldDraft(`f:${g.lease}#${r.n}`, mine, g.lease, r.n, rid)] };
       }
       return { n: r.n, framed: r.n > 0, drafts };
     }).filter((r) => r.drafts.length > 0);
-    const folded = open.has(foldKey(sid)) ? { ...draft("fold", `f:${g.lease}`, g.entries, g.entries.filter((x) => x.kind === "call"), null, g.lease, null), fold: sid } : null;
+    const folded = open.has(foldKey(sid)) ? foldDraft(`f:${g.lease}`, g.entries, g.lease, null, sid) : null;
     const sp: SessionPlan = { g, own, rounds, folded };
     const last = top[top.length - 1];
     // 与上一个会话在时间上重叠（它还没结束这个就起了）：叠在同一列

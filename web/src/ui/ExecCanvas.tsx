@@ -97,12 +97,12 @@ const Leaf = memo(function Leaf({ data }: NodeProps<LeafNode>) {
     <div className={`xg-n ${n.type} st-${n.state}${on ? " sel" : ""}${n.run ? " in-run" : ""}${n.group ? " in-group" : ""}${n.group && n.group === hl ? " hl" : ""}${n.detail ? " detail" : ""}${hits ? (hits.has(n.id) ? " hit" : " dim") : ""}`} data-node-box={n.id} data-hit={hits ? hits.has(n.id) : undefined}>
       {/* 不另写 aria-label：按钮的名字就是框里的字（读屏与语音操作对得上），框里没有的补在看不见的一段里 */}
       <button type="button" className="xg-n-b" data-node={n.id} data-node-kind={n.type} data-node-state={n.state} data-node-flags={n.flags.join(" ") || undefined}
-        data-node-name={fold ? `${fold.title} ${fold.sum} 收着` : nodeName(n)} aria-pressed={on} tabIndex={tab === n.id ? 0 : -1} onFocus={() => setTab(n.id)} onClick={() => onSelect(on ? null : n.id)}>
+        data-node-name={fold ? `${fold.title} ${fold.sum} 收着${n.fails > 0 ? `，其中 ${n.fails} 处出错` : ""}` : nodeName(n)} aria-pressed={on} tabIndex={tab === n.id ? 0 : -1} onFocus={() => setTab(n.id)} onClick={() => onSelect(on ? null : n.id)}>
         {fold ? (
           <>
             <span className="xg-n-1"><Layers aria-hidden="true" /><b>{fold.title}</b>{" "}<span className="xg-marks">{STATE_WORD[n.state] && <span className="xg-st">{STATE_WORD[n.state]}</span>}</span>{" "}</span>
             <span className="xg-n-2 k-mono">{fold.sum || " "}</span>
-            <span className="sr-only"> 收着</span>
+            <span className="sr-only"> 收着{n.fails > 0 ? `，其中 ${n.fails} 处出错` : ""}</span>
           </>
         ) : n.type === "group" ? (
           <>
@@ -146,7 +146,7 @@ const Leaf = memo(function Leaf({ data }: NodeProps<LeafNode>) {
           ×{n.calls.length}<ChevronsUpDown aria-hidden="true" />
         </button>
       )}
-      {n.type === "group" && n.fails > 0 && <span className="xg-fails k-mono" aria-hidden="true" data-node-fails={n.fails} title={`这一组里有 ${n.fails} 步出错，展开看是哪几步`}><TriangleAlert />出错 {n.fails}</span>}
+      {n.fails > 0 && <span className="xg-fails k-mono" aria-hidden="true" data-node-fails={n.fails} title={`里面有 ${n.fails} 处出错，展开看是哪几步`}><TriangleAlert />出错 {n.fails}</span>}
       {n.type === "group" && (
         <button type="button" className="xg-count corner k-mono" tabIndex={-1} data-action="xg-group-open" data-group={n.id} aria-label={`展开这 ${n.steps} 步`} title="展开成一步一步" onClick={() => onToggleRun(n.id)}>
           ×{n.steps}<ChevronsUpDown aria-hidden="true" />
@@ -322,6 +322,11 @@ const Inner = forwardRef<CanvasHandle, CanvasProps>(function Inner({ layout, tra
   useEffect(() => {
     if (ready && sel) panTo(sel, false, inset.right, inset.bottom);
   }, [ready, sel, inset.right, inset.bottom, box.w, box.h]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // 检视关了：为了让开抽屉平移过的图回到正中（用户没动过视角的话）
+  useEffect(() => {
+    if (ready && !touched && !sel) fit(180);
+  }, [sel]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const s = size();
   // 整张图都在视野里就不用小地图；看不全（放大了、图大）才显示

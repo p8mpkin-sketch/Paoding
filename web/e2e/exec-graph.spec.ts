@@ -374,6 +374,13 @@ test("适应窗口每个时刻都重算：第一次打开、进全屏、窗口�
   await page.setViewportSize({ width: 1280, height: 720 });
   await openGraph(page);
   await expectFitted(page, "第一次打开");
+  // 点最右边的节点：图平移给抽屉让位；关掉检视，图回到正中（没动过视角）
+  const right = (await rects(page, "[data-exec-graph] [data-node]")).sort((a, b) => b.x - a.x)[0];
+  await page.mouse.click(right.x + 20, right.y + right.h / 2);
+  await expect(page.locator("[data-exec-inspect]")).toBeVisible();
+  await page.waitForTimeout(400);
+  await page.locator('[data-action="xg-insp-close"]').click();
+  await expectFitted(page, "关掉检视");
   const z0 = (await view(page)).zoom;
   await page.locator('[data-action="xg-full"]').click();
   await expectFitted(page, "进全屏");
@@ -420,6 +427,40 @@ test.describe("触屏手机第一次打开", () => {
     await expect(g).toHaveAttribute("data-full", "false");
     await page.locator("#tk-dock-in").tap();                           // 没有东西盖着它，点得到
     await expect(page.locator("#tk-dock-in")).toBeFocused();
+  });
+
+  test("单指拖动平移、双指捏合缩放；点节点，检视从底部滑出", async ({ page }) => {
+    await page.goto("/p/demo-10");
+    await expect(page.locator("[data-conn-label]")).toHaveText("实时");
+    await page.locator('[data-task-tab="struct"]').tap();
+    await expect(page.locator("[data-exec-graph] [data-node]").first()).toBeVisible();
+    await page.waitForTimeout(500);
+    const stage = await stageOf(page);
+    const cdp = await page.context().newCDPSession(page);
+    const touch = (type: string, pts: [number, number][]) => cdp.send("Input.dispatchTouchEvent", { type: type as "touchStart", touchPoints: pts.map(([x, y], id) => ({ x, y, id })) });
+    const x = stage.x + stage.w / 2, y = stage.y + stage.h - 12;
+    const v0 = await view(page);
+    // 双指：在画布空白处（最下面的留白）张开，放大
+    await touch("touchStart", [[x - 20, y], [x + 20, y]]);
+    for (let i = 1; i <= 6; i++) { await touch("touchMove", [[x - 20 - i * 12, y], [x + 20 + i * 12, y]]); await page.waitForTimeout(30); }
+    await touch("touchEnd", []);
+    await expect.poll(async () => (await view(page)).zoom).toBeGreaterThan(v0.zoom * 1.3);
+    await expect(page.locator("[data-exec-graph]")).toHaveAttribute("data-touched", "true");
+    // 单指：按住往上拖，图跟着走，倍数不变
+    await page.waitForTimeout(700);                                  // 隔开，免得被当成双击的后一下
+    const v1 = await view(page);
+    const blank = await page.evaluate(([px, py]) => { for (let dy = 0; dy < 200; dy += 8) { const el = document.elementFromPoint(px, py - dy); if (el?.classList.contains("react-flow__pane")) return py - dy; } return py; }, [x, y]);
+    await touch("touchStart", [[x, blank]]);
+    for (let i = 1; i <= 6; i++) { await touch("touchMove", [[x - i * 5, blank - i * 15]]); await page.waitForTimeout(30); }
+    await touch("touchEnd", []);
+    await expect.poll(async () => (await view(page)).y).toBeLessThan(v1.y - 50);
+    expect((await view(page)).zoom).toBeCloseTo(v1.zoom, 2);
+    // 点“适应窗口”回来，点一个节点
+    await page.locator('[data-action="xg-fit"]').tap();
+    await page.waitForTimeout(400);
+    await page.locator("[data-exec-graph] [data-node]").nth(2).tap();
+    await expect(page.locator("[data-exec-graph]")).toHaveAttribute("data-sheet", "bottom");
+    await expect(page.locator("[data-exec-inspect]")).toBeVisible();
   });
 });
 
@@ -479,6 +520,9 @@ test("轮框与会话框收成一个带合计的节点：点它看得到里面�
   const fold = page.locator('[data-node-kind="fold"]');
   await expect(fold).toHaveCount(1);
   await expect(fold).toHaveAttribute("data-node-name", /会话.*模型 \d+ · 工具 \d+.*收着/);
+  // 里面出过错不把它整个标成出错：角标上是出错的次数（demo-10 第一个会话失败 5 次）
+  await expect(fold).toHaveAttribute("data-node-state", "idle");
+  await expect(page.locator('[data-node-kind="fold"]').locator("xpath=..").locator("[data-node-fails]")).toHaveText("出错 5");
   await expect(page.locator(`.xg-box[data-lane="${lane}"]`)).toHaveCount(0);
   const folded = Number(await g.getAttribute("data-nodes"));
   expect(folded).toBeLessThan(n);
@@ -580,7 +624,9 @@ test("键盘走图：Tab 进画布只停一处，方向键在节点间移动，�
   await page.keyboard.press("+");
   await expect.poll(async () => (await view(page)).zoom).toBeGreaterThan(z0);
   await expect(page.locator("[data-exec-graph]")).toHaveAttribute("data-touched", "true");
+  await page.waitForTimeout(250);                                    // 缩放有一小段动画，等它停了再按下一次
   await page.keyboard.press("-");
+  await page.waitForTimeout(250);
   await page.keyboard.press("-");
   await expect.poll(async () => (await view(page)).zoom).toBeLessThan(z0);
   await page.keyboard.press("0");

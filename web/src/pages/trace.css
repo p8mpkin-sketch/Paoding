@@ -230,7 +230,7 @@
 .xg-pulse { position: absolute; inset: -1.5px; border: 2px solid var(--dai); border-radius: 9px; pointer-events: none; animation: xg-pulse 1.4s ease-in-out infinite; }
 /* 细节层：步展开成一小列、收起的框、筛选命中、工具栏里的查找 */
 .xg-n.detail .xg-n-b { height: 48px; }
-.xg-rows-in { margin: 0 0 0 14px; padding: 8px 0 0 8px; list-style: none; border-left: 1.5px solid var(--ink-4); }
+.xg-rows-in { margin: 0 0 0 6px; padding: 8px 0 0 6px; list-style: none; border-left: 1.5px solid var(--ink-4); }
 .xg-row { display: flex; align-items: center; gap: 5px; height: 20px; margin-bottom: 2px; box-sizing: border-box; padding: 0 6px; border: 1px solid var(--rule-2); border-radius: 6px; background: var(--sheet); color: var(--ink-2); font-size: var(--fs-xs); line-height: 18px; white-space: nowrap; overflow: hidden; }
 .xg-row svg { flex: none; width: 11px; height: 11px; color: var(--ink-3); }
 .xg-row b { flex: none; font-weight: 600; color: var(--ink); }
