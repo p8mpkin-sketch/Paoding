@@ -319,4 +319,3 @@ span.tk-vstat { cursor: default; }
   .tk-frow > :nth-child(2), .tk-frow > :nth-child(3), .tk-frow > :nth-child(4) { display: none; }
   .tk-li > li { flex-wrap: wrap; }
 }
-
