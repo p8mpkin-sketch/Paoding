@@ -331,7 +331,7 @@ def test_halt_and_waiting_for_an_answer_are_written_stops() -> None:
             ev(2, 5, "lease", kind="solve"),
             ev(3, 100, "ask", "adapter", question="q", wait=True),
             ev(4, 101, "release", "adapter", lease="l_2", outcome="done"),
-            ev(5, 5000, "hint", "human", answers=["k_3"]),
+            ev(5, 5000, "hint", "human", answers=["q_3"]),
             ev(6, 5003, "lease", kind="solve"),
             ev(7, 6000, "halt", "human"),
             ev(8, 6002, "release", "adapter", lease="l_6", outcome="done"),
@@ -341,6 +341,56 @@ def test_halt_and_waiting_for_an_answer_are_written_stops() -> None:
     assert (
         [s["kind"] for s in r["stops"]] == ["求助等待", "人叫停"] and r["quiet_stops"] == [] and r["effective_s"] == 100
     )
+
+
+def test_running_out_of_budget_or_time_without_closing_is_a_written_stop() -> None:
+    budget = {"usd_milli": 1000, "wall_s": 3600, "verify_share": 0.2}
+    opened = ev(1, 0, "open_problem", "human", lane="open", exec_model="continuous", budget=budget)
+    money = moca.from_events(
+        [
+            opened,
+            ev(2, 5, "lease", kind="solve"),
+            ev(3, 400, "cost", "adapter", task_id="l_2", usd_milli=950),
+            ev(4, 410, "release", "adapter", lease="l_2", outcome="failed"),  # 会话出了故障，余量已低于一成
+            ev(5, 5000, "follow_up", "human", budget_add_usd_milli=1000),
+            ev(6, 5005, "lease", kind="solve"),
+            ev(7, 5100, "cost", "adapter", task_id="l_6", usd_milli=100),
+            ev(8, 5200, "release", "adapter", lease="l_6", outcome="failed"),  # 追加之后余量够：这才是重试
+            ev(9, 5300, "lease", kind="solve"),
+        ]
+    )
+    assert [(s["kind"], s["at_s"]) for s in money["stops"]] == [("预算或时间用完", 410)] and money["quiet_stops"] == []
+    assert money["retry_gaps"] == [{"at_s": 5200, "seconds": 100}] and money["effective_s"] == 410
+    wall = moca.from_events(
+        [
+            opened,
+            ev(2, 5, "lease", kind="solve"),
+            ev(3, 20, "release", "adapter", lease="l_2", outcome="failed"),
+            ev(4, 3600, "budget_mark", "watchdog", mark=100, axis="wall_s"),  # 没有会话在途时到点：题没关
+            ev(5, 3700, "budget_mark", "graph", mark=50, axis="usd_milli"),  # 图服务的复盘线不是界限
+            ev(6, 9000, "follow_up", "human"),
+            ev(7, 9005, "lease", kind="solve"),
+        ]
+    )
+    assert [(s["kind"], s["at_s"]) for s in wall["stops"]] == [("预算或时间用完", 3600)]
+    assert wall["quiet_stops"] == [{"at_s": 20, "seconds": 3580}]  # 到点之前那一段没人做，照实数
+
+
+def test_the_budget_rule_is_only_for_continuous_tasks_and_leaves_room_for_review() -> None:
+    budget = {"usd_milli": 1000, "wall_s": 3600, "verify_share": 0.2}
+    steps = [
+        ev(2, 5, "lease", kind="solve"),
+        ev(3, 400, "cost", "adapter", task_id="l_2", usd_milli=750),
+        ev(4, 410, "release", "adapter", lease="l_2", outcome="failed"),
+        ev(5, 2000, "cost", "adapter"),
+    ]
+    shifts = moca.from_events([ev(1, 0, "open_problem", "human", lane="open", budget=budget), *steps])
+    assert shifts["stops"] == [] and shifts["quiet_stops"] == [{"at_s": 410, "seconds": 1590}]
+    plain = ev(1, 0, "open_problem", "human", lane="open", exec_model="continuous", budget=budget)
+    assert moca.from_events([plain, *steps])["stops"] == []  # 余 250，高于一成：不是用完，是没人做
+    review = ev(1, 0, "open_problem", "human", lane="open", exec_model="continuous", budget=budget, review=True)
+    r = moca.from_events([review, *steps])  # 余 250 里有 200 是留给复核的：求解会话能用的只有 50
+    assert [(s["kind"], s["at_s"]) for s in r["stops"]] == [("预算或时间用完", 410)] and r["quiet_stops"] == []
 
 
 def test_events_that_do_not_start_with_open_are_refused() -> None:

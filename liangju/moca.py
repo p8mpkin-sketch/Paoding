@@ -384,6 +384,7 @@ def check_judge(cfg: JudgeModel, record: dict[str, Any] | None, arm_models: list
 # ---------- 从事件导出里数的三项 ----------
 
 HUMAN_STEPS = ("grant_scope", "revoke_scope", "hint", "follow_up", "halt", "approve")
+WRAP_UP_PCT = 10  # 收尾保留：题预算的这一份（百分数）。余量低于它，做完模型的题就是“预算用完”（设计 17 §4.2）
 
 
 def _spans(events: list[dict[str, Any]], end: int) -> tuple[list[tuple[int, int, bool]], list[tuple[int, int, str]]]:
@@ -393,6 +394,21 @@ def _spans(events: list[dict[str, Any]], end: int) -> tuple[list[tuple[int, int,
     stops: list[tuple[int, int, str]] = []
     stop: tuple[int, str] | None = None
     asks: dict[str, int] = {}
+    # 预算用完（做完模型的题）：没有在途的求解会话，求解会话能用的余量低于收尾保留。余量 = 上限 − 已花，
+    # 开了复核的题另让出验证份额里还没花的部分。上限随追问里的追加预算变。班次模型的题不这样认：它到顶是关题
+    opened = (events[0].get("body") or {}) if events else {}
+    budget = opened.get("budget") or {}
+    cap = int(budget.get("usd_milli") or 0)
+    continuous = opened.get("exec_model") == "continuous"
+    share = float(budget.get("verify_share") or 0) if opened.get("review") else 0.0
+    kinds: dict[str, str] = {}
+    spent = verify_spent = 0
+
+    def money_out() -> bool:
+        if not continuous or cap <= 0 or lease:
+            return False
+        room = cap - spent - max(0, int(share * cap) - verify_spent)
+        return room < -(-cap * WRAP_UP_PCT // 100)
 
     def begin(ts: int, kind: str) -> None:
         nonlocal stop
@@ -407,12 +423,25 @@ def _spans(events: list[dict[str, Any]], end: int) -> tuple[list[tuple[int, int,
 
     for e in events:
         kind, body, ts = e.get("kind"), e.get("body") or {}, int(e.get("ts") or 0)
+        if kind == "lease":
+            kinds[f"l_{e.get('seq')}"] = str(body.get("kind"))
         if kind == "lease" and body.get("kind") == "solve":
             lease[f"l_{e.get('seq')}"] = ts
         elif kind in ("release", "expire_lease") and body.get("lease") in lease:
             failed = kind == "expire_lease" or body.get("outcome") in ("failed", "nothing")
             work.append((lease.pop(body["lease"]), ts, failed))
-            if body.get("outcome") == "budget_exhausted":
+            if body.get("outcome") == "budget_exhausted" or money_out():
+                begin(ts, "预算或时间用完")
+        elif kind == "cost":
+            usd = int(body.get("usd_milli") or 0)
+            spent += usd
+            if kinds.get(str(body.get("task_id"))) == "verify":
+                verify_spent += usd
+            if money_out():
+                begin(ts, "预算或时间用完")
+        elif kind == "budget_mark" and (e.get("actor") or {}).get("kind") == "watchdog":
+            # 墙钟到点的标记（哮天犬记的，mark=100、axis=wall_s）：题没有关，停在“预算或时间用完”
+            if body.get("mark") == 100 and body.get("axis") == "wall_s":
                 begin(ts, "预算或时间用完")
         elif kind == "deliver":
             begin(ts, "已交付")
@@ -426,6 +455,7 @@ def _spans(events: list[dict[str, Any]], end: int) -> tuple[list[tuple[int, int,
             if stop is not None and stop[1] == "求助等待":
                 finish(ts)
         elif kind == "follow_up":
+            cap += int(body.get("budget_add_usd_milli") or 0)
             finish(ts)
         elif kind == "close_problem":
             finish(ts)
