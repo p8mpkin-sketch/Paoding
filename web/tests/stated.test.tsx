@@ -4,6 +4,7 @@
 import { cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { KAITI } from "../mock/kaiti";
+import { createApi } from "../src/api/client";
 import type { ScopeRule } from "../src/api/types";
 import { Cockpit } from "../src/pages/Cockpit";
 import { Kaiti } from "../src/pages/Kaiti";
@@ -223,6 +224,25 @@ describe("设置页：回滚开关", () => {
     const put = r.fetch.calls.find((c) => c.method === "PUT" && c.url === "/v1/settings")!;
     expect(JSON.parse(put.body!).settings.grants).toEqual({ runtime: true, auto: { practice: true }, statement: false });
     expect(field(container).checked).toBe(false);
+  });
+  it("部署没有放行这项功能（应答里没有 live.statement）：不出这个开关，保存别的项时也不写它", async () => {
+    const r = rig();
+    const plain: typeof fetch = async (input, init) => {
+      const res = await r.fetch(input, init);
+      if (!String(input).endsWith("/v1/settings/sources")) return res;
+      const { live: _live, ...rest } = (await res.json()) as Record<string, unknown>;
+      return new Response(JSON.stringify(rest), { status: 200 });
+    };
+    const cfg = { ...r.cfg, fetch: plain };
+    const { container } = renderWith({ ...r, cfg, api: createApi(cfg) }, <SettingsPage />);
+    await waitFor(() => expect(container.querySelector('[data-field="grants.runtime"]')).not.toBeNull());
+    await waitFor(() => expect(container.querySelector("[data-settings-envelope]")).not.toBeNull()); // 那份应答已经读回来了
+    expect(field(container)).toBeNull();
+    fireEvent.click(container.querySelector<HTMLInputElement>('[data-field="grants.auto.practice"]')!);
+    fireEvent.click(container.querySelector<HTMLButtonElement>('[data-action="save-settings"]')!);
+    await waitFor(() => expect(container.querySelector(".settings")!.getAttribute("data-settings-version")).toBe("2"));
+    const put = r.fetch.calls.find((c) => c.method === "PUT" && c.url === "/v1/settings")!;
+    expect(JSON.parse(put.body!).settings.grants).toEqual({ runtime: true, auto: { practice: false } });
   });
   it("新建零出站关着时灰显：没有零出站，就没有“开题时开哪些”这回事", async () => {
     const r = rig();

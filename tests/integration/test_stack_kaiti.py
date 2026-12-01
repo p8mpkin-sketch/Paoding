@@ -283,6 +283,15 @@ def test_settings_sources_are_read_only_and_follow_caps(stack):
     assert e.value.code in (404, 405)
 
 
+def test_settings_sources_say_what_the_assembly_root_has_opened(stack):
+    """设置页据此决定出不出对应的开关：题面地址开题即批没由组装根放行时（产品里现在的样子），
+    grants.statement 改了也不起作用，设置页就不摆它。"""
+    s, url = stack
+    assert call(url, "/v1/settings/sources")["live"] == {"statement": False}
+    s.kaiti.stated = True
+    assert call(url, "/v1/settings/sources")["live"] == {"statement": True}
+
+
 def test_one_sentence_opens_with_zero_egress(stack):
     """扩权第四步（§3.1）：新装缺省 runtime=on，开题只有工作区一条；原文里的地址只作展示，执行时按需申请。"""
     s, url = stack
