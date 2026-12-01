@@ -150,6 +150,7 @@ class StackConfig:
     usage: dict | None = None  # 假上游每个请求回报的 usage
     executor: str = "docker"  # docker | none（none：没有 exec，只适合看界面）
     bases: dict = field(default_factory=lambda: {"basic": "python:3.12-slim"})
+    gateway_image: str = ""  # 任务级执行环境的出口网关的镜像（python3 加 nft）；空即执行层的缺省
     poll_s: float = 0.5  # 司南与判官的轮询间隔
     dog_interval_s: float = 2.0
     reclaim_grace_s: float = 60.0  # 租约结束后过这么久，才按租约标签回收它留下的沙箱（执行层 reclaim 的宽限）
@@ -218,6 +219,7 @@ class StackConfig:
             **({"program": _program(be["program"])} if be.get("program") else {}),
             executor=ex.get("kind", "docker"),
             **({"bases": ex["bases"]} if "bases" in ex else {}),
+            **({"gateway_image": str(ex["gateway_image"])} if ex.get("gateway_image") else {}),
             **{
                 k: raw[k]
                 for k in (
@@ -494,7 +496,17 @@ class Stack:
         )
         # 任务级执行环境（执行模型重做 17 §6）：寿命跟着题。这一套数据的标识取数据目录的摘要，进程重启不变，
         # 重启后按它把在跑的环境认领回来。会话还不用它（适配层那一份接上）；清扫钩子已经管它。
-        self.taskenvs = TaskEnvs(self.executor, realm_of(home), home / "taskenv") if self.executor is not None else None
+        # 它的出站只经出口网关（§7.2）。焚决自己的几个服务口等服务起来之后告诉它（_own_ports）：到私网地址的这些口硬拒。
+        self.taskenvs = (
+            TaskEnvs(
+                self.executor,
+                realm_of(home),
+                home / "taskenv",
+                **({"gateway_image": cfg.gateway_image} if cfg.gateway_image else {}),
+            )
+            if self.executor is not None
+            else None
+        )
 
         # Adapter：上游（假上游或真模型端点）→ 端点代理 → 工具端点 → 会话运行器
         real = cfg.backend == "real"
@@ -534,6 +546,7 @@ class Stack:
         # 端点先起：模型容器的启动器要知道它们在本机回环上的端口
         proxy_port = self.proxy.serve()[1]
         mcp_port = int(self.endpoint.serve().rsplit(":", 1)[1])
+        self._own_ports(proxy_port, mcp_port)
         if real:
             self.cfg.scripts = dict.fromkeys(TASK_KINDS, "real")  # 真实后端各类任务都开；这张表只对假 CLI 有意义
             binding = CliBinding(model=cfg.model, **({"program": list(cfg.program)} if cfg.program else {}))
@@ -795,12 +808,19 @@ class Stack:
         active = bool(lease["active"]) and as_of is None
         return {**out, "problem_id": lease["problem_id"], "kind": lease["kind"], "active": active}
 
+    def _own_ports(self, *ports: int) -> None:
+        """焚决自己的服务口：出口网关对“到私网地址的这些口”硬拒，授权范围里写了那个地址也不开。
+        宿主在网桥上的地址网关本来就一律不放行；这一条兜的是宿主在局域网里的那个地址。"""
+        if self.taskenvs is not None:
+            self.taskenvs.reserved = tuple(sorted({*self.taskenvs.reserved, *ports}))
+
     # ---------- 起 ----------
 
     def start(self) -> str:
         """按次序起：图服务 → 判官运行器 → 司南 → 哮天犬。返回图服务的地址。"""
         threading.excepthook = self._thread_died
         self.url = self.http.serve()
+        self._own_ports(int(self.url.rsplit(":", 1)[1]))
         log("graph").info(
             "HTTP + SSE 在 %s（链头 seq=%d，题 %d 道；人的令牌在 %s）",
             self.url,

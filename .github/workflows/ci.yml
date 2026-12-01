@@ -37,6 +37,8 @@ jobs:
         run: uv run --frozen mypy
       - name: 执行层测试用的通用镜像（不是题目容器）
         run: docker pull python:3.12-slim
+      - name: 出口网关的镜像（python3 加 nft；任务级环境的测试要它，没有就是跳过，跳过即失败）
+        run: docker build -t paoding-gateway:1 - < executor/src/paoding_executor/gateway.Dockerfile
       - name: 单元与对抗测试（带覆盖率；总覆盖率低于 85% 即失败，2026-11-18 实测 86.06%）
         run: uv run --frozen pytest -q --junitxml=pytest.xml --cov --cov-report=json:coverage.json --cov-report= --cov-fail-under=85
       - name: Docker 测试不许跳过（CI 里一定有 Docker；跳过即失败）

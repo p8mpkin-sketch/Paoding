@@ -31,9 +31,19 @@ from paoding_executor.contract import (
     sweep_orphans,
 )
 from paoding_executor.runtime import LABEL, LEASE, OWNER, TASK
-from paoding_executor.taskenv import ADOPT_EVERY_S, MISSING_GRACE_S, REALM, fit
+from paoding_executor.taskenv import ADOPT_EVERY_S, GATEWAY_IMAGE, MISSING_GRACE_S, REALM, fit
 
-pytestmark = pytest.mark.skipif(not _docker_ok(), reason="需要 Docker 与本地镜像 python:3.12-slim")
+GW_IMAGE = os.environ.get("PD_GATEWAY_IMAGE", GATEWAY_IMAGE)  # 出口网关的镜像：python3 加 nft（gateway.Dockerfile）
+
+
+def gateway_ok() -> bool:
+    return (
+        _docker_ok() and subprocess.run(["docker", "image", "inspect", GW_IMAGE], capture_output=True).returncode == 0
+    )
+
+
+NEEDS = f"需要 Docker、本地镜像 python:3.12-slim 与出口网关的镜像 {GW_IMAGE}"
+pytestmark = pytest.mark.skipif(not gateway_ok(), reason=NEEDS)
 KEY = (f"k{i}" for i in itertools.count(1))
 SMALL = Limits(cpu=1.0, mem_mb=256, pids=128, wall_s=0)
 
@@ -43,7 +53,9 @@ def docker(*args: str) -> str:
 
 
 def make(tmp_path, realm: str) -> TaskEnvs:
-    return TaskEnvs(DockerExecutor(FakeGraph(), MemBlobs(), "tok-exec"), realm, tmp_path / "state")
+    return TaskEnvs(
+        DockerExecutor(FakeGraph(), MemBlobs(), "tok-exec"), realm, tmp_path / "state", gateway_image=GW_IMAGE
+    )
 
 
 def clean(realm: str) -> None:
@@ -180,12 +192,12 @@ def test_an_environment_that_cannot_come_back_is_reported_not_raised(te, spec, t
 def test_a_container_service_that_does_not_answer_is_reported_and_nothing_is_torn_down(te, spec):
     te.ensure("p1", spec)
     assert run(te, "echo kept > /opt/kept").exit_code == 0
-    te._state = lambda sid: "unknown"  # 容器服务没答
+    te._states = lambda *names: ["unknown"] * len(names)  # 容器服务没答
     one, two = run(te, "true"), run(te, "true")
     assert (one.ended_by, one.reason) == ("not_run", "env_lost") == (two.ended_by, two.reason)
     assert "容器服务没有应答" in one.output and "第 1 次" in one.output and "第 2 次" in two.output
     assert te.tend(lambda pid: TaskState(waiting_s=9999.0)) == []  # 不知道它在不在跑：不休眠
-    del te._state  # 又答了
+    del te._states  # 又答了
     assert run(te, "cat /opt/kept").output == "kept\n"  # 还是原来那个容器：没答不等于没了，不重建
     assert te.status("p1")["rebuilds"] == 0
 
@@ -431,7 +443,9 @@ def test_limits_take_half_of_what_the_host_has_when_the_host_has_less():
 
 
 def test_the_container_gets_the_fitted_limits_and_status_says_what_was_halved(tmp_path, realm, spec):
-    te = TaskEnvs(DockerExecutor(FakeGraph(), MemBlobs(), "tok-exec"), realm, host=lambda: (1, 1024))
+    te = TaskEnvs(
+        DockerExecutor(FakeGraph(), MemBlobs(), "tok-exec"), realm, host=lambda: (1, 1024), gateway_image=GW_IMAGE
+    )
     want = compile_spec("t", [], ENV, "r0", False, spec.workspace, limits=Limits(cpu=4.0, mem_mb=8192, pids=300))
     got = te.ensure("p1", want)
     assert got["halved"] == ["cpu", "mem"] and (got["limits"].cpu, got["limits"].mem_mb) == (0.5, 512)
