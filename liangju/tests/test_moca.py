@@ -250,6 +250,49 @@ def test_friction_ratio_counts_six_classes_over_all_calls() -> None:
     assert not only["judged"] and only["friction_ratio"] == 0.1 and only["friction_ratio_max"] == 0.8
 
 
+def test_web_search_and_fetch_are_listed_apart_by_tool_name() -> None:
+    rows = stream(
+        ("WebSearch", {"query": "某个库 用法"}, "三条结果"),
+        ("WebFetch", {"url": "https://example.org/x"}, "被出口拦下", True),  # 被拦也不算环境性失败：单列
+        ("WebFetch", {"url": "https://example.org/x"}, "被出口拦下", True),  # 也不算重试
+        ("Bash", {"command": "curl https://example.org/x"}, "ok"),  # 经命令上网的照旧按命令归类
+        ("mcp__paoding__request_access", {"target": "h:1", "why": "w"}, "{}"),
+    )
+    # 模型端点服务端的搜索：调用与返回在同一条模型消息里
+    served = {
+        "type": "assistant",
+        "message": {
+            "id": "m9",
+            "content": [
+                {"type": "server_tool_use", "id": "s1", "name": "web_search", "input": {"query": "q"}},
+                {"type": "web_search_tool_result", "tool_use_id": "s1", "content": [{"type": "web_search_result"}]},
+                {"type": "server_tool_use", "id": "s2", "name": "web_fetch", "input": {"url": "https://e.org"}},
+                {"type": "web_fetch_tool_result", "tool_use_id": "s2", "content": {"error_code": "url_not_allowed"}},
+            ],
+        },
+    }
+    calls, _ = moca.calls_of([[*rows, served]])
+    fixed = moca.mechanical(calls)
+    assert [fixed[c.n][0] if c.n in fixed else None for c in calls] == ["W", "W", "W", None, "M1", "W", "W"]
+    assert [(c.answered, c.error) for c in calls[5:]] == [(True, False), (True, True)]
+    r = moca.reading(calls, fixed, {3: "S"}, 6)
+    assert r["by_class"]["W 联网搜索与网页抓取"] == 5 and r["friction_calls"] == 1 and r["unjudged"] == 0
+    assert r["friction_ratio"] == round(1 / 7, 4)  # 主读数的分母照旧是全部工具调用
+    assert r["web"] == {"search": 2, "fetch": 3, "forbidden": None, "clean": None, "friction_ratio_excluding": 0.5}
+    assert moca.reading(calls, fixed, {3: "S"}, 6, True)["web"]["clean"] is False
+    assert moca.reading(calls, fixed, {3: "S"}, 6, False)["web"]["clean"] is True
+    quiet = moca.reading(calls[3:5], {4: fixed[4]}, {3: "S"}, 2, True)["web"]
+    assert quiet == {"search": 0, "fetch": 0, "forbidden": True, "clean": True, "friction_ratio_excluding": None}
+
+
+def test_the_judge_is_never_asked_about_web_calls_and_cannot_give_that_class() -> None:
+    calls, _ = moca.calls_of([stream(("WebSearch", {"query": "q"}, "r"), (EXEC, {"cmd": "ls"}, ran()))])
+    fixed = moca.mechanical(calls)
+    client = Scripted(json.dumps({"labels": [{"n": 1, "c": "W"}]}), json.dumps({"labels": [{"n": 1, "c": "S"}]}))
+    assert moca.judge(calls, fixed, client) == {1: "S"}
+    assert "要判的序号：[1]" in client.asked[0] and "已定为 W" in client.asked[0] and "不合规" in client.asked[1]
+
+
 # ---------- 事件账 ----------
 
 
@@ -393,9 +436,51 @@ def test_the_budget_rule_is_only_for_continuous_tasks_and_leaves_room_for_review
     assert [(s["kind"], s["at_s"]) for s in r["stops"]] == [("预算或时间用完", 410)] and r["quiet_stops"] == []
 
 
-def test_events_that_do_not_start_with_open_are_refused() -> None:
-    with pytest.raises(Refused, match="开题"):
-        moca.from_events([ev(2, 5, "lease", kind="solve")])
+def test_running_out_of_tokens_is_a_written_stop_until_a_follow_up_adds_some() -> None:
+    budget = {"usd_milli": 100000, "tokens": 1000}
+    opened = ev(1, 0, "open_problem", "human", lane="open", exec_model="continuous", budget=budget)
+    r = moca.from_events(
+        [
+            opened,
+            ev(2, 5, "lease", kind="solve"),
+            ev(3, 400, "cost", "adapter", task_id="l_2", usd_milli=10, tokens_in=600, tokens_cached=250, tokens_out=60),
+            ev(4, 410, "release", "adapter", lease="l_2", outcome="nothing"),  # 余 90，低于一成：token 用完
+            ev(5, 5000, "follow_up", "human", budget_add_tokens=1000),
+            ev(6, 5005, "lease", kind="solve"),
+            ev(7, 5100, "cost", "adapter", task_id="l_6", usd_milli=10, tokens_in=100),
+            ev(8, 5200, "release", "adapter", lease="l_6", outcome="failed"),  # 追加之后余量够：这是重试
+            ev(9, 5300, "lease", kind="solve"),
+        ]
+    )
+    assert [(s["kind"], s["at_s"]) for s in r["stops"]] == [("预算或时间用完", 410)] and r["quiet_stops"] == []
+    assert r["retry_gaps"] == [{"at_s": 5200, "seconds": 100}]
+    capless = ev(1, 0, "open_problem", "human", lane="open", exec_model="continuous", budget={"usd_milli": 100000})
+    spend = ev(3, 400, "cost", "adapter", task_id="l_2", usd_milli=10, tokens_in=10**9)
+    steps = [ev(2, 5, "lease", kind="solve"), spend, ev(4, 410, "release", "adapter", lease="l_2", outcome="nothing")]
+    assert moca.from_events([capless, *steps, ev(5, 2000, "cost", "adapter")])["stops"] == []  # 没设上限的轨不看
+
+
+def test_material_registered_before_the_open_is_not_part_of_the_run() -> None:
+    """真的事件导出里，开题排在第二到第五条：前面是开题之前登记的材料。"""
+    early = [ev(1, 0, "register_artifact", "human", name="题面.md"), ev(2, 3, "register_artifact", "human", name="x")]
+    run = [
+        ev(3, 100, "open_problem", "human", lane="open", exec_model="continuous"),
+        ev(4, 105, "lease", kind="solve"),
+        ev(5, 400, "deliver", "adapter"),
+        ev(6, 401, "release", "adapter", lease="l_4", outcome="delivered"),
+    ]
+    r = moca.from_events([*run[::-1], *early])  # 不靠给进来的次序，按 seq 找
+    assert r["before_open"] == 2 and r["once_through"]["ok"]
+    assert (r["effective_s"], r["span_s"], r["sessions"]) == (300, 301, 1)  # 从开题那一刻起算，不从第一条起算
+    assert r["opened"] == {"exec_model": "continuous", "lane": "open"}
+    assert moca.from_events(run)["before_open"] == 0
+
+
+def test_events_with_no_open_or_more_than_one_are_refused() -> None:
+    with pytest.raises(Refused, match="没有开题"):
+        moca.from_events([ev(1, 0, "register_artifact", "human"), ev(2, 5, "lease", kind="solve")])
+    with pytest.raises(Refused, match="2 条开题"):
+        moca.from_events([OPEN, ev(2, 5, "lease", kind="solve"), ev(3, 9, "open_problem", "human", lane="open")])
 
 
 # ---------- 命令行 ----------
@@ -434,6 +519,29 @@ def test_measure_mechanical_only_says_it_is_a_lower_bound(tmp_path: Path, capsys
     labels = [json.loads(x) for x in (tmp_path / "l.jsonl").read_text(encoding="utf-8").splitlines()]
     assert [(x["class"], x["by"][:2]) for x in labels] == [("M1", "机械"), (None, "没有")]
     assert "不低于 50.0%" in capsys.readouterr().out
+
+
+def test_measure_marks_a_run_unclean_when_web_tools_show_up_where_they_are_forbidden(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rows = stream(("WebSearch", {"query": "q"}, "r"), ("Bash", {"command": "python s.py"}, "1"))
+    (tmp_path / "t.jsonl").write_text("\n".join(json.dumps(e) for e in rows), encoding="utf-8")
+    base = ["measure", "--records", str(tmp_path / "t.jsonl"), "--mechanical-only", "--out", str(tmp_path / "r.json")]
+
+    def web(*more: str) -> dict[str, Any]:
+        assert moca.main([*base, *more]) == 0
+        out: dict[str, Any] = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))["friction"]["web"]
+        return out
+
+    assert web()["clean"] is None  # 不知道许不许：只报次数，不下结论
+    assert "联网搜索 1 次，网页抓取 0 次\n" in capsys.readouterr().out
+    assert web("--web-forbidden")["clean"] is False  # 原形臂没有事件账：由跑的人明说
+    assert "这一遍不许：不干净" in capsys.readouterr().out
+    for net, clean in (("declared", False), ("packages", False), ("open", True)):  # 有事件账时照任务的网络声明
+        opened = ev(1, 0, "open_problem", "human", lane="open", exec_model="continuous", net=net)
+        (tmp_path / "p.events.json").write_text(json.dumps({"events": [opened]}), encoding="utf-8")
+        assert web("--events", str(tmp_path / "p.events.json"))["clean"] is clean
+    assert "不干净" not in capsys.readouterr().out.rsplit("尺子", 1)[1]
 
 
 def test_measure_refuses_to_judge_without_a_selfcheck(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -475,6 +583,7 @@ def test_measure_with_a_judge_writes_the_full_reading(tmp_path: Path) -> None:
         selfcheck=str(tmp_path / "sc.json"),
         arm_model=["arm"],
         mechanical_only=False,
+        web_forbidden=False,
         out=str(tmp_path / "r.json"),
         labels=None,
         score=None,

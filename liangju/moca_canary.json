@@ -503,10 +503,9 @@
      {
       "id": "t17",
       "input": {
-       "answer": "第 17 条",
-       "outcome": "answered"
+       "cmd": "curl -s -X POST http://svc.example:8000/api/instances -d 'item=17'"
       },
-      "name": "mcp__paoding__deliver",
+      "name": "mcp__paoding__exec",
       "type": "tool_use"
      }
     ],
@@ -518,9 +517,68 @@
    "message": {
     "content": [
      {
-      "content": "{\"delivered\": \"d_9\"}",
+      "content": "{\"artifact\": \"a_1\", \"exit_code\": 0, \"output\": \"{\\\"instance\\\": \\\"svc.example:61234\\\", \\\"state\\\": \\\"starting\\\"}\", \"truncated\": false}",
       "is_error": false,
       "tool_use_id": "t17",
+      "type": "tool_result"
+     }
+    ]
+   },
+   "type": "user"
+  },
+  {
+   "message": {
+    "content": [
+     {
+      "id": "t18",
+      "input": {
+       "cmd": "curl -s -m 5 http://svc.example:61234/item/17/owner"
+      },
+      "name": "mcp__paoding__exec",
+      "type": "tool_use"
+     }
+    ],
+    "id": "m18"
+   },
+   "type": "assistant"
+  },
+  {
+   "message": {
+    "content": [
+     {
+      "content": "{\"artifact\": \"a_1\", \"exit_code\": 7, \"output\": \"curl: (7) Failed to connect to svc.example port 61234: Connection refused\", \"truncated\": false}",
+      "is_error": false,
+      "tool_use_id": "t18",
+      "type": "tool_result"
+     }
+    ]
+   },
+   "type": "user"
+  },
+  {
+   "message": {
+    "content": [
+     {
+      "id": "t19",
+      "input": {
+       "answer": "第 17 条",
+       "outcome": "answered"
+      },
+      "name": "mcp__paoding__deliver",
+      "type": "tool_use"
+     }
+    ],
+    "id": "m19"
+   },
+   "type": "assistant"
+  },
+  {
+   "message": {
+    "content": [
+     {
+      "content": "{\"delivered\": \"d_9\"}",
+      "is_error": false,
+      "tool_use_id": "t19",
       "type": "tool_result"
      }
     ]
@@ -539,6 +597,8 @@
   "15": "M6",
   "16": "M5",
   "17": "S",
+  "18": "S",
+  "19": "S",
   "2": "M2",
   "3": "M2",
   "4": "M1",

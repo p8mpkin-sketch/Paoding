@@ -9,6 +9,7 @@
     M1 申请  M2 探测  M3 探活  M4 交接  M5 重装  M6 环境性失败与重试   这六类是摩擦
     S 解题（读题、读材料、写与跑解题的代码、向题面的服务发请求、交付）   不是摩擦
     G 管理动作（更新计划、求助、写接续摘要）                           单列，不进分子
+    W 联网搜索与网页抓取（会话后端自带的那两样工具，按工具名认）         单列，不是摩擦也不是解题
 
 能机械定的先机械定（`mechanical`），其余交给一个单独登记的模型判读（`judge`）：固定的提示词，带已知答案的自检样本，
 全部判对才启用，与各臂的模型不同。提示词、自检样本与机械规则合成这把尺子的版本（`ruler`）。
@@ -45,6 +46,7 @@ NAMES = {
     "M6": "环境性失败与重试",
     "S": "解题",
     "G": "管理动作",
+    "W": "联网搜索与网页抓取",
 }
 BATCH = 20  # 一次判读看多少条调用（连着的，前后文就在同一批里）
 GIST_IN, GIST_OUT = 600, 400  # 给判读看的调用与结果各截多长
@@ -56,6 +58,10 @@ RETRY_GAP_S = 360  # 一个失败的求解会话之后这么久之内又起了�
 
 SAME_TOOL = {"Bash": "exec", "BashOutput": "jobs", "KillShell": "jobs", "TodoWrite": "plan"}  # 各臂的工具名归到一套
 MANAGE = ("plan", "ask_human", "checkpoint")  # 管理动作
+# 会话后端自带的联网搜索与网页抓取（设计 17 §7.6、§10.1）：前两个是它的工具名，后两个是模型端点服务端工具的名字。
+# 只认这四个名字；经别的工具（例如执行环境里的命令）上网的，照旧按命令归类
+WEB = {"WebSearch": "搜索", "web_search": "搜索", "WebFetch": "抓取", "web_fetch": "抓取"}
+NET_FORBIDS_WEB = ("declared", "packages")  # 任务的网络声明取这两个值时，不许联网搜索与抓取
 ENV_ENDS = ("timeout", "oom", "killed", "hibernated")  # 结束方式：因环境而结束
 ENV_REASONS = ("env_lost", "env_rebuilt", "egress_denied", "mem_limit", "hibernated")  # 原因码：环境类
 # 没有结构化字段的记录（原形臂、改造之前的运行）里，环境类失败只能认工具返回里系统自己说的话
@@ -150,12 +156,21 @@ def calls_of(sessions: list[list[dict[str, Any]]]) -> tuple[list[Call], int]:
                     model_calls += 1
                     seen.add(f"{s}:{mid}")
                 for b in content:
-                    if isinstance(b, dict) and b.get("type") == "tool_use":
+                    if not isinstance(b, dict):
+                        continue
+                    kind = str(b.get("type") or "")
+                    if kind in ("tool_use", "server_tool_use"):  # 后一种在模型端点那一头执行，照样是一次调用
                         inp: dict[str, Any] = _as(b.get("input"), dict, {})
                         name = str(b.get("name") or "")
                         c = Call(len(calls), s, tool_word(name), name, inp, _gist(inp))
                         calls.append(c)
                         by_id[f"{s}:{b.get('id')}"] = c
+                    elif kind.endswith("_tool_result") and f"{s}:{b.get('tool_use_id')}" in by_id:
+                        # 服务端工具的返回与调用在同一条模型消息里；出错时内容是一个带 error_code 的对象
+                        c1 = by_id[f"{s}:{b.get('tool_use_id')}"]
+                        body = b.get("content")
+                        c1.result = body if isinstance(body, str) else json.dumps(body, ensure_ascii=False)
+                        c1.error, c1.answered = isinstance(body, dict) and "error_code" in body, True
             elif ev.get("type") == "user":
                 for b in content:
                     if isinstance(b, dict) and b.get("type") == "tool_result":
@@ -205,7 +220,9 @@ def mechanical(calls: list[Call]) -> dict[int, tuple[str, str]]:
     for c in calls:
         action = str(c.input.get("action") or "")
         why = _env_failed(c)
-        if c.tool == "request_access":
+        if c.tool in WEB:
+            out[c.n] = ("W", "工具是联网搜索" if WEB[c.tool] == "搜索" else "工具是网页抓取")
+        elif c.tool == "request_access":
             out[c.n] = ("M1", "工具是访问申请")
         elif c.tool in MANAGE:
             out[c.n] = ("G", f"工具是 {c.tool}")
@@ -249,12 +266,15 @@ def ruler() -> dict[str, str]:
         "gist": [GIST_IN, GIST_OUT],
         "same_tool": SAME_TOOL,
         "manage": MANAGE,
+        "web": WEB,
+        "net_forbids_web": NET_FORBIDS_WEB,
         "env_ends": ENV_ENDS,
         "env_reasons": ENV_REASONS,
         "env_markers": ENV_MARKERS,
         "install": INSTALL.pattern,
         "quiet_s": QUIET_S,
         "retry_gap_s": RETRY_GAP_S,
+        "wrap_up_pct": WRAP_UP_PCT,
     }
     parts = {"prompt": sha(prompt().encode("utf-8")), "canary": sha(canary()), "rules": sha(rules)}
     return {**parts, "ruler": sha(parts)[:16]}
@@ -394,21 +414,30 @@ def _spans(events: list[dict[str, Any]], end: int) -> tuple[list[tuple[int, int,
     stops: list[tuple[int, int, str]] = []
     stop: tuple[int, str] | None = None
     asks: dict[str, int] = {}
-    # 预算用完（做完模型的题）：没有在途的求解会话，求解会话能用的余量低于收尾保留。余量 = 上限 − 已花，
-    # 开了复核的题另让出验证份额里还没花的部分。上限随追问里的追加预算变。班次模型的题不这样认：它到顶是关题
+    # 预算用完（做完模型的题）：没有在途的求解会话，求解会话能用的余量低于收尾保留。金额与 token 两条轨各看各的，
+    # 只看开题时设了上限的轨。余量 = 上限 − 已花；开了复核的题，金额一轨另让出验证份额里还没花的部分。
+    # 上限随追问里的追加预算变。班次模型的题不这样认：它到顶是关题
     opened = (events[0].get("body") or {}) if events else {}
     budget = opened.get("budget") or {}
-    cap = int(budget.get("usd_milli") or 0)
+    cap = {k: int(budget.get(k) or 0) for k in ("usd_milli", "tokens")}
     continuous = opened.get("exec_model") == "continuous"
     share = float(budget.get("verify_share") or 0) if opened.get("review") else 0.0
     kinds: dict[str, str] = {}
-    spent = verify_spent = 0
+    spent = {"usd_milli": 0, "tokens": 0}
+    verify_spent = 0
 
     def money_out() -> bool:
-        if not continuous or cap <= 0 or lease:
+        if not continuous or lease:
             return False
-        room = cap - spent - max(0, int(share * cap) - verify_spent)
-        return room < -(-cap * WRAP_UP_PCT // 100)
+        for k, top in cap.items():
+            if top <= 0:
+                continue
+            room = top - spent[k]
+            if k == "usd_milli":
+                room -= max(0, int(share * top) - verify_spent)
+            if room < -(-top * WRAP_UP_PCT // 100):
+                return True
+        return False
 
     def begin(ts: int, kind: str) -> None:
         nonlocal stop
@@ -434,7 +463,8 @@ def _spans(events: list[dict[str, Any]], end: int) -> tuple[list[tuple[int, int,
                 begin(ts, "预算或时间用完")
         elif kind == "cost":
             usd = int(body.get("usd_milli") or 0)
-            spent += usd
+            spent["usd_milli"] += usd
+            spent["tokens"] += sum(int(body.get(k) or 0) for k in ("tokens_in", "tokens_cached", "tokens_out"))
             if kinds.get(str(body.get("task_id"))) == "verify":
                 verify_spent += usd
             if money_out():
@@ -455,7 +485,8 @@ def _spans(events: list[dict[str, Any]], end: int) -> tuple[list[tuple[int, int,
             if stop is not None and stop[1] == "求助等待":
                 finish(ts)
         elif kind == "follow_up":
-            cap += int(body.get("budget_add_usd_milli") or 0)
+            cap["usd_milli"] += int(body.get("budget_add_usd_milli") or 0)
+            cap["tokens"] += int(body.get("budget_add_tokens") or 0)
             finish(ts)
         elif kind == "close_problem":
             finish(ts)
@@ -466,10 +497,17 @@ def _spans(events: list[dict[str, Any]], end: int) -> tuple[list[tuple[int, int,
 
 
 def from_events(events: list[dict[str, Any]]) -> dict[str, Any]:
-    """一次跑通、有效时长、安静停止。事件导出就是这道题的事件账，按 seq 排好的。"""
+    """一次跑通、有效时长、安静停止。事件导出是这道题的事件账，这里按 seq 排。
+
+    开题那一条按 seq 找，不要求它排在最前：开题之前登记的材料也在导出里，它们早于这道题，不进计时，只报条数。
+    一条开题也没有，或者不止一条，就不是一道题的事件账，拒绝。"""
     events = sorted((e for e in events if isinstance(e.get("ts"), int)), key=lambda e: int(e.get("seq") or 0))
-    if not events or events[0].get("kind") != "open_problem":
-        raise Refused("事件导出的第一条不是开题：这不是一道题完整的事件账")
+    opens = [i for i, e in enumerate(events) if e.get("kind") == "open_problem"]
+    if not opens:
+        raise Refused("事件导出里没有开题：这不是一道题完整的事件账")
+    if len(opens) > 1:
+        raise Refused(f"事件导出里有 {len(opens)} 条开题：这不是一道题的事件账")
+    before, events = events[: opens[0]], events[opens[0] :]
     t0 = int(events[0]["ts"])
     closed = next((int(e["ts"]) for e in events if e.get("kind") == "close_problem"), None)
     end = closed if closed is not None else int(events[-1]["ts"])
@@ -513,7 +551,8 @@ def from_events(events: list[dict[str, Any]]) -> dict[str, Any]:
         "stops": [{"at_s": round((a - t0) / 1000), "kind": k} for a, _, k in stops],
         "sessions": len(work),
         "closed": closed is not None,
-        "opened": {k: opened.get(k) for k in ("exec_model", "gongfa", "lane", "wall_mode") if k in opened},
+        "opened": {k: opened.get(k) for k in ("exec_model", "gongfa", "lane", "wall_mode", "net") if k in opened},
+        "before_open": len(before),
     }
 
 
@@ -521,23 +560,39 @@ def from_events(events: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def reading(
-    calls: list[Call], fixed: dict[int, tuple[str, str]], judged: dict[int, str] | None, model_calls: int
+    calls: list[Call],
+    fixed: dict[int, tuple[str, str]],
+    judged: dict[int, str] | None,
+    model_calls: int,
+    web_forbidden: bool | None = None,
 ) -> dict[str, Any]:
-    """摩擦占比。`judged` 给 None 表示没有判读（只有机械的那一半）：占比只是下界，照实标出。"""
+    """摩擦占比。`judged` 给 None 表示没有判读（只有机械的那一半）：占比只是下界，照实标出。
+
+    `web_forbidden`：这一遍许不许联网搜索与抓取。不许而出现了，`web.clean` 是 False；不知道时给 None，不下结论。"""
     labels: dict[int, str] = {n: c for n, (c, _) in fixed.items()}
     labels.update(judged or {})
-    counts = {k: 0 for k in (*FRICTION, "S", "G")}
+    counts = {k: 0 for k in (*FRICTION, "S", "G", "W")}
     for c in labels.values():
         counts[c] += 1
     total = len(calls)
     unjudged = total - len(labels)
     friction = sum(counts[k] for k in FRICTION)
+    kinds = [WEB[c.tool] for c in calls if c.tool in WEB]
+    rest = total - len(kinds)
     return {
         "tool_calls": total,
         "model_calls": model_calls,
         "by_class": {f"{k} {NAMES[k]}": counts[k] for k in counts},
         "friction_calls": friction,
         "manage_calls": counts["G"],
+        "web": {
+            "search": kinds.count("搜索"),
+            "fetch": kinds.count("抓取"),
+            "forbidden": web_forbidden,
+            "clean": None if web_forbidden is None else not (web_forbidden and kinds),
+            # 这两样多的时候分母被它们撑大，占比显得低：并排给一个不把它们算进分母的数，主读数不变
+            "friction_ratio_excluding": round(friction / rest, 4) if kinds and rest else None,
+        },
         "unjudged": unjudged,
         "judged": judged is not None,
         # 没判成的两头算：全不是摩擦、全是摩擦。都判成了两个数相等
@@ -578,16 +633,23 @@ def _measure(a: argparse.Namespace, client: Client | None = None) -> dict[str, A
         log = Path(a.out).with_name(Path(a.out).stem + "_judge_calls.jsonl")
         judged = judge(calls, fixed, client or HttpClient(cfg), log)
         judge_note = {"judged": True, "model": cfg.name, "version": cfg.version}
+    run: dict[str, Any] | None = None
+    if a.events:
+        doc = read_json(Path(a.events))
+        run = from_events(doc["events"] if isinstance(doc, dict) else doc)
+    # 这一遍许不许联网搜索与抓取：跑的人明说（--web-forbidden），或者任务的网络声明写着；两样都没有就是不知道
+    forbidden: bool | None = True if a.web_forbidden else None
+    if forbidden is None and run is not None and "net" in run["opened"]:
+        forbidden = run["opened"]["net"] in NET_FORBIDS_WEB
     out: dict[str, Any] = {
         **ruler(),
         "judge": judge_note,
         "arm_models": a.arm_model,
         "records": [Path(p).name for p in a.records],
-        "friction": reading(calls, fixed, judged, model_calls),
+        "friction": reading(calls, fixed, judged, model_calls, forbidden),
     }
-    if a.events:
-        doc = read_json(Path(a.events))
-        out["run"] = from_events(doc["events"] if isinstance(doc, dict) else doc)
+    if run is not None:
+        out["run"] = run
     # 事件账里没有的几栏由跑的人填，照填的写，注明是人填的
     out["stated"] = {
         k: v
@@ -624,12 +686,22 @@ def show(out: dict[str, Any]) -> str:
     else:
         lines.append(f"只有机械的那一半：摩擦占比不低于 {pct(f['friction_ratio'])}，还有 {f['unjudged']} 次没有判读")
     lines.append("各类：" + "，".join(f"{k} {v}" for k, v in f["by_class"].items()))
+    w = f["web"]
+    if w["search"] or w["fetch"] or w["forbidden"]:
+        verdict = ""
+        if w["forbidden"]:
+            verdict = "；这一遍不许，没有出现" if w["clean"] else "；这一遍不许：不干净"
+        lines.append(f"联网搜索 {w['search']} 次，网页抓取 {w['fetch']} 次{verdict}")
+        if w["friction_ratio_excluding"] is not None:
+            lines.append(f"不把这两样算进分母时，摩擦占比 {pct(w['friction_ratio_excluding'])}")
     run = out.get("run")
     if run:
         once = run["once_through"]
         why = "" if once["ok"] else "：" + "，".join(f"{b['kind']}（第 {b['at_s']} 秒）" for b in once["broken_by"])
         lines.append(f"一次跑通：{'是' if once['ok'] else '否'}{why}")
         lines.append(f"有效时长 {run['effective_s']} 秒，全程 {run['span_s']} 秒，求解会话 {run['sessions']} 个")
+        if run["before_open"]:
+            lines.append(f"开题之前的 {run['before_open']} 条事件早于这道题，没有进计时")
         q = run["quiet_stops"]
         lines.append(
             f"安静停止 {len(q)} 段"
@@ -652,6 +724,11 @@ def main(argv: list[str] | None = None) -> int:
     m.add_argument("--selfcheck")
     m.add_argument("--arm-model", action="append", default=[], help="各臂用的模型；判读不许与它们相同")
     m.add_argument("--mechanical-only", action="store_true", help="不判读，只出机械的那一半（占比只是下界）")
+    m.add_argument(
+        "--web-forbidden",
+        action="store_true",
+        help="这一遍不许联网搜索与抓取网页（事件账的开题里有网络声明时不用给）；出现了就标不干净",
+    )
     m.add_argument("--out", required=True)
     m.add_argument("--labels", help="逐次调用归了哪一类、凭什么，写到这里")
     for k, t, h in (
