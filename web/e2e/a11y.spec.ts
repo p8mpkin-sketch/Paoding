@@ -350,6 +350,27 @@ for (const theme of THEMES) {
       await page.locator("[data-exec-inspect] .tr-line").nth(1).click();
       await scan("检视");
       await page.locator('[data-action="xg-insp-close"]').click();
+      // 细节层：一步展开成一小列、选中着；一个框收成节点；搜索时其余变淡；按种类筛
+      const more = page.locator('[data-action="xg-step-open"]').first();
+      const id = (await more.getAttribute("data-step"))!;
+      await more.click();
+      await expect(page.locator(`[data-detail="${id}"]`)).toBeVisible();
+      await page.locator(`[data-node="${id}"]`).click();
+      await scan("步展开");
+      await page.locator('[data-action="xg-insp-close"]').click();
+      await page.locator('[data-action="xg-box-fold"]').first().click();
+      await expect(page.locator('[data-node-kind="fold"]')).toHaveCount(1);
+      await scan("框收起");
+      await page.locator('[data-node-kind="fold"]').click();
+      await scan("检视收起的框");
+      await page.locator('[data-action="xg-insp-open-box"]').click();
+      await page.locator('[data-action="xg-search"]').fill("py");
+      await expect(page.locator("[data-exec-hits]")).toBeVisible();
+      await scan("搜索");
+      await page.locator('[data-action="xg-find-clear"]').click();
+      await page.locator('[data-action="xg-filter"]').selectOption("error");
+      await scan("按种类筛");
+      await page.locator('[data-action="xg-find-clear"]').click();
       await page.locator('[data-action="xg-full"]').click();
       await expect(page.locator("[data-exec-graph]")).toHaveAttribute("data-full", "true");
       await scan("全屏");

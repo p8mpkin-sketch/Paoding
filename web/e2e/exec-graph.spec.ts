@@ -604,7 +604,7 @@ test("键盘走图：Tab 进画布只停一处，方向键在节点间移动，�
   expect((await view(page)).zoom).toBe(z1);
 });
 
-test("手机：检视从底部滑出，占画布下面一截；选中的节点留在它上面看得见；单指拖动平移", async ({ page }) => {
+test("手机：检视从底部滑出，占画布下面一截；选中的节点留在它上面看得见", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await openGraph(page);
   const g = page.locator("[data-exec-graph]");
