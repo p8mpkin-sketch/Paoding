@@ -38,7 +38,6 @@ import shutil
 import socket
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 import uuid
@@ -57,6 +56,7 @@ from paoding_adapter.contract import (
     UnixBridge,
 )
 
+from .box import short_dir
 from .harness import PRICES, MeteringLedger
 from .yuanxing import (
     EXTERNAL,
@@ -93,6 +93,8 @@ FORWARD_IN = "/opt/paoding/yuanxing_forward.py"
 CAPS = ("CHOWN", "DAC_OVERRIDE", "FOWNER", "FSETID", "SETUID", "SETGID", "KILL")
 STATUSES = ("ok", "failed", "model_mismatch", "timeout", "unclean")
 RANGE_TRIES = 40  # 在实例口段里找一个空着的口临时听上，至多试这么多次
+CONTROL_FROM = 20000  # 做对照的那个没放行的口从这里起逐个找：低于各系统发临时口的范围，不靠系统给
+CONTROL_TRIES = 2000  # 至多看这么多个口
 SECRET_ENV = ("ANTHROPIC_API_KEY",)  # 这个题次的任务令牌（真实密钥留在代理进程里，容器里没有）
 
 
@@ -242,6 +244,24 @@ def listen_in(lo: int, hi: int, taken: Sequence[int] = ()) -> socket.socket | No
     return None
 
 
+def listen_outside(
+    ports: Sequence[int], ranges: Sequence[tuple[int, int]], start: int = CONTROL_FROM, tries: int = CONTROL_TRIES
+) -> Listener | None:
+    """在这台电脑上听一个**没放行**的口，做「没放行的连不上」的对照。从 start 起逐个试，跳过放行的口与口段，
+    被别人占着的也跳过；看过 tries 个都不行返回 None。
+
+    不用系统给的临时口：有的系统临时口是顺着发的，正好整段落在放行的实例口段里（评测题的实例口段就是
+    高位的那一段），那样要多少个都在放行范围里。"""
+    for port in range(start, min(start + tries, 65536)):
+        if port in ports or any(lo <= port <= hi for lo, hi in ranges):
+            continue
+        try:
+            return Listener(port)
+        except OSError:
+            continue
+    return None
+
+
 # ---------- 读回 ----------
 
 
@@ -336,7 +356,7 @@ class FullPrototype:
         self._sock_dir: Path | None = None
         self._bridge: UnixBridge | None = None
         if self.transport == "unix":
-            self._sock_dir = Path(tempfile.mkdtemp(prefix="pd-yxf-"))
+            self._sock_dir = short_dir("pd-yxf-")
             self._sock_dir.chmod(0o700)
             self._bridge = UnixBridge(self._sock_dir / "proxy.sock", port)
             proxy_up = "/run/pd/proxy.sock"
@@ -510,7 +530,7 @@ class FullPrototype:
         down = [f"{a['name']}:{a['port']}" for a in self.allow if a["local"] and not _local(a["to"])]
         if down:
             raise Refused(f"这台电脑上 {down} 没有服务在听：放行的服务要在起跑之前就通，原形臂拒跑")
-        closed, spare = self._closed()  # 这台电脑上一个没放行的口：从容器里经哪条路都必须连不上
+        closed = self._closed()  # 这台电脑上一个没放行的口：从容器里经哪条路都必须连不上
         opened: list[tuple[str, socket.socket]] = []
         ranged: list[list[Any]] = []  # 各实例口段里临时听上的那个口，[名字, 端口]
         try:
@@ -522,7 +542,7 @@ class FullPrototype:
                 opened.append((r["name"], srv))
                 ranged.append([r["name"], int(srv.getsockname()[1])])
             hosts = [h for h in dict.fromkeys([host_address(), bridge_gateway(), HOST_ALIAS]) if h]
-            hosts += [n["forward_ip"], *[h for h in self.names_in if h != HOST_ALIAS]]
+            hosts += [*[h for h in self.names_in if h != HOST_ALIAS], n["forward_ip"]]  # 名字在前：并行时留名字
             spec = {
                 "relay": [RELAY_ALIAS, PROXY_PORT],
                 "external": [list(t) for t in self.external],
@@ -534,8 +554,7 @@ class FullPrototype:
             sink = export / "probe.json"
             rc = self._once(n, ["python3", "-I", PROBE_IN, json.dumps(spec)], sink, 90)
         finally:
-            for x in (closed, *spare):
-                x.close()
+            closed.close()
             for _, s in opened:
                 s.close()
         net = network_facts(n["net"])
@@ -563,19 +582,16 @@ class FullPrototype:
             "forward_listening": n["listening"],
         }
 
-    def _closed(self) -> tuple[Listener, list[Listener]]:
-        """临时听一个没放行的口。系统给的临时口可能正好落在放行的那一段里，那样的不要（先留着不关，免得又拿到它）。"""
-        spare: list[Listener] = []
-        for _ in range(RANGE_TRIES):
-            got = Listener()
-            if got.port not in [a["port"] for a in self.allow] and not any(
-                r["lo"] <= got.port <= r["hi"] for r in self.ranges
-            ):
-                return got, spare
-            spare.append(got)
-        for x in spare:
-            x.close()
-        raise Refused("找不到一个不在放行范围里的临时口来做对照：放行的口段是不是把临时口的范围全盖住了")
+    def _closed(self) -> Listener:
+        """临时听一个没放行的口：转发层上没有它，放行的服务在这台电脑上用的也不是它。"""
+        ports = [PROXY_PORT, *(p for a in self.allow for p in (a["port"], a["to"]))]
+        got = listen_outside(ports, [(r["lo"], r["hi"]) for r in self.ranges])
+        if got is None:
+            raise Refused(
+                f"从 {CONTROL_FROM} 起的 {CONTROL_TRIES} 个口里找不到一个没放行、又空着的来做对照："
+                "放行的口段是不是把这一段全盖住了"
+            )
+        return got
 
     def probe(self) -> dict[str, Any]:
         """只摆环境、跑探针，不起参照程序，不花钱。合格返回探针记录，不合格抛 Refused。"""
@@ -781,6 +797,7 @@ def show_probes(isolation: Mapping[str, Any]) -> str:
     rows = [
         f"  [{'通' if p['reached'] else '不通'}] {zh[p['kind']]} {p['target']}"
         + (f"（{p['note']}）" if p.get("note") else "")
+        + (f"（同一个地址的另几种写法：{'、'.join(p['same'])}）" if p.get("same") else "")
         for p in isolation["probes"]
     ]
     return "\n".join([f"转发层听着 {isolation['forward_listening']} 个口；探针：", *rows])

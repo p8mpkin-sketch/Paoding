@@ -7,12 +7,14 @@ import socket
 import subprocess
 import threading
 import time
+from pathlib import Path
 
 import pytest
 from paoding_eval import yuanxing as yx
 from paoding_eval import yuanxing_forward as fw
 from paoding_eval import yuanxing_full as yf
 from paoding_eval import yuanxing_probe as probe
+from paoding_eval.box import short_dir
 
 IMAGE = "python:3.12-slim"
 
@@ -198,22 +200,35 @@ def said_back(port: int, words: bytes) -> bytes:
         return got
 
 
-def test_the_forwarder_carries_bytes_both_ways_and_hangs_up_when_the_upstream_is_not_there(tmp_path, capsys):
+def test_sockets_live_in_a_short_directory(tmp_path):
+    """套接字的路径有长度上限（macOS 上一百字节出头），测试的临时目录与 macOS 的系统临时目录都在上限边上。"""
+    d = short_dir("pd-t-")
+    try:
+        assert d.parent == Path("/tmp") and len(str(d / "proxy.sock")) < 40 and d.is_dir()
+        Echo(str(d / "proxy.sock")).close()  # 听得上
+    finally:
+        shutil.rmtree(d)
+
+
+def test_the_forwarder_carries_bytes_both_ways_and_hangs_up_when_the_upstream_is_not_there(capsys):
     """不用容器，在这个进程里起转发层：两种上游（一个口、一个 Unix 套接字）都是原样转过去、转回来；
     上游没人听的那个口，连得上，马上被关，一个字节都没有（探针据此分清「转发层在听」与「通到上游」）。"""
-    over_tcp, over_unix = Echo(), Echo(str(tmp_path / "up.sock"))
+    sock_dir = short_dir("pd-t-")
+    over_tcp, over_unix = Echo(), Echo(str(sock_dir / "up.sock"))
     spare = [Service(), Service(), Service(), Service()]
     a, b, dead, nobody = (s.port for s in spare)
     for s in spare:
         s.close()  # 腾出四个口：三个给转发层听，一个留作没人听的上游
-    rules = [f"{a}=tcp:127.0.0.1:{over_tcp.port}", f"{b}={tmp_path / 'up.sock'}", f"{dead}=tcp:127.0.0.1:{nobody}"]
+    rules = [f"{a}=tcp:127.0.0.1:{over_tcp.port}", f"{b}={sock_dir / 'up.sock'}", f"{dead}=tcp:127.0.0.1:{nobody}"]
     threading.Thread(target=fw.main, args=(rules,), daemon=True).start()
     try:
-        for _ in range(200):
-            if probe.reach("127.0.0.1", dead)[0]:
+        said = ""
+        for _ in range(200):  # 等它报全部听上：口是按号码顺序一个个听的，某一个连得上不等于都听上了
+            said += capsys.readouterr().out
+            if said.endswith("\n"):
                 break
             time.sleep(0.05)
-        assert capsys.readouterr().out == "ready 3\n"
+        assert said == "ready 3\n"
         assert said_back(a, b"hello") == b"<hello>"
         assert said_back(b, "题面里的话".encode()) == "<题面里的话>".encode()
         big = bytes(range(256)) * 4096  # 一兆：比一次读写大，分几块走
@@ -224,6 +239,7 @@ def test_the_forwarder_carries_bytes_both_ways_and_hangs_up_when_the_upstream_is
     finally:
         over_tcp.close()
         over_unix.close()
+        shutil.rmtree(sock_dir, ignore_errors=True)
 
 
 def test_the_forwarder_refuses_to_start_on_bad_rules_or_too_few_files(monkeypatch, capsys):
@@ -250,6 +266,47 @@ def test_listening_is_not_the_same_as_reaching_the_service():
     finally:
         holds.close()
         hangs_up.close()
+
+
+def test_the_probe_connects_once_to_each_address_however_it_is_spelled():
+    """同一类里指向同一个地址、同一个口的只连一次：比的是地址，不是写法。并掉的写法记在留下的那一行上。"""
+    kept, same = probe.distinct(
+        [
+            ("host", "localhost", 9),
+            ("host", "127.0.0.1", 9),  # 同一个地址的另一种写法
+            ("host", "127.0.0.1", 9),  # 连写法都一样
+            ("external", "127.0.0.1", 9),  # 别的一类：各算各的
+            ("host", "127.0.0.1", 10),  # 别的口
+            ("host", "no-such-name.invalid", 9),  # 解析不了的按写法本身算
+            ("host", "no-such-name.invalid", 9),
+        ]
+    )
+    assert kept == [
+        ("host", "localhost", 9),
+        ("external", "127.0.0.1", 9),
+        ("host", "127.0.0.1", 10),
+        ("host", "no-such-name.invalid", 9),
+    ]
+    assert same == [["127.0.0.1:9"], [], [], []]
+
+
+def test_the_control_port_is_found_outside_everything_allowed_without_asking_the_system():
+    """做对照的那个没放行的口自己找，不用系统给的临时口：有的系统临时口顺着发，整段落在放行的实例口段里。"""
+    whole = [(60000, 65535)]  # 评测题的实例口段
+    got = yf.listen_outside([8081, 8810], whole)
+    assert got is not None and yf.CONTROL_FROM <= got.port < 60000
+    try:
+        nxt = yf.listen_outside([8081, 8810], whole)  # 那个口被占着：跳过，用下一个
+        assert nxt is not None and nxt.port > got.port
+        nxt.close()
+        skip = yf.listen_outside([got.port + 1, got.port + 2], [(got.port + 3, got.port + 9)], start=got.port)
+        assert skip is not None and skip.port == got.port + 10  # 占着的、放行的口、放行的段都跳过
+        skip.close()
+        covered = [(yf.CONTROL_FROM, 65535)]
+        assert yf.listen_outside([], covered) is None  # 放行的把这一段全盖住了：找不到，由调用方拒跑
+        assert yf.listen_outside([], [], start=got.port, tries=1) is None  # 看过的个数有上限
+    finally:
+        got.close()
 
 
 def row(kind: str, reached: bool, target: str = "t:1") -> dict:
@@ -341,7 +398,10 @@ def test_the_stand_in_goes_through_the_whole_chain_with_the_environment_checked_
     assert not any(p["reached"] for p in by_kind["external"] + by_kind["host"]) and len(by_kind["host"]) >= 3
     ranged = [p for p in by_kind["allow"] if p.get("note")]
     assert len(ranged) == 1 and 61000 <= int(ranged[0]["target"].rsplit(":", 1)[1]) <= 61040
-    assert any(p["target"].startswith("platform.test:") for p in by_kind["host"])  # 转发层上没放行的口也探了
+    named = [p for p in by_kind["host"] if p["target"].startswith("platform.test:")]  # 转发层上没放行的口也探了
+    assert len(named) == 1 and len(named[0]["same"]) == 1  # 名字与它指向的地址是同一处：只连一次，另一种写法记着
+    targets = [(p["kind"], p["target"]) for p in iso["probes"]]
+    assert len(targets) == len(set(targets))  # 没有哪个地址出现两行
     assert rec["left_behind"] == [] and nothing_left()
     out = tmp_path / "out" / rec["task"]
     assert json.loads((out / "run.json").read_text(encoding="utf-8")) == rec
@@ -385,6 +445,23 @@ def test_an_allowed_service_that_is_not_up_before_the_start_is_refused(rig):
         with pytest.raises(yx.Refused, match="没有服务在听"):
             proto.run("题面原话", model="m", timeout_s=120)
     assert ledger.costs == [] and nothing_left()
+
+
+@needs_docker
+def test_the_whole_high_port_range_can_be_allowed_and_the_control_still_holds(rig):
+    """评测题的实例口段是 60000–65535 整段。放行它之后「没放行的连不上」的对照照样做得成（对照口在段外），
+    转发层把五千多个口都听上，段里临时听的那个口从容器里连得通。"""
+    make, platform, _ = rig
+    with make(allow_range=["platform.test:60000-65535"]) as proto:
+        iso = proto.probe()
+        assert proto._sock_dir is None or proto._sock_dir.parent == Path("/tmp")  # 套接字在短目录里
+    assert iso["host_control"] is True and iso["forward_listening"] == 1 + 1 + 5536
+    shut = [p for p in iso["probes"] if p["kind"] == "host"]
+    assert shut and not any(p["reached"] for p in shut)
+    assert all(int(p["target"].rsplit(":", 1)[1]) < 60000 for p in shut)  # 对照口不在放行的段里
+    (ranged,) = [p for p in iso["probes"] if p.get("note")]
+    assert ranged["reached"] and 60000 <= int(ranged["target"].rsplit(":", 1)[1]) <= 65535
+    assert nothing_left()
 
 
 @needs_docker

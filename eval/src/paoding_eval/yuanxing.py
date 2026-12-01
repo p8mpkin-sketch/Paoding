@@ -276,9 +276,14 @@ def reach(host: str, port: int, wait_s: float = 3) -> bool:
 class Listener:
     """宿主上监听全部接口的一个端口：探针从容器里连它。宿主自己连得上它，是「宿主地址连不上」的正对照。"""
 
-    def __init__(self) -> None:
+    def __init__(self, port: int = 0) -> None:
+        """port 为 0 由系统给一个临时口；给了就听那一个，听不上抛 OSError。"""
         self.srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        self.srv.bind(("0.0.0.0", 0))
+        try:
+            self.srv.bind(("0.0.0.0", port))
+        except OSError:
+            self.srv.close()
+            raise
         self.srv.listen(16)
         self.port = int(self.srv.getsockname()[1])
         threading.Thread(target=self._loop, daemon=True).start()
