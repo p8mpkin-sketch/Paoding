@@ -1,4 +1,6 @@
 {
+ "minutes": 60,
+ "platform": "linux",
  "sparse": {
   "rc": 0,
   "took_s": 3600,
@@ -8,22 +10,61 @@
   "tail": [
    "tick 11",
    "END"
-  ]
+  ],
+  "expected_total": 90,
+  "no_gap": true
  },
  "chatty": {
   "rc": 0,
   "took_s": 3600,
-  "total": 3533500013,
+  "total": 3539800013,
   "stored": 268435456,
   "truncated": true,
   "tail": [
-   "0000000000035334999 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
-   "END 35335000"
+   "0000000000035397999 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "END 35398000"
   ],
-  "lines_reported": 35335000,
-  "expected_total": 3533500013,
+  "lines_reported": 35398000,
+  "expected_total": 3539800013,
   "no_loss": true
  },
- "rss_kb_first": 14564,
- "rss_kb_max": 24212
+ "rss": {
+  "column": [
+   {
+    "at_s": 0,
+    "rss_kb": 15548
+   },
+   {
+    "at_s": 600,
+    "rss_kb": 20996
+   },
+   {
+    "at_s": 1200,
+    "rss_kb": 21512
+   },
+   {
+    "at_s": 1800,
+    "rss_kb": 22268
+   },
+   {
+    "at_s": 2400,
+    "rss_kb": 23004
+   },
+   {
+    "at_s": 3000,
+    "rss_kb": 25388
+   },
+   {
+    "at_s": 3600,
+    "rss_kb": 16028
+   },
+   {
+    "at_s": 3600,
+    "rss_kb": 16092
+   }
+  ],
+  "min_kb": 15548,
+  "max_kb": 25796,
+  "samples": 122
+ }
 }
