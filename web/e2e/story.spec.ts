@@ -238,3 +238,31 @@ test("动作行：标记紧贴动作摘要，思考与模型调用的入口靠�
   expect(silent.length).toBeGreaterThan(0);
   for (const r of silent) { expect(Math.abs(r.silent!.t - r.sum!.t)).toBeLessThanOrEqual(3); expect(r.line.b - r.line.t).toBeLessThanOrEqual(30); }
 });
+
+test("两个会话同时在途（demo-11）：进度带显示在途的求解，其余折成“+1 个会话”，点开才列，点了落到那个会话的章节", async ({ page }) => {
+  for (const [width, height] of [[1360, 900], [390, 844]] as const) {
+    await page.setViewportSize({ width, height });
+    await page.goto("/p/demo-11");
+    await expect(page.locator("[data-conn-label]")).toHaveText("实时");
+    await page.locator('[data-task-tab="steps"]').click();
+    const band = page.locator("[data-story-band]");
+    await expect(band.locator("[data-band-state]")).toHaveText("求解会话在做");
+    const more = band.locator('[data-action="band-others"]');
+    await expect(more).toHaveText("+1 个会话");
+    await expect(band.locator("[data-band-others]")).toHaveCount(0);
+    expect((await band.boundingBox())!.height).toBeLessThanOrEqual(width <= 720 ? 72 : 56);
+    await more.click();
+    const list = band.locator("[data-band-others]");
+    await expect(list).toBeInViewport({ ratio: 1 });
+    await expect(list.locator("[data-band-other]")).toHaveCount(1);
+    await expect(list).toContainText("复核会话");
+    // 列表盖在记录上面，不把带子撑高
+    expect((await band.boundingBox())!.height).toBeLessThanOrEqual(width <= 720 ? 72 : 56);
+    await list.locator("[data-band-other]").click();
+    await expect(list).toHaveCount(0);
+    const ch = page.locator('[data-story] [data-chapter][data-selected="true"]');
+    await expect(ch).toContainText("复核会话");
+    await expect(ch).toBeInViewport();
+    expect(await pageWider(page)).toBeLessThanOrEqual(0);
+  }
+});

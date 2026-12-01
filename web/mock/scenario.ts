@@ -467,7 +467,48 @@ export function staticScripts(): Script[] {
       k.release(S, "solve", 180);
     }
   });
-  return [{ pid: b.pid, steps: b.steps }, { pid: c.pid, steps: c.steps }, { pid: d.pid, steps: d.steps }, { pid: e.pid, steps: e.steps }, { pid: o.pid, steps: o.steps }, { pid: r.pid, steps: r.steps }, { pid: w.pid, steps: w.steps }, { pid: g.pid, steps: g.steps }, { pid: k.pid, steps: k.steps }];
+  // demo-11：开放道，两个会话同时在途（进度带多会话显示规则的示例）：第一个求解会话交了一版并结束；你追问之后
+  // 第二个求解会话在跑，同时另一个模型在复核第一版的交付。复核开始得比第二个求解晚——进度带仍应显示在途的求解，
+  // 复核折成“+1 个会话”。
+  const m = new Builder("demo-11");
+  const page = "给事件列表接口加分页：默认每页 50 条，返回下一页的游标，补上测试。";
+  m.input("statement", `${page}\n`);
+  m.open("示例题：给列表接口加分页", page, {
+    goal: { statement: page, accept: "open" },
+    scope: [{ resource: "workspace", pattern: "", actions: ["read", "write"], risk: "r0" }],
+    budget: { usd_milli: 6000, wall_s: 3600, verify_share: 0.2, bootstrap_share: 0.3 },
+    judges: [], profile: { info: "complete", judge: "none", reversibility: "r0" },
+  });
+  DUO_SESSIONS.forEach((steps, si) => {
+    const S = `S${si + 1}`;
+    if (si === 1) m.ev(HUMAN, "follow_up", () => ({ text: "CSV 导出也照这个办法加上分页。" }));
+    m.lease(S, "solve");
+    const lastSession = si === DUO_SESSIONS.length - 1;
+    steps.forEach((x, n) => {
+      m.ev(adapter(S, "solve"), "cost", (i) => ({ task_id: i[S], source: "proxy", model: "model-a", tokens_in: 4800 + n * 260, tokens_cached: n ? 4300 + n * 250 : 0, tokens_out: 90 + (n % 4) * 70, usd_milli: 24 + (n % 3) * 5, wall_s: 5, price_table: "prices@1" }));
+      const inFlight = lastSession && n === steps.length - 1;
+      if (x.tool === "exec" && !inFlight) m.exec(`e${si}_${n}`, S, "shell", x.gist ?? "", x.out ?? "", x.exit ?? 0, x.truncated ?? false);
+      // 第二个求解会话做到一半时，复核会话开始核第一版的交付；两个会话从这里起同时在途
+      if (lastSession && n === 2) {
+        m.lease("V1", "verify", "dlv");
+        m.exec("e_rr", "V1", "shell", DUO_REVIEW_CMD, "....\n4 passed in 0.31s\n");
+      }
+    });
+    if (!lastSession) {
+      m.authored("answer", S, "事件列表接口加了分页：`limit` 缺省 50、上限 200，返回 `next_cursor`；游标是最后一条的 id。补了四条测试。\n", "text/markdown");
+      m.ev(adapter(S, "solve"), "deliver", (i) => ({
+        outcome: "answered", answer: i.answer,
+        claims: [
+          { text: "不带参数时返回 50 条与下一页的游标，tests/test_events_page.py 的 4 条通过", refs: [i[`e${si}_${steps.length - 1}`]] },
+          { text: "limit 超过 200 时按 200 取", refs: [] },
+        ],
+        self_check: [{ what: "tests/test_events_page.py 重跑一遍", result: "pass", refs: [i[`e${si}_${steps.length - 1}`]] }],
+        unverified: [], needs: [],
+      }), "dlv");
+      m.release(S, "solve", 160);
+    }
+  });
+  return [{ pid: b.pid, steps: b.steps }, { pid: c.pid, steps: c.steps }, { pid: d.pid, steps: d.steps }, { pid: e.pid, steps: e.steps }, { pid: o.pid, steps: o.steps }, { pid: r.pid, steps: r.steps }, { pid: w.pid, steps: w.steps }, { pid: g.pid, steps: g.steps }, { pid: k.pid, steps: k.steps }, { pid: m.pid, steps: m.steps }];
 }
 
 /** demo-9 的长会话：一步是一次模型调用连同它发起的一次工具调用。剧本的留档、计量与会话活动都从这一份出。 */
@@ -597,7 +638,51 @@ const BIG_SESSIONS: LongStep[][] = [
 ];
 
 /** 复核会话（地图 Q34）的示例活动：读交付里的依据、重跑一条自检、交回读数。 */
-export function reviewActivityDemo(): Record<string, unknown>[] {
+/** demo-11 的两个求解会话（第二个在途）与复核会话重跑的那条命令。 */
+const DUO_REVIEW_CMD = "python -m pytest -q tests/test_events_page.py";
+const DUO_SESSIONS: LongStep[][] = [
+  phases([
+    { think: "先看列表接口现在怎么取数，再决定游标用什么。", say: "先看事件列表接口现在的写法和它的测试。", acts: [
+      ["Read", "src/api/events.py", "def list_events():\n    return db.query(Event).all()"],
+      ["exec", "rg -n 'list_events' src tests", "src/api/events.py:14:def list_events():\ntests/test_events.py:9:    rows = list_events()\n"],
+    ] },
+    { say: "现在是一次取全表。改成按 id 做游标：limit 缺省 50、上限 200，返回 next_cursor。", acts: [
+      ["Edit", "src/api/events.py", "Edited src/api/events.py"],
+      ["Write", "tests/test_events_page.py", "Wrote tests/test_events_page.py"],
+      ["exec", "python -m pytest -q tests/test_events_page.py", "....\n4 passed in 0.29s\n"],
+    ] },
+  ]),
+  phases([
+    { say: "CSV 导出走的是另一条路。先看它怎么取数，再把同一套游标接上。", acts: [
+      ["Read", "src/export/csv.py", "def export_csv():\n    rows = db.query(Event).all()\n    return to_csv(rows)"],
+      ["exec", "rg -n 'export_csv' src tests", "src/export/csv.py:8:def export_csv():\ntests/test_export.py:21:    body = export_csv()\n"],
+    ] },
+    { think: "导出是流式的，不能一页一页返回给调用方；应该在内部按游标分批取，对外仍是一个文件。", say: "导出对外仍是一个文件，改成内部按游标分批取，每批 200 条，免得一次把全表读进内存。", acts: [
+      ["Edit", "src/export/csv.py", "Edited src/export/csv.py"],
+      ["exec", "python -m pytest -q tests/test_export.py", "..F\nE   AssertionError: assert 200 == 450\n1 failed, 2 passed in 0.44s\n", { exit: 1 }],
+    ] },
+    { say: "只导出了第一批：循环里忘了把游标往后推。修掉再跑。", acts: [
+      ["Edit", "src/export/csv.py", "Edited src/export/csv.py"],
+      ["exec", "python -m pytest -q tests/test_export.py tests/test_events_page.py"],
+    ] },
+  ]),
+];
+/** 按剧本给会话活动的那几道题：题目 → 各求解会话的步骤。 */
+const SCRIPTED: Record<string, LongStep[][]> = { "demo-10": BIG_SESSIONS, "demo-11": DUO_SESSIONS };
+
+export function reviewActivityDemo(pid = ""): Record<string, unknown>[] {
+  // demo-11：复核还在途——读完交付、重跑了一遍测试，正在逐条对主张，没有收尾
+  if (pid === "demo-11") {
+    return [
+      { kind: "think", text: "两条主张：第一条引用了测试的执行记录，重跑一遍就能核；第二条没有引用，得去读实现。" },
+      { ...turn(3900, 160, 0) },
+      { kind: "say", text: "先把交付引用的那条测试重跑一遍，再去读 limit 上限的实现。" },
+      { kind: "call", tool: "exec", gist: DUO_REVIEW_CMD, id: "w1" },
+      { kind: "result", id: "w1", ok: true, gist: "....\n4 passed in 0.31s", size: 26 },
+      { ...turn(4400, 90, 3700) },
+      { kind: "call", tool: "Read", gist: "src/api/events.py", id: "w2" },
+    ].map((x, i) => ({ n: i + 1, round: 1, ...x }));
+  }
   return [
     { kind: "think", text: "逐条读主张引用的留档，看输出里有没有直接支撑；复现脚本能重跑的重跑一遍。" },
     { ...turn(4100, 180, 0) },
@@ -616,8 +701,9 @@ export function reviewActivityDemo(): Record<string, unknown>[] {
  *  含模型调用（turn：模型、token、停止原因）与思考（think）；t（本机毫秒）由假后端按留档登记的时刻补上。 */
 const turn = (inp: number, out: number, cache: number, stop = "tool_use") => ({ kind: "turn", model: "model-a", in: inp, out, cache_read: cache, cache_write: cache ? 0 : inp - 400, stop });
 export function activityDemo(live: boolean, pid = "", nth = 0): Record<string, unknown>[] {
-  if (pid === "demo-10") {
-    const steps = BIG_SESSIONS[Math.min(nth, BIG_SESSIONS.length - 1)];
+  const scripted = SCRIPTED[pid];
+  if (scripted) {
+    const steps = scripted[Math.min(nth, scripted.length - 1)];
     const xs: Record<string, unknown>[] = [];
     steps.forEach((x, n) => {
       const last = n === steps.length - 1;
