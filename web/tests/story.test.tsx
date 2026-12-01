@@ -9,7 +9,8 @@ import { headline } from "../src/model/groups";
 import { FAIL_STREAK, paraMatches, progressOf, READ_STREAK, storyOf, summarize, sumWord, troubleOf } from "../src/model/story";
 import { buildTrace, entryAtom } from "../src/model/trace";
 import { Cockpit } from "../src/pages/Cockpit";
-import { renderWith, rig, rng } from "./helpers";
+import { TaskStory } from "../src/ui/TaskStory";
+import { liveSession, renderWith, rig, rng } from "./helpers";
 
 afterEach(cleanup);
 
@@ -158,6 +159,39 @@ describe("工作记录的模型（纯函数）", () => {
     expect(g.doingPara).toBe(story.paras.at(-1)!.key);
   });
 
+  it("进度带的会话：正在动的那个（在途的求解优先），其余在途的只给个数；入账说明数的是这个会话已入账的活动条目", () => {
+    seq = 0;
+    const open = ev("open_problem", { title: "t" }, HUMAN, 1000);
+    const solve = ev("lease", { kind: "solve", holder: "sinan" }, undefined, 2000);
+    const verify = ev("lease", { kind: "verify", holder: "sinan" }, undefined, 3000);
+    const S = `l_${solve.seq}`, V = `l_${verify.seq}`;
+    const items = feed(["T", say("先看。再说。"), "T", call("exec", "ls"), "T", call("exec", "pytest", null)]);
+    const trace = buildTrace([open, solve, verify], {
+      [S]: { items, anchored: 3, live: true, now: null },
+      [V]: { items: feed(["T", say("复核中。")], 2000), anchored: null, live: true, now: null },
+    });
+    const story = storyOf(trace);
+    const g = progressOf(trace, story);
+    // 复核会话开始得更晚，但进度带仍是在途的求解
+    expect(g).toMatchObject({ lease: S, kind: "solve", active: true, doing: "先看。" });
+    expect(g.others).toHaveLength(1);
+    expect(g.others[0]).toMatchObject({ lease: V, kind: "verify" });
+    expect(story.byEntry.has(g.others[0].key!)).toBe(true);
+    // 活动条目 1–3 已入账（模型调用、自述、模型调用），其余还没有；调用与它的结果算一条
+    const own = trace.entries.filter((x) => x.lease === S && x.item);
+    expect(g.ledger).toEqual({ done: own.filter((x) => x.anchored === true).length, total: own.length });
+    expect(g.ledger!.done).toBe(3);
+    expect(g.ledger!.done).toBeLessThan(g.ledger!.total);
+    // 这个会话的活动不登记进事件账：没有入账说明
+    const plain = session(["T", say("做。")], undefined, true);
+    expect(progressOf(plain.trace, plain.story)).toMatchObject({ ledger: null, others: [] });
+    // 求解结束后只剩复核在途：进度带换成复核，不再有“其余”
+    const done = buildTrace([open, solve, verify, ev("release", { lease: S, outcome: "done" }, undefined, 9000)], {
+      [S]: { items, anchored: 99, live: false, now: null }, [V]: { items: feed(["T", say("复核中。")], 2000), anchored: null, live: true, now: null },
+    });
+    expect(progressOf(done, storyOf(done))).toMatchObject({ lease: V, kind: "verify", others: [] });
+  });
+
   it("性质：任意次序的活动与事件，轨迹里的每一条恰好落在一个段落里（不丢、不重），段内次序不变；标记与要点都能回指到条目", () => {
     const r = rng(20261130);
     const pick = <T,>(xs: T[]) => xs[Math.floor(r() * xs.length)];
@@ -287,6 +321,15 @@ describe("过程：工作记录（假后端 demo-10：两个会话、八十多�
     expect($(para(story, "整理交付说明"), '[data-flag="cut"]')!.textContent).toBe("模型输出到上限");
     const silent = $(story, '[data-mark="silent"]')!;
     expect(silent.closest("[data-para]")!.querySelector("[data-say]")).toBeNull();
+    // “没有说明”紧跟在动作摘要后面（同一行），不另占一行
+    expect(silent.textContent).toBe("没有说明");
+    expect(silent.previousElementSibling!.getAttribute("data-action")).toBe("para-toggle");
+    // 思考与模型调用的入口、时刻收在行尾的一组里；标记紧贴动作摘要
+    for (const line of $$(story, "[data-action-line]")) {
+      const kids = [...line.children];
+      expect(kids.findIndex((k) => k.classList.contains("st-line-r"))).toBe(kids.length - 1);
+      expect(line.querySelectorAll(':scope > [data-action="heads-toggle"], :scope > time')).toHaveLength(0);
+    }
   });
 
   it("人的操作醒目，并与紧接着的自述同段；会话结束处有要点，每条回指到自述或事件", async () => {
@@ -395,6 +438,36 @@ describe("过程：工作记录（假后端 demo-10：两个会话、八十多�
     await waitFor(() => expect($(v.container, "[data-story] [data-chapter]")).not.toBeNull());
     expect($(v.container, '[data-story] [data-chapter-kind="deliver"]')).toBeNull();
     expect($(v.container, "[data-story] [data-points]")).toBeNull();
+  });
+
+  it("两个会话同时在跑：进度带是在途的求解，其余折成“+1 个会话”，点开才列，点一条落到它的章节", async () => {
+    const r = rig();
+    const vm = (await liveSession(r, "demo-7")).getState().vm!;
+    seq = 0;
+    const open = ev("open_problem", { title: "t" }, HUMAN, 1000);
+    const solve = ev("lease", { kind: "solve", holder: "sinan" }, undefined, 2000);
+    const verify = ev("lease", { kind: "verify", holder: "sinan" }, undefined, 3000);
+    const S = `l_${solve.seq}`, V = `l_${verify.seq}`;
+    const trace = buildTrace([open, solve, verify], {
+      [S]: { items: feed(["T", say("先看结构。"), "T", call("exec", "ls")]), anchored: 2, live: true, now: null },
+      [V]: { items: feed(["T", say("复核中。")], 2000), anchored: null, live: true, now: null },
+    });
+    const picked: string[] = [];
+    const { container } = renderWith(r, <TaskStory data={{ trace, error: null, actErrors: {}, t0: 1000 }} vm={vm} seq={vm.seq} live actions={<button type="button" data-action="band-x" onClick={() => picked.push("x")}>操作</button>} />);
+    const band = $(container, "[data-story-band]")!;
+    expect($(band, "[data-band-state]")!.textContent).toBe("求解会话在做");
+    expect($(band, "[data-band-doing]")!.textContent).toBe("先看结构。");
+    expect($(band, "[data-band-ledger]")!.textContent).toMatch(/^已入账 2 \/ \d+ 条$/);
+    expect($(band, "[data-band-actions] [data-action=band-x]")).not.toBeNull();
+    const more = $(band, '[data-action="band-others"]')!;
+    expect(more.textContent).toBe("+1 个会话");
+    expect($(band, "[data-band-others]")).toBeNull();
+    fireEvent.click(more);
+    const row = await waitFor(() => { const x = $(band, `[data-band-other="${V}"]`); expect(x).not.toBeNull(); return x!; });
+    expect(row.textContent).toContain(V);
+    fireEvent.click(row);
+    await waitFor(() => expect($(container, '[data-chapter][data-selected="true"]')!.textContent).toContain(V));
+    expect($(band, "[data-band-others]")).toBeNull();
   });
 
   it("严格判定的任务（只有事件账）：过程照样排得出来，执行是没有说明的动作，不编叙述", async () => {

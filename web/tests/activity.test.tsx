@@ -1,4 +1,6 @@
-// 会话活动面板（开放道进度可见性）：开放道在跑时显示工具调用序列与最后一条自述；右栏会话点开同一面板；严格道没有这块面板。
+// 会话活动面板撤掉之后（cz 2026-12-01）：它原来承担的东西各有去处——
+// 状态、在做什么、用时花费在过程的进度带上；入账说明在进度带末尾；指导与叫停在进度带右侧；
+// 右栏会话上的入口改成落到过程里那个会话的章节；带标记的条目照旧从活动端点直接取。
 import { cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import { Cockpit } from "../src/pages/Cockpit";
@@ -16,70 +18,70 @@ async function firstSolve(r: ReturnType<typeof rig>, pid: string): Promise<strin
   }
   throw new Error(`${pid} 没有求解会话`);
 }
+async function story(container: HTMLElement) {
+  await waitFor(() => expect($(container, '[data-task-tab="steps"]')).not.toBeNull());
+  fireEvent.click($(container, '[data-task-tab="steps"]')!);
+  return waitFor(() => { const t = $(container, "[data-story]"); expect(t?.querySelector("[data-para]")).not.toBeNull(); return t!; });
+}
 
-describe("会话活动", () => {
-  it("开放道在跑（demo-7）：面板显示正在做的工具调用、最近自述、工具调用序列、耗时与花费", async () => {
+describe("会话活动面板撤掉之后", () => {
+  it("开放道在跑（demo-7）：页面上没有面板；进度带上有状态、在做什么、用时花费、入账说明，右侧有指导与叫停", async () => {
     const r = rig();
     const { container } = renderWith(r, <Cockpit pid="demo-7" asOf={null} node={null} />);
-    const panel = await waitFor(() => { const p = $(container, "[data-activity]"); expect(p?.getAttribute("data-live")).toBe("true"); return p!; });
-    await waitFor(() => expect(panel.querySelectorAll('[data-act="call"]').length).toBe(4));
-    expect($(panel, "[data-act-now]")!.textContent).toContain("git checkout 71aa03b");
-    expect(panel.querySelector('[data-act="call"][data-state="now"]')).not.toBeNull();
-    expect(panel.querySelectorAll('[data-act="call"][data-state="bad"]')).toHaveLength(1); // 跑测试那步退出码非零
-    expect($(panel, "[data-act-said]")!.textContent).toContain("先对比这个函数");
-    expect($(panel, "[data-act-spent]")!.textContent).toBe("$0.24"); // 与右栏“钱花在哪个会话”同一行
-    expect($(panel, "[data-act-elapsed]")!.textContent).toBe("00:26");
+    const st = await story(container);
+    expect($(container, "[data-activity]")).toBeNull();
+    expect($(container, '[data-action="activity-show"]')).toBeNull();
+    const band = $(st, "[data-story-band]")!;
+    await waitFor(() => expect($(band, "[data-band-state]")!.textContent).toContain("在做"));
+    await waitFor(() => expect($(band, "[data-band-doing]")!.textContent).toContain("两个失败都在 test_dates.py"));
+    expect($(band, "[data-band-spent]")!.textContent).toBe("$0.24");
+    expect($(band, "[data-band-elapsed]")!.textContent).toMatch(/^\d\d:\d\d$/);
+    // 入账说明：数的是这个会话的活动条目里已经入账的有几条；还没入账的那几条在原始面板里照旧标“未入账”
+    const m = /^已入账 (\d+) \/ (\d+) 条$/.exec($(band, "[data-band-ledger]")!.textContent!)!;
+    expect(Number(m[1])).toBeGreaterThan(0);
+    expect(Number(m[1])).toBeLessThan(Number(m[2]));
+    // 指导与叫停：页头的还在，进度带上另有一份（翻下去以后够得着）
+    expect($(band, '[data-band-actions] [data-action="band-inject"]')).not.toBeNull();
+    expect($(band, '[data-band-actions] [data-action="band-halt"]')).not.toBeNull();
+    expect(container.querySelectorAll('[data-action="halt"]')).toHaveLength(1);
+    fireEvent.click($(band, '[data-action="band-inject"]')!);
+    await waitFor(() => expect($(container, '[data-action="open-inject"]')!.getAttribute("aria-pressed")).toBe("true"));
+    // 正在做的那条命令在记录最后一段里
+    const last = [...st.querySelectorAll<HTMLElement>('[data-para-type="work"]')].at(-1)!;
+    expect($(last, '[data-flag="now"]')).not.toBeNull();
+    fireEvent.click($(last, '[data-action="para-toggle"]')!);
+    await waitFor(() => expect(last.textContent).toContain("git checkout 71aa03b"));
     expect(r.fetch.calls.some((c) => c.url.includes("/activity"))).toBe(true);
   });
 
-  it("会话已结束（demo-6）：面板默认收起不挡结果；右栏会话点“看活动”打开同一面板，收起后横幅可再点开", async () => {
+  it("会话已结束（demo-6）：右栏会话上的“看过程”落到过程里这个会话的章节；任务已结束，进度带上没有叫停", async () => {
     const r = rig();
     const { container } = renderWith(r, <Cockpit pid="demo-6" asOf={null} node={null} />);
-    const banner = await waitFor(() => { const b = $(container, '[data-action="activity-show"]'); expect(b).not.toBeNull(); return b!; });
-    expect($(container, "[data-activity]")).toBeNull();
     const btn = await waitFor(() => { const b = $(container, '[data-lease] [data-action="lease-activity"]'); expect(b).not.toBeNull(); return b!; });
+    expect(btn.textContent).toBe("看过程");
     const lid = btn.closest("[data-lease]")!.getAttribute("data-lease")!;
     fireEvent.click(btn);
-    const panel = await waitFor(() => { const p = $(container, "[data-activity]"); expect(p?.getAttribute("data-lease")).toBe(lid); return p!; });
-    await waitFor(() => expect($(panel, "[data-act-status]")!.textContent).toBe("已结束"));
-    expect($(panel, "[data-act-now]")!.textContent).toContain("没有在做的事");
-    fireEvent.click($(container, '[data-action="activity-close"]')!);
+    const st = await waitFor(() => { const t = $(container, "[data-story]"); expect(t?.querySelector("[data-chapter]")).not.toBeNull(); return t!; });
+    expect($(container, '[role="tabpanel"]')!.getAttribute("data-pane")).toBe("steps");
+    await waitFor(() => expect($(st, '[data-chapter-kind="lease"][data-selected="true"]')!.textContent).toContain(lid));
     expect($(container, "[data-activity]")).toBeNull();
-    expect(banner.isConnected || $(container, '[data-action="activity-show"]') !== null).toBe(true);
-    fireEvent.click($(container, '[data-action="activity-show"]')!);
-    await waitFor(() => expect($(container, "[data-activity]")).not.toBeNull());
+    // 进度带上是最近的那个会话（复核）：它没有登记进事件账的活动，所以没有入账说明
+    expect($(st, "[data-band-ledger]")).toBeNull();
+    expect($(st, '[data-action="band-halt"]')).toBeNull();
   });
 
-  it("可回放的实时性（demo-7 在跑）：exec 行可点开那次执行的留档；还没入账的条目标“未入账”", async () => {
-    const r = rig();
-    const { container } = renderWith(r, <Cockpit pid="demo-7" asOf={null} node={null} />);
-    const panel = await waitFor(() => { const p = $(container, "[data-activity]"); expect(p?.getAttribute("data-ledger")).toBe("true"); return p!; });
-    await waitFor(() => expect(panel.querySelectorAll('[data-act="call"]').length).toBe(4));
-    const chips = [...panel.querySelectorAll<HTMLElement>('[data-action="act-evidence"]')];
-    expect(chips).toHaveLength(2); // 两次 exec 已返回；Read 不是执行，没有留档
-    expect(chips.every((c) => c.closest('[data-act="call"]')!.getAttribute("data-tool") === "exec")).toBe(true);
-    // 入账到第二次 exec 返回为止：之后的自述、Read、在做的 exec 都标未入账；自述不可点
-    const calls = [...panel.querySelectorAll<HTMLElement>('[data-act="call"]')];
-    expect(calls.map((c) => c.getAttribute("data-anchored"))).toEqual(["yes", "yes", "no", "no"]);
-    expect($(panel, '[data-act="say"][data-anchored="no"] [data-act-pending]')).not.toBeNull();
-    expect(panel.querySelector('[data-act="say"] button')).toBeNull();
-    expect($(panel, "[data-act-ledger]")!.textContent).toContain("已入账 8 / 15");
-    fireEvent.click(chips[1]);
-    const id = chips[1].getAttribute("data-artifact-ref")!;
-    await waitFor(() => expect(document.querySelector(`[data-evidence="${id}"]`)).not.toBeNull());
-  });
-
-  it("回放（demo-7 拨到第一次 exec 入账那一刻）：只排那一刻已入账的条目，不轮询、不标未入账", async () => {
+  it("回放（demo-7 拨到第一次 exec 入账那一刻）：只排那一刻已入账的条目，不轮询、不标未入账；进度带上没有操作", async () => {
     const r = rig();
     const live = await r.api.activity((await firstSolve(r, "demo-7")), 0);
     const first = live.items.find((x) => x.kind === "result" && x.artifact)! as { artifact: string };
     const seq = Number(first.artifact.slice(2));
     const { container } = renderWith(r, <Cockpit pid="demo-7" asOf={seq} node={null} />);
-    const panel = await waitFor(() => { const p = $(container, "[data-activity]"); expect(p?.getAttribute("data-replay")).toBe("true"); return p!; });
-    await waitFor(() => expect($(panel, "[data-act-status]")!.textContent).toBe(`回放到 seq=${seq}`));
-    expect(panel.querySelectorAll('[data-act="call"]')).toHaveLength(1);
-    expect(panel.querySelector("[data-act-pending]")).toBeNull();
-    expect(panel.getAttribute("data-live")).toBe("false");
+    const st = await story(container);
+    await waitFor(() => expect($(st, "[data-band-ledger]")!.textContent).toMatch(/^已入账 \d+ 条$/));
+    expect($(st, "[data-band-actions]")).toBeNull();
+    fireEvent.click($(st, '[data-action="story-expand"]')!);
+    await waitFor(() => expect(st.querySelectorAll("[data-act]")).toHaveLength(1));
+    expect(st.textContent).not.toContain("未入账");
     const before = r.fetch.calls.filter((c) => c.url.includes("/activity")).length;
     await new Promise((res) => setTimeout(res, 50));
     expect(r.fetch.calls.filter((c) => c.url.includes("/activity")).length).toBe(before);
@@ -89,12 +91,14 @@ describe("会话活动", () => {
     expect(early.status).toBe("none");
   });
 
-  it("严格道（demo-1）：没有会话活动面板，右栏会话行上也没有“看活动”；过程追踪仍读各会话的活动（判定会话除外）", async () => {
+  it("严格道（demo-1）：右栏会话行上没有“看过程”；过程追踪仍读各会话的活动（判定会话除外）；没有活动的会话没有入账说明", async () => {
     const r = rig();
     const { container } = renderWith(r, <Cockpit pid="demo-1" asOf={null} node={null} />);
     await waitFor(() => expect(container.querySelectorAll("[data-lease]").length).toBeGreaterThan(0));
     expect($(container, "[data-activity]")).toBeNull();
     expect($(container, '[data-action="lease-activity"]')).toBeNull();
+    const st = await story(container);
+    expect($(st, "[data-band-ledger]")).toBeNull();
     // 判定会话在判定箱里跑，没有 CLI 活动，不去读
     const judges = (await r.api.status("demo-1")).leases.filter((l) => l.kind === "judge" || l.kind === "rejudge").map((l) => l.id);
     expect(r.fetch.calls.filter((c) => judges.some((j) => c.url.includes(`/leases/${j}/activity`)))).toEqual([]);

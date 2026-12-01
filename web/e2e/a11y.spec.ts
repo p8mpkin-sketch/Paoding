@@ -296,10 +296,7 @@ for (const theme of THEMES) {
       expect(r.violations.map((v) => `${what} ${v.id}（${v.impact}）× ${v.nodes.length}：${v.nodes.slice(0, 3).map((n) => n.target.join(" ")).join(" | ")}`)).toEqual([]);
     };
     await page.goto("/p/demo-9");
-    await expect(page.locator("[data-activity] [data-act='call']").first()).toBeVisible();
-    await page.locator('[data-activity] [data-action="act-run-toggle"]').first().click();
-    await page.locator('[data-activity] [data-act="call"][data-state="bad"] [data-action="act-toggle"]').first().click();
-    await scan("会话活动面板");
+    await expect(page.locator("[data-conn-label]")).toHaveText("实时");
     await page.locator('[data-task-tab="struct"]').click();
     await page.locator('[data-action="struct-trace"]').click();
     await expect(page.locator("[data-trace] [data-run]")).toHaveCount(3);
@@ -335,6 +332,8 @@ for (const theme of THEMES) {
       await expect(page.locator("[data-story] [data-para]").first()).toBeVisible();
       await page.locator('[data-action="story-follow"]').click();
       await scan("工作记录（收着）");
+      // 进度带上的入账说明与右侧的操作（原来在会话活动面板里）
+      if (width > 720) await expect(page.locator('[data-story-band] [data-action="band-inject"]')).toBeVisible();
       await page.locator('[data-story] [data-mark]').first().click();
       await expect(page.locator("[data-story] [data-mark-list]").first()).toBeVisible();
       await scan("工作记录（点开一个标记）");
