@@ -26,7 +26,15 @@ const clone = <T,>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
 const GRANTS_OFF: Grants = { runtime: false, auto: { practice: true } };
 
 function GrantsSec({ draft, set, writable }: { draft: Settings; set: (p: (s: Settings) => void) => void; writable: boolean }) {
+  const { api } = useServices();
   const g = draft.grants ?? GRANTS_OFF;
+  // 这个部署放行了“原文里写明的地址一新建就能访问”没有：没放行时下面那个开关改了也不起作用，不摆出来
+  const [statementLive, setStatementLive] = useState(false);
+  useEffect(() => {
+    let live = true;
+    api.settingsSources().then((d) => { if (live) setStatementLive(d.live?.statement === true); }, () => { if (live) setStatementLive(false); });
+    return () => { live = false; };
+  }, [api]);
   return (
     <div className="grants" data-grants>
       <label>
@@ -39,12 +47,12 @@ function GrantsSec({ draft, set, writable }: { draft: Settings; set: (p: (s: Set
           onChange={(e) => set((s) => { const cur = s.grants ?? GRANTS_OFF; s.grants = { ...cur, auto: { practice: e.target.checked } }; })} />
         {" "}练习道白名单内的申请自动批准（地址在练习道信封里、风险表给 r0、预算在练习上限内）
       </label>
-      <label>
+      {statementLive && <label>
         {/* 没写这一项即开（服务端的缺省）；去掉勾选才写进设置。只在连续执行的部署上起作用，别处开着也不改变任何题 */}
         <input type="checkbox" checked={g.statement ?? true} disabled={!writable || !g.runtime} data-field="grants.statement"
           onChange={(e) => set((s) => { s.grants = { ...(s.grants ?? GRANTS_OFF), statement: e.target.checked }; })} />
         {" "}原文里写明的地址一新建就能访问：新建页在回车前逐条列出、可以勾掉，新建后在任务页可以撤销。只对“做到做完为止”的任务生效（设置项 lanes.exec_model 为 continuous）；去掉勾选后这些地址也等智能体申请、你批
-      </label>
+      </label>}
     </div>
   );
 }

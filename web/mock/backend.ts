@@ -866,6 +866,8 @@ export function createMock(opts: { autoplayMs?: number } = {}) {
             hard: { usd_milli: 6000, wall_s: 3600, bootstrap_share: null, note: "" },
           },
         },
+        // 假服务录了“原文里写明的地址一新建就能访问”的那一段，按放行了算
+        live: { statement: true },
       });
     }
     if (!auth.startsWith("Bearer ") || !auth.slice(7).trim()) return err(401, "forbidden_op", "写操作须带 Authorization: Bearer <令牌>");

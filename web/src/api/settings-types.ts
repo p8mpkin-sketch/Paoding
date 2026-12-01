@@ -42,4 +42,5 @@ export type PracticeEnvelope = {
   goal: { max_attempts_max: number };
 };
 export type PriorTier = { usd_milli: number; wall_s: number; bootstrap_share: number | null; note: string };
-export type SettingsSources = { envelope: PracticeEnvelope; priors: { version: string; placeholder: boolean; tiers: Record<string, PriorTier> } };
+/** live：这个部署的组装根放行了哪几样（可缺，缺即都没放行）。没放行的，设置页不出对应的开关：改了也不起作用。 */
+export type SettingsSources = { envelope: PracticeEnvelope; priors: { version: string; placeholder: boolean; tiers: Record<string, PriorTier> }; live?: { statement?: boolean } };
