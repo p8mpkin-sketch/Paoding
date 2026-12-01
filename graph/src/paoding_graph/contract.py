@@ -138,6 +138,27 @@ def closeout_items(state: State, pid: str) -> list[Body]:
     return _items(state, pid)
 
 
+def run_state(state: State, pid: str) -> Body | None:
+    """做完模型的题此刻处在哪一种写明的状态（体质修炼 006-4，17 §3.1）；别的题、关了的题 None。"""
+    from .work import run_state as _rs
+
+    return _rs(state, pid)
+
+
+def wall_used_ms(state: State, pid: str, now: int) -> int:
+    """做完模型的题这一轮用掉的墙钟（毫秒）：要等的求助在等人时不算。now 由调用方给（哮天犬的时钟）。"""
+    from .work import wall_used_ms as _used
+
+    return _used(state, pid, now)
+
+
+def waiting_since(state: State, pid: str) -> int | None:
+    """开放道的题等人的起点（毫秒）；不在等人时 None。闲置自动关从它计时。"""
+    from .work import waiting_since as _since
+
+    return _since(state, pid)
+
+
 def seen_card(state: State, pid: str, kind: str, target: str) -> Body:
     """人的决策操作要带的 seen {seq, card_hash}：取自调用方展示给人的那份状态快照（§3.1.9）。"""
     from .cards import seen

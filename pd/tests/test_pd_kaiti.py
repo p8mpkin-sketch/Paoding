@@ -175,6 +175,8 @@ def test_follow_up_and_halt_on_the_open_lane(tmp_path):
         ],
     )
     assert out["ok"], out
+    code, out = pd(tmp_path, "follow-up", pid, "再加一个框架", "--add-tokens", "1000")
+    assert code == 1 and "budget_add_tokens" in out, out  # 送到了内核：这道题没设 token 上限，无处可加
     code, out = pd(tmp_path, "follow-up", pid, "再加一个框架")
     assert code == 0 and "已追问" in out, out
     code, out = pd(tmp_path, "status", pid)

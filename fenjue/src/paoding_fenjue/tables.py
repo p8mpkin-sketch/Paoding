@@ -25,7 +25,8 @@ SEATS: dict[str, tuple[str, ...]] = {
     "bootstrap": tuple(sorted((*_ADAPTER_COMMON, "add_fact", "request_scope"))),
     "explore": tuple(sorted((*_ADAPTER_COMMON, "add_fact", "request_scope"))),
     "reason": tuple(sorted((*_ADAPTER_COMMON, "abandon_intent", "add_fact", "add_intent", "request_scope"))),
-    "solve": tuple(sorted((*_ADAPTER_COMMON, "deliver", "request_scope"))),
+    # 体质修炼 006-5：求解席位多一种提议 ask（做完模型的求助；不是交付，任务不结束）
+    "solve": tuple(sorted((*_ADAPTER_COMMON, "ask", "deliver", "request_scope"))),
     "verify": tuple(sorted((*_ADAPTER_COMMON, "review"))),  # 体质修炼 002：开放道交付的复核读数（地图 Q34）
     "recall": tuple(sorted((*_ADAPTER_COMMON, "add_fact"))),
     "idler": tuple(sorted(_ADAPTER_COMMON)),
@@ -66,5 +67,6 @@ ACTORS: dict[str, tuple[str, ...]] = {
         "request_judge",
     ),
     "sinan": ("lease", "release", "renew", "request_judge"),
-    "watchdog": ("close_problem", "expire_lease"),
+    # 体质修炼 006-3：哮天犬多一种提议 budget_mark，只有做完模型的题墙钟到点那一种（内核按事件的 ts 核对）
+    "watchdog": ("budget_mark", "close_problem", "expire_lease"),
 }

@@ -12,7 +12,9 @@
     pd kaiti "<原文>" [--answer …] [--strict] [--yes]   一句话开题（判不了的进开放道，直接开始；见 kaiti.py）
     pd close <pid> [--feedback adopted|rejected|none] [--reason "<文本>"] [--confirm 四顾项,…] [--yes]
                                             关题（开放道可带采纳与否；扩过权的要逐条确认四顾）
-    pd follow-up <pid> "<追问>" [--add <美元>]   开放道交付之后追问（剩余不够收尾时要 --add 追加预算）
+    pd follow-up <pid> "<追问>" [--add <美元>] [--add-tokens <个数>]
+                                            开放道交付之后追问（剩余不够收尾时要 --add 追加预算；
+                                            受限的是 token 时要 --add-tokens）
     pd halt <pid> [--reason "<文本>"]       开放道叫停：不再派新会话，在途的交出已有结果
     pd repin <pid> --to-jie N [--to-digest <摘要前缀>] --reason "<文本>"
                                             在跑的题改钉到存档里更低的一版功法，下一次派工起生效（体质修炼 003）
@@ -202,10 +204,19 @@ def cmd_follow_up(local: Local, a, w) -> int:
     body: dict = {"text": a.text, "seen": {"seq": st["seq"]}}
     if a.add:
         body["budget_add_usd_milli"] = round(float(a.add) * 1000)
-    out = local.submit(pid, f"pd-follow:{pid}:{st['seq']}", [{"op": "follow_up", "body": body}])
+    if a.add_tokens:
+        body["budget_add_tokens"] = int(a.add_tokens)
+    # 幂等键里带上追问的内容：被拒之后在同一个链头上改了再提（例如补上追加的预算），是另一次提交，
+    # 不该拿回上一次的拒绝
+    what = hashlib.sha256(json.dumps(body, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()[:12]
+    out = local.submit(pid, f"pd-follow:{pid}:{st['seq']}:{what}", [{"op": "follow_up", "body": body}])
     if not out["ok"]:
         code = _fail(out)
-        hint = "；剩余不够这一轮收尾，用 --add <美元> 追加预算" if "over_budget" in code and not a.add else ""
+        hint = ""
+        if "over_budget" in code and "token" in code:
+            hint = "；用 --add-tokens <个数> 追加 token"
+        elif "over_budget" in code and not a.add:
+            hint = "；剩余不够这一轮收尾，用 --add <美元> 追加预算"
         w(f"[证据] 追问被拒：{code}{hint}\n")
         return 1
     w(f"[人] 已追问 {pid}，它会接着之前的工作区再做一轮\n")
@@ -488,7 +499,7 @@ def _remote(a) -> Remote:
 
 
 # 可缺的叶子：快照里没有也能 set（设置存储在写入时校验形状）
-OPTIONAL_LEAVES = frozenset({"grants.readonly_allow", "lanes.idle_close_days", "lanes.review"})
+OPTIONAL_LEAVES = frozenset({"grants.readonly_allow", "lanes.idle_close_days", "lanes.review", "lanes.exec_model"})
 
 
 def _set_path(doc: dict, path: str, value: object) -> None:
@@ -609,6 +620,7 @@ def parser() -> argparse.ArgumentParser:
     fu.add_argument("target")
     fu.add_argument("text")
     fu.add_argument("--add", help="追加预算（美元）：剩余不够这一轮收尾时要带")
+    fu.add_argument("--add-tokens", help="追加 token（个数）：做完模型的题受限的是 token 时要带")
     ht = sp.add_parser("halt")
     ht.add_argument("target")
     ht.add_argument("--reason")

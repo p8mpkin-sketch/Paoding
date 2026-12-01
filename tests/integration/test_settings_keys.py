@@ -27,7 +27,7 @@ sys.path.insert(0, str(ROOT / "scripts" / "e2e"))
 
 import oplog  # noqa: E402
 from drive import open_problem  # noqa: E402
-from settings_hub import KEY_NOTE, BadBody, defaults, digest_of, grants_of, readonly_of  # noqa: E402
+from settings_hub import KEY_NOTE, BadBody, defaults, digest_of, exec_model_of, grants_of, readonly_of  # noqa: E402
 from settings_hub import validate as validate_settings  # noqa: E402
 from stack import Stack, StackConfig  # noqa: E402
 
@@ -338,6 +338,21 @@ def test_lanes_idle_close_days_is_optional_and_checked():
             validate_settings({**d, "lanes": {"open": True, "idle_close_days": bad}})
     with pytest.raises(BadBody):
         validate_settings({**d, "lanes": {"open": True, "idle": 3}})
+
+
+def test_lanes_exec_model_is_optional_and_defaults_to_shifts():
+    """开放道的执行模型（17-exec-model §3.4，体质修炼 006-1）：lanes.exec_model 可缺（旧快照摘要不变）；
+    给了须为 continuous 或 shifts。只有 continuous 会被抄给内核；缺省仍是班次模型，等一期各份全部合入再翻。"""
+    d = defaults()
+    assert "exec_model" not in d["lanes"]
+    assert digest_of(validate_settings(d)) == digest_of(d)
+    assert exec_model_of(d) is None
+    for value, cfg in (("continuous", "continuous"), ("shifts", None)):
+        ok = validate_settings({**d, "lanes": {"open": True, "exec_model": value}})
+        assert ok["lanes"] == {"open": True, "exec_model": value} and exec_model_of(ok) == cfg
+    for bad in ("forever", True, None, 1):
+        with pytest.raises(BadBody):
+            validate_settings({**d, "lanes": {"open": True, "exec_model": bad}})
 
 
 def test_lanes_review_is_optional_and_defaults_on():

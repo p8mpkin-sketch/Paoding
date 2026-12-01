@@ -13,7 +13,7 @@ JCSError）转成 schema_error。校验函数里其余的异常是内核自己�
 按事件族分成子模块，每个子模块里校验（`_v_*`）与应用（`_a_*`）分开写：
 `problem`（开题、登记、画像覆盖、外部时限的 bind_deadline）、`fact`（论断）、`intent`（Intent、审批、Hint）、
 `judge`（判官请求与裁决）、`lease`（租约四操作与用量）、`close`（关题与预算标记）、`grants`（运行时扩权）、
-`deliver`（开放道的交付、追问与叫停）、`curate`（人整理任务：归档、回收站、改名、置顶）；
+`deliver`（开放道的交付、追问与叫停）、`ask`（做完模型的求助）、`curate`（人整理任务：归档、回收站、改名、置顶）；
 共用的结果类型、配置与解析在 `common`。
 本模块只做分派：谁能提交什么、题目与令牌的前置检查、异常到 schema_error 的转换。
 IO 前置条件不在这里：Blob 是否存在、哈希是否相符由服务层在调用 validate 之前检查。
@@ -27,7 +27,7 @@ from .. import work as wk  # noqa: F401  —— 测试经 reducer.wk 替换内�
 from ..jcs import JCSError, canonicalize
 from ..parse import BadBody, Obj
 from ..state import Actor, Body, Event, State
-from . import close, curate, deliver, fact, grants, intent, judge, knowledge, lease, pin, problem, recall, review
+from . import ask, close, curate, deliver, fact, grants, intent, judge, knowledge, lease, pin, problem, recall, review
 from .common import Applier, Config, Ok, ReadonlyAllow, Reject, TimedValidator, Validator, empty_state
 from .fact import content_key
 
@@ -76,8 +76,8 @@ def _who(actor: Actor, kind: str) -> bool:
         return k in ("adapter", "judge")
     if kind == "close_problem":
         return k in ("graph", "watchdog", "human")
-    if kind == "budget_mark":
-        return k == "graph"
+    if kind == "budget_mark":  # 哮天犬只记做完模型的题墙钟到点的那一种（体质修炼 006-3，另查）
+        return k in ("graph", "watchdog")
     if kind == "request_scope":  # 申请不是授权；图服务只替带 needs_scope 的 Intent 申请（另查）
         return (k == "adapter" and role in grants.REQUEST_ROLES) or k in ("human", "graph")
     if kind == "grant_scope":  # 人；或图服务按确定性判定（另查，判定在 validate 里重算）
@@ -94,6 +94,8 @@ def _who(actor: Actor, kind: str) -> bool:
         return k == "human"
     if kind == "review":  # 开放道的复核读数（地图 Q34，体质修炼 002）：只由复核会话提交，在途与归属另查
         return k == "adapter" and role == "verify"
+    if kind == "ask":  # 做完模型的求助（体质修炼 006-5）：只由求解会话提交，在途与归属另查
+        return k == "adapter" and role == "solve"
     if kind == "kb_query":  # 会话查资料的记录（资料库第二期）：书库替会话记，令牌另查
         return k == "graph"
     return False
@@ -129,6 +131,7 @@ KINDS = (
     "kb_query",
     "review",
     "repin",
+    "ask",
 )
 AFTER_CLOSE = ("cost", "release", "curate")  # 关题后在途任务仍可交回用量与释放租约；人仍可整理
 
@@ -150,6 +153,7 @@ _TIMED: dict[str, TimedValidator] = {
     "release": lease._v_release,
     "expire_lease": lease._v_expire_lease,
     "curate": curate._v_curate,
+    "budget_mark": close._v_budget_mark,
 }
 
 _VALIDATORS: dict[str, Validator] = {
@@ -165,7 +169,6 @@ _VALIDATORS: dict[str, Validator] = {
     "judge_verdict": judge._v_judge_verdict,
     "cost": lease._v_cost,
     "close_problem": close._v_close_problem,
-    "budget_mark": close._v_budget_mark,
     "request_scope": grants._v_request_scope,
     "grant_scope": grants._v_grant_scope,
     "revoke_scope": grants._v_revoke_scope,
@@ -177,6 +180,7 @@ _VALIDATORS: dict[str, Validator] = {
     "kb_query": knowledge._v_kb_query,
     "review": review._v_review,
     "repin": pin._v_repin,
+    "ask": ask._v_ask,
 }
 
 _APPLIERS: dict[str, Applier] = {
@@ -209,6 +213,7 @@ _APPLIERS: dict[str, Applier] = {
     "kb_query": knowledge._a_kb_query,
     "review": review._a_review,
     "repin": pin._a_repin,
+    "ask": ask._a_ask,
 }
 assert set(_VALIDATORS) | set(_TIMED) == set(KINDS) == set(_APPLIERS)
 
@@ -275,6 +280,7 @@ def result_id(ev: Event) -> str | None:
         "lease": "l",
         "request_scope": "r",
         "deliver": "d",
+        "ask": "q",
     }.get(ev["kind"])
     if ev["kind"] == "hint" and "close" not in ev["body"]:
         prefix = "h"

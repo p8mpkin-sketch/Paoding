@@ -172,6 +172,8 @@ def _a_lease(s: State, ev: Event) -> None:
         "active": True,
         "expires_at": ev["ts"] + body["ttl_s"] * 1000,
     }
+    if wk.continuous(s, ev["problem_id"]):  # 体质修炼 006：只在做完模型的题上记，旧题的状态逐字节不变
+        issued["issued_ts"] = ev["ts"]
     s["leases"] = {**s["leases"], lid: cast(Lease, issued)}
     if body["kind"] == "explore":
         s["lease_seqs"] = {**s["lease_seqs"], body["target"]: s["lease_seqs"].get(body["target"], []) + [seq]}
@@ -194,6 +196,8 @@ def _a_end_lease(s: State, ev: Event) -> None:
     }
     if body.get("transcript_ref"):
         ended["transcript_ref"] = body["transcript_ref"]
+    if "issued_ts" in l:  # 做完模型的题：结束时刻同记
+        ended["ended_ts"] = ev["ts"]
     s["leases"] = {**s["leases"], l["id"]: ended}
 
 

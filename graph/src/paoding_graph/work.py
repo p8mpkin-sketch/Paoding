@@ -312,10 +312,13 @@ def halted(state: State, pid: str) -> bool:
 
 def waiting_since(state: State, pid: str) -> int | None:
     """开放道交付之后等人的起点（事件时间戳，毫秒）：这一轮已经交付、没有在途会话、也没有更新的追问。
-    闲置自动关从这里计时（地图 Q33）；不在等人时 None。"""
+    闲置自动关从这里计时（地图 Q33）；不在等人时 None。
+    做完模型的题（体质修炼 006）等人的状态多三种（预算或时间用完、叫停、求助等待），见 _stopped_since。"""
     p = state["problems"][pid]
     if p.get("closed") or p["goal"]["accept"] != "open":
         return None
+    if continuous(state, pid):
+        return _stopped_since(state, pid)
     ds = p.get("deliveries") or []
     if not ds or ds[-1]["seq"] < open_round(state, pid):
         return None
@@ -351,11 +354,216 @@ def review_wanted(state: State, pid: str) -> list[dict[str, Any]]:
     ]
 
 
+# ---------- 做完模型（体质修炼 006，docs/design/fenjue/17-exec-model.md §3.1、§4） ----------
+#
+# 只对开题事件里带 exec_model: "continuous" 的题生效；没有这个字段的题走上面的班次模型，逐字不变。
+# 全部从账里派生，不读时钟：金额与 token 的界限看余量；墙钟到点由哮天犬按自己的时钟记一条标记
+# （budget_mark，mark=100、axis=wall_s，校验时内核按事件的 ts 核对），这里只认标记。
+
+# 收尾保留：题预算的这一份（百分数）留给收尾交付（open-lane §3.3 第 2 条；与 reducer.deliver.CLOSE_RESERVE 同值）
+WRAP_UP_PCT = 10
+RETRY_OUTCOMES = ("failed", "expired")  # 租约以故障结束：会话出错，或适配层没了、租约过期
+RUN_STATES = ("working", "scheduling", "retrying", "asked", "halted", "exhausted", "delivered")
+WAITING_STATES = ("asked", "halted", "exhausted", "delivered")  # 停在人这一边的四种
+
+
+def continuous(state: State, pid: str) -> bool:
+    return state["problems"][pid].get("exec_model") == "continuous"
+
+
+def wrap_up_reserve(cap: int) -> int:
+    """收尾保留的数额：上限的 10%，向上取整。"""
+    return -(-cap * WRAP_UP_PCT // 100)
+
+
+def solve_room(state: State, pid: str) -> Totals:
+    """求解会话还能用的余量，逐轨（只含开题时设了上限的金额与 token 两轨）：上限减已花。
+    开了复核的题，金额一轨另让出验证份额里还没花、也没被在途的复核预留的部分（司南的余额预留同样让出它）。"""
+    p = state["problems"][pid]
+    view = budget_view(state, pid)
+    room: Totals = {k: view["cap"][k] - view["spent"][k] for k in ("usd_milli", "tokens") if k in view["cap"]}
+    if p.get("review") and "usd_milli" in room:
+        pool = sum(int(l["reserve"].get("usd_milli") or 0) for l in active_leases(state, pid) if l["kind"] == "verify")
+        share = int(float(p["budget"].get("verify_share") or 0) * view["cap"]["usd_milli"])
+        room["usd_milli"] -= max(0, share - int(view["verify_spent"]["usd_milli"]) - pool)
+    return room
+
+
+def _round(state: State, pid: str) -> tuple[list[Lease], list[dict[str, Any]], Lease | None]:
+    """这一轮的求解租约（按签发序）、这一轮的交付、在途的那条求解租约。
+    在途的那条不限这一轮：交付之后人马上追问，上一轮的会话可能还在收尾，它结束之前不派新的。"""
+    p = state["problems"][pid]
+    start = open_round(state, pid)
+    every = sorted((l for l in leases_of(state, pid) if l["kind"] == "solve"), key=lambda l: l["issued_seq"])
+    ds = [d for d in (p.get("deliveries") or []) if d["seq"] > start]
+    return [l for l in every if l["issued_seq"] > start], ds, next((l for l in every if l["active"]), None)
+
+
+def open_asks(state: State, pid: str) -> list[dict[str, Any]]:
+    """还没有答复的求助（这一轮的；追问开始新的一轮，之前没答的求助随之作罢）。"""
+    start = open_round(state, pid)
+    return [a for a in state["problems"][pid].get("asks") or [] if a["seq"] > start and "answered" not in a]
+
+
+def exhausted(state: State, pid: str) -> str | None:
+    """这一轮到了哪条界限：usd_milli、tokens（余量低于收尾保留，起不了一个做得完收尾的会话），
+    或 wall_s（这一轮里有墙钟到点的标记）。没到 None。交付没交付、有没有在途会话，由调用方看。"""
+    view = budget_view(state, pid)
+    for k, left in solve_room(state, pid).items():
+        if left < wrap_up_reserve(int(view["cap"][k])):
+            return k
+    start = open_round(state, pid)
+    if any(m["seq"] > start for m in state["problems"][pid].get("limits") or []):
+        return "wall_s"
+    return None
+
+
+def run_state(state: State, pid: str) -> dict[str, Any] | None:
+    """做完模型的题此刻处在哪一种写明的状态（17 §3.1 的 I-run）。没关的做完模型任务总有值；别的题 None。
+
+    自上而下判，先命中的为准：
+    - delivered：这一轮有交付（outcome 照交付的，受阻也是交付）。
+    - exhausted：没有在途求解会话，金额、token 或墙钟到了界限（axis）。
+    - halted：人叫停之后没有再追问。
+    - asked：有未答复的、标了“要等”的求助（ask 是最早的那一条）。
+    - working：有在途的求解租约（lease）。
+    - retrying：没有在途租约，/work 给 solve，最近的求解租约连续以故障结束（fails 条）。
+      退避到第几次、下次什么时候是司南的运行时事实，不在账里。
+    - scheduling：没有在途租约，/work 给 solve。
+    另带 requests_pending：等人批的访问申请数（可以与任何一种状态同时出现）；没有时不带。"""
+    p = state["problems"].get(pid)
+    if p is None or p.get("closed") or p["goal"]["accept"] != "open" or not continuous(state, pid):
+        return None
+    solves, ds, busy = _round(state, pid)
+    n = len(pending_for_human(state, pid))
+    extra = {"requests_pending": n} if n else {}
+    if ds:
+        return {"state": "delivered", "delivery": ds[-1]["id"], "outcome": ds[-1]["outcome"], **extra}
+    axis = exhausted(state, pid) if busy is None else None
+    if axis is not None:
+        return {"state": "exhausted", "axis": axis, **extra}
+    if halted(state, pid):
+        return {"state": "halted", "seq": p["halted"]["seq"], **extra}
+    waits = [a for a in open_asks(state, pid) if a["wait"]]
+    if waits:
+        return {"state": "asked", "ask": waits[0]["id"], **extra}
+    if busy is not None:
+        return {"state": "working", "lease": busy["id"], **extra}
+    fails = 0
+    for l in reversed(solves):
+        if l.get("outcome") not in RETRY_OUTCOMES:
+            break
+        fails += 1
+    if fails:
+        return {"state": "retrying", "fails": fails, **extra}
+    return {"state": "scheduling", **extra}
+
+
+def _stop_marks(state: State, pid: str) -> list[tuple[int, int]]:
+    """这一轮里与“停在人这一边”有关的事件 (seq, ts)：交付、叫停、要等的求助、到点标记、求解租约的结束。"""
+    p = state["problems"][pid]
+    solves, ds, _ = _round(state, pid)
+    start = open_round(state, pid)
+    out = [(int(d["seq"]), int(d.get("ts", p["opened_ts"]))) for d in ds]
+    if halted(state, pid):
+        out.append((int(p["halted"]["seq"]), int(p["halted"]["ts"])))
+    out += [(int(a["seq"]), int(a["ts"])) for a in open_asks(state, pid) if a["wait"]]
+    out += [(int(m["seq"]), int(m["ts"])) for m in p.get("limits") or [] if m["seq"] > start]
+    out += [(int(l["ended_seq"]), int(l["ended_ts"])) for l in solves if not l["active"] and "ended_ts" in l]
+    return out
+
+
+def _stopped_since(state: State, pid: str) -> int | None:
+    """做完模型的题等人的起点（毫秒）：处在 WAITING_STATES 之一、没有在途求解会话时，取这一轮里最后一件
+    与停有关的事发生的时刻；闲置自动关从它计时。不在等人时 None。"""
+    rs = run_state(state, pid)
+    if rs is None or rs["state"] not in WAITING_STATES or _round(state, pid)[2] is not None:
+        return None
+    marks = _stop_marks(state, pid)
+    return max(ts for _, ts in marks) if marks else int(state["problems"][pid]["opened_ts"])
+
+
+def stopped_seq(state: State, pid: str) -> int:
+    """做完模型的题停下来所依据的最后一条事件的 seq：人在没有交付时追问（继续），所见的链头不能早于它。"""
+    marks = _stop_marks(state, pid)
+    return max(seq for seq, _ in marks) if marks else int(state["problems"][pid]["opened_seq"])
+
+
+def _merge(spans: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """时段的并集，按起点排好、互不相交。"""
+    out: list[tuple[int, int]] = []
+    for a, b in sorted(x for x in spans if x[1] > x[0]):
+        if out and a <= out[-1][1]:
+            out[-1] = (out[-1][0], max(out[-1][1], b))
+        else:
+            out.append((a, b))
+    return out
+
+
+def _minus(spans: list[tuple[int, int]], cuts: list[tuple[int, int]]) -> int:
+    """spans 的并集里不落在 cuts 之内的总长。"""
+    total = 0
+    cut = _merge(cuts)
+    for a, b in _merge(spans):
+        total += b - a
+        for c, d in cut:
+            total -= max(0, min(b, d) - max(a, c))
+    return total
+
+
+def wall_used_ms(state: State, pid: str, ts: int) -> int:
+    """做完模型的题这一轮用掉的墙钟（毫秒），到 ts 为止：从开题或最后一次追问算起，扣掉标了“要等”的求助
+    等人的时段（17 §4.2）。等人的时段从求助起、到答复止（没答复的到 ts），其中还有求解会话在途的部分不扣：
+    会话发了求助却没有停下，那段时间照算。ts 是调用方给的“现在”：哮天犬给自己的时钟，校验给事件的 ts。"""
+    p = state["problems"][pid]
+    ups = p.get("follow_ups") or []
+    t0 = int(ups[-1]["ts"]) if ups else int(p["opened_ts"])
+    start = open_round(state, pid)
+    waits = [
+        (max(t0, int(a["ts"])), min(ts, int(a["answered"]["ts"]) if "answered" in a else ts))
+        for a in p.get("asks") or []
+        if a["seq"] > start and a["wait"]
+    ]
+    busy = [
+        (int(l["issued_ts"]), int(l["ended_ts"]) if "ended_ts" in l else ts)
+        for l in leases_of(state, pid)
+        if l["kind"] == "solve" and "issued_ts" in l
+    ]
+    return max(0, ts - t0 - _minus(waits, busy))
+
+
+def _continuous_work(state: State, pid: str) -> list[dict[str, Any]]:
+    """做完模型的 /work（体质修炼 006-2、006-3、006-5）：求解会话没有个数上限。这一轮没交付、没叫停、没到界限、
+    没有要等的求助，就给 solve；否则每一种停都给人一条写明原因的项（delivered、blocked、exhausted、halted、
+    asked）。不存在“没有会话在做、也没有人被告知”的情形：有在途求解租约，或者 /work 非空。"""
+    rs = run_state(state, pid)
+    assert rs is not None
+    busy = _round(state, pid)[2]
+    items: list[dict[str, Any]] = list(review_wanted(state, pid))
+    if rs["state"] == "delivered":
+        items.append({"kind": "human", "target": pid, "why": "blocked" if rs["outcome"] == "blocked" else "delivered"})
+    elif rs["state"] == "exhausted":
+        items.append({"kind": "human", "target": pid, "why": "exhausted", "axis": rs["axis"]})
+    elif rs["state"] == "halted":
+        if busy is None:  # 在途的会话还在收尾：等它交出已有结果或被哮天犬终止
+            items.append({"kind": "human", "target": pid, "why": "halted"})
+    elif rs["state"] in ("scheduling", "retrying"):
+        items.append({"kind": "solve"})
+    for a in open_asks(state, pid):
+        items.append({"kind": "human", "target": a["id"], "why": "asked", **({"wait": True} if a["wait"] else {})})
+    for rid in pending_for_human(state, pid):
+        items.append({"kind": "human", "target": rid, "why": "scope_request"})
+    return items
+
+
 def open_work(state: State, pid: str) -> list[dict[str, Any]]:
     """开放道的 /work（open-lane §3.2、§3.3、§3.5）：一个求解会话做到底；未交付而会话结束就接力，每一轮至多
     OPEN_RELAYS 个；交付之后不再派，等人看（why=delivered，受阻为 blocked）；人追问开始新的一轮（地图 Q31）；
     人叫停之后不再派（Q20），在途的交出已有结果；接力用完或叫停后没有交付，转人（stalled）。
-    没有 bootstrap、reason、explore，也没有判官项：开放道的 Goal 不设判官。"""
+    没有 bootstrap、reason、explore，也没有判官项：开放道的 Goal 不设判官。
+    带 exec_model 的题（做完模型）走 _continuous_work：没有接力上限，也没有 stalled。"""
+    if continuous(state, pid):
+        return _continuous_work(state, pid)
     p = state["problems"][pid]
     items: list[dict[str, Any]] = []
     start = open_round(state, pid)

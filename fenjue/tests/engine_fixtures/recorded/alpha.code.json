@@ -1021,7 +1021,7 @@
    "key": "ruwei:C1:r1:place:1",
    "role": "placer",
    "tier": "mid",
-   "input_sha256": "f44348aa8af2f10dac3abeb30fdf0413b7e554910c84ae0d002130775b2b7e08",
+   "input_sha256": "13c1f07bd9cb5d81cfd3874efbedc119ad23fc17319097cc3611a073abc633ef",
    "output": {
     "atoms": [
      {

@@ -148,7 +148,22 @@ def _v_hint(state: State, actor: Actor, pid: str, body: Obj, cfg: Config) -> Ok 
             return Reject("unknown_ref", "about 所指节点不存在")
         if node["problem_id"] != pid:
             return Reject("scope_mismatch", f"about 所指节点 {about} 属于别题")
-    return Ok({"text": body.text("text"), **({"about": about} if about else {})})
+    answers: list[str] | None = None
+    if "answers" in body:  # 体质修炼 006-5：这句指导答复哪几条求助。答了之后 /work 重新给 solve
+        answers = body.strings("answers")
+        asks = {a["id"]: a for a in state["problems"][pid].get("asks") or []}
+        if not answers or len(set(answers)) != len(answers):
+            return Reject("schema_error", "answers 是所答求助的编号，至少一个、不重复")
+        for a in answers:
+            if a not in asks:
+                return Reject("unknown_ref", f"本题没有求助 {a}")
+            if "answered" in asks[a]:
+                return Reject("conflict", f"求助 {a} 已经答复过了")
+        if not body.text("text").strip():
+            return Reject("schema_error", "答复求助要写内容")
+    return Ok(
+        {"text": body.text("text"), **({"about": about} if about else {}), **({"answers": answers} if answers else {})}
+    )
 
 
 # ---------- 应用 ----------
@@ -199,3 +214,9 @@ def _a_hint(s: State, ev: Event) -> None:
         "closed": False,
     }
     s["hints"] = {**s["hints"], hid: cast(Hint, hint)}
+    if body.get("answers"):
+        pid = ev["problem_id"]
+        p = s["problems"][pid]
+        mark = {"hint": hid, "seq": ev["seq"], "ts": ev["ts"]}
+        asks = [{**a, "answered": mark} if a["id"] in body["answers"] else a for a in p.get("asks") or []]
+        s["problems"] = {**s["problems"], pid: {**p, "asks": asks}}

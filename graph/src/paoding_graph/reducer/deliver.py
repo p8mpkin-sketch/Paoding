@@ -11,12 +11,17 @@
   收尾保留（题预算的 10%）时，追问必须附追加预算 budget_add_usd_milli，追加后的题预算受单题硬顶管。
 - halt（叫停）：任何时候可以停。之后不再派新的求解会话；在途的收到收尾轮，哮天犬在 HALT_GRACE_S 之后仍未交付
   就终止它（D12）。追问会解除叫停。
+
+做完模型的题（体质修炼 006-3）：停在“预算或时间用完”或“你叫停了”而这一轮没有交付时，也能追问（继续）。
+这样的题设了 token 上限时，token 一轨与金额一轨同一条规则：余量低于收尾保留，追问必须附 budget_add_tokens。
+token 一轨目前没有单题硬顶（配置里只有金额的），追加多少由人定。
 """
 
 from __future__ import annotations
 
 from typing import cast
 
+from .. import work as wk
 from ..parse import Obj
 from ..state import Actor, Body, Event, Problem, State
 from ..work import budget_view
@@ -152,8 +157,11 @@ def _v_follow_up(state: State, actor: Actor, pid: str, body: Obj, cfg: Config) -
     p = state["problems"][pid]
     if p["goal"]["accept"] != "open":
         return Reject("forbidden_op", "只有开放道的题能追问：判定道的题用 hint 给指导")
-    if not body.keys() <= {"text", "seen", "budget_add_usd_milli"} or "text" not in body or "seen" not in body:
-        return Reject("schema_error", "follow_up 的字段为 text、seen {seq}，可选 budget_add_usd_milli")
+    known = {"text", "seen", "budget_add_usd_milli", "budget_add_tokens"}
+    if not body.keys() <= known or "text" not in body or "seen" not in body:
+        return Reject(
+            "schema_error", "follow_up 的字段为 text、seen {seq}，可选 budget_add_usd_milli、budget_add_tokens"
+        )
     text = body.text("text").strip()
     if not text or len(text) > FOLLOW_UP_MAX:
         return Reject("schema_error", f"追问须非空、不超过 {FOLLOW_UP_MAX} 字")
@@ -161,11 +169,18 @@ def _v_follow_up(state: State, actor: Actor, pid: str, body: Obj, cfg: Config) -
     if not (isinstance(seen, dict) and set(seen) == {"seq"} and type(seen["seq"]) is int and seen["seq"] >= 0):
         return Reject("schema_error", "follow_up 须带 seen {seq}：你看到的链头")
     last_d = last_seq(p, "deliveries")
-    if last_d < 0:
-        return Reject("conflict", "还没有交付：在做的时候用 hint 补充一句")
-    if last_seq(p, "follow_ups") > last_d:
-        return Reject("conflict", "上一次追问还没有交付：等它交付之后再问，或用 hint 补充一句")
-    if seen["seq"] < last_d:
+    resume: str | None = None
+    if last_d < 0 or last_seq(p, "follow_ups") > last_d:  # 这一轮没有交付
+        resume = _resumable(state, pid)
+        if resume is None:
+            if last_d < 0:
+                return Reject("conflict", "还没有交付：在做的时候用 hint 补充一句")
+            return Reject("conflict", "上一次追问还没有交付：等它交付之后再问，或用 hint 补充一句")
+        if resume == "busy":
+            return Reject("conflict", "在途的会话还在收尾：等它交出已有结果或结束之后再继续")
+        if seen["seq"] < wk.stopped_seq(state, pid):
+            return Reject("stale_view", "你看到的不是它停下来时的样子：刷新之后再继续")
+    elif seen["seq"] < last_d:
         return Reject("stale_view", "你看到的不是最新一次交付：刷新之后再问")
     add = body.get("budget_add_usd_milli")
     if add is not None and (type(add) is not int or add <= 0):
@@ -174,21 +189,65 @@ def _v_follow_up(state: State, actor: Actor, pid: str, body: Obj, cfg: Config) -
     after = cap + (add or 0)
     if cfg.open_cap_usd_milli is not None and after > cfg.open_cap_usd_milli:
         return Reject("over_budget", f"追加后的题预算 {after} 超过单题硬顶 {cfg.open_cap_usd_milli} 毫美元")
-    left = remaining_usd_milli(state, pid) + (add or 0)
+    # 做完模型的题按求解会话实际能用的余量算（开了复核时让出验证份额），与 /work 判“预算用完”同一个数
+    room = int(wk.solve_room(state, pid)["usd_milli"]) if wk.continuous(state, pid) else remaining_usd_milli(state, pid)
+    left = room + (add or 0)
     need = -(-after * int(CLOSE_RESERVE * 100) // 100)  # 收尾保留：追加后题预算的 10%，向上取整
     if left < need:
         return Reject(
             "over_budget",
             f"剩余 {left} 毫美元，低于收尾保留 {need}：追问要附追加预算 budget_add_usd_milli",
         )
+    add_t = body.get("budget_add_tokens")
+    bad = _token_room(state, pid, add_t)
+    if bad is not None:
+        return bad
     return Ok(
         {
             "text": text,
             "seen": {"seq": seen["seq"]},
-            "after_delivery": p["deliveries"][-1]["id"],
+            # 没有交付时的追问（体质修炼 006-3）不带 after_delivery，带 resume：从哪一种停继续
+            **({"resume": resume} if resume is not None else {"after_delivery": p["deliveries"][-1]["id"]}),
             **({"budget_add_usd_milli": add} if add else {}),
+            **({"budget_add_tokens": add_t} if add_t else {}),
         }
     )
+
+
+def _token_room(state: State, pid: str, add: object) -> Reject | None:
+    """追问时 token 一轨的检查（体质修炼 006-3），只对做完模型、开题时设了 token 上限的题：
+    追加后的余量不低于追加后上限的 10%，与金额一轨同一条规则、同一个取整。不这样的话，token 用完的题
+    追问被受理、/work 却仍然给人 exhausted，任务再也不动。token 一轨没有单题硬顶。
+    别的题不认 budget_add_tokens：班次模型的题逐字不变，没设上限的题无处可加。"""
+    cap = state["problems"][pid]["budget"].get("tokens")
+    if not wk.continuous(state, pid) or cap is None:
+        if add is None:
+            return None
+        return Reject("schema_error", "budget_add_tokens 只用于做完模型、开题时设了 token 上限的题")
+    if add is not None and (type(add) is not int or add <= 0):
+        return Reject("schema_error", "budget_add_tokens 是正整数（token 数）")
+    more = add if isinstance(add, int) else 0
+    left = int(wk.solve_room(state, pid)["tokens"]) + more
+    need = wk.wrap_up_reserve(int(cap) + more)
+    if left < need:
+        return Reject(
+            "over_budget",
+            f"受限的是 token：剩余 {left} 个，低于收尾保留 {need} 个。追问要附 token 追加 budget_add_tokens"
+            "（追加金额解不开它）",
+        )
+    return None
+
+
+def _resumable(state: State, pid: str) -> str | None:
+    """这一轮没有交付时能不能追问（体质修炼 006-3）：只有做完模型的题、停在“预算或时间用完”或“你叫停了”时能，
+    返回 exhausted 或 halted；叫停之后在途的会话还没结束时返回 busy。其余 None（照旧拒）。
+    预算用完的要附追加预算，由下面的收尾保留检查管；只是墙钟到点的，追问即开始新的一轮，墙钟从它起算。"""
+    rs = wk.run_state(state, pid)
+    if rs is None or rs["state"] not in ("exhausted", "halted"):
+        return None
+    if any(l["active"] and l["kind"] == "solve" for l in wk.active_leases(state, pid)):
+        return "busy"
+    return str(rs["state"])
 
 
 def _v_halt(state: State, actor: Actor, pid: str, body: Obj, cfg: Config) -> Ok | Reject:
@@ -215,11 +274,14 @@ def _a_follow_up(s: State, ev: Event) -> None:
         "seq": ev["seq"],
         "ts": ev["ts"],
         "text": b["text"],
-        "after_delivery": b["after_delivery"],
+        "after_delivery": b.get("after_delivery"),
+        **({"resume": b["resume"]} if "resume" in b else {}),
     }
     nxt = cast(Problem, {**p, "follow_ups": [*p.get("follow_ups", []), entry]})
     if b.get("budget_add_usd_milli"):
         nxt["budget"] = {**p["budget"], "usd_milli": p["budget"]["usd_milli"] + b["budget_add_usd_milli"]}
+    if b.get("budget_add_tokens"):
+        nxt["budget"] = {**nxt["budget"], "tokens": nxt["budget"]["tokens"] + b["budget_add_tokens"]}
     s["problems"] = {**s["problems"], pid: nxt}
 
 

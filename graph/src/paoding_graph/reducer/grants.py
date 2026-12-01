@@ -19,7 +19,7 @@ from ..parse import BadBody, Obj
 from ..practice import rule_violations
 from ..resources import READONLY_ACTIONS, RESOURCE_REQUESTABLE
 from ..state import Actor, Body, Event, Problem, Profile, ScopeRequest, ScopeRule, State
-from ..work import active, requests
+from ..work import active, continuous, requests
 from .common import RISK_RANK, RISKS, Config, Ok, Reject, RiskRow, _reason, _seen
 from .problem import _derive_profile
 
@@ -161,7 +161,10 @@ def _v_request_scope(state: State, actor: Actor, pid: str, body: Obj, cfg: Confi
         if k in pending and not by_graph:
             return Reject("schema_error", f"{r['pattern']} 已在申请中")
     session = actor.get("session")
-    if session and sum(1 for x in mine if x["session"] == session) >= cfg.scope_request_quota:
+    # 体质修炼 006-6：做完模型的题不计每会话的申请配额（一个循环可以跑几小时）。申请仍逐条进账，
+    # 批准仍只来自人或确定性名单，人拒过的地址在这道题里照旧不能再申请
+    quota = not continuous(state, pid)
+    if quota and session and sum(1 for x in mine if x["session"] == session) >= cfg.scope_request_quota:
         return Reject("quota_exceeded", f"本会话已申请 {cfg.scope_request_quota} 次")
     blockers = auto_blockers(state, pid, rules, cfg)
     rows = [table_hit(cfg.risk_table, r["resource"], r["pattern"], r["actions"]) for r in rules]

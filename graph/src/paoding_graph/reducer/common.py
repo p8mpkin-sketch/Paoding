@@ -19,6 +19,7 @@ RISKS = ("r0", "r1", "r2")
 
 RISK_RANK = {r: i for i, r in enumerate(RISKS)}
 WALL_MODES = ("elapsed", "spend")
+EXEC_MODELS = ("continuous",)  # 开题时可抄入的执行模型；没有这个字段的题是班次模型
 RiskRow = dict[str, Any]  # 设置层风险表的一行 {resource, pattern, actions, risk}
 
 
@@ -92,6 +93,9 @@ class Config:
     # 开放道交付后的复核（地图 Q34，设置 lanes.review）：开着时开放道开题抄入 review: true。缺省关：
     # 由组装根按设置打开（复核会话的形态在功法里，没装上就不该派）
     review_open: bool = False
+    # 执行模型（体质修炼 006-1，设置 lanes.exec_model）：continuous 时开放道开题抄入 exec_model: "continuous"
+    # （做到做完为止，docs/design/fenjue/17-exec-model.md）；None 即不抄，题照班次模型走。在途题不随设置变
+    exec_model: str | None = None
 
 
 def empty_state() -> State:
