@@ -94,9 +94,9 @@
 | 006-3、006-4 | 性质测试：任意合法事件序列下，没关的带字段任务 `run_state` 有值、落在七种之一，并且有在途的求解租约或 `/work` 非空；`/work` 给 `solve` 当且仅当状态是正在安排或正在重试。到界限而没交付：会话被终止、题没关、人项是 `exhausted`、预算用完时不附追加预算的追问被拒、附了的受理并重新派工；token 用完时不附 token 追加（或只追加金额）的追问被拒并写明是 token、附了的受理、重新派工、租约发得出来；任意事件序列下追问一旦被受理，任务就动起来（有会话在途或 `/work` 给 `solve`），三条界限都一样；不带字段的题照旧关题 | 性质测试（60 个种子各 120 步的随机序列）：`test_i_run_holds_on_any_event_sequence`、`test_the_random_walk_reaches_all_seven_states`；设了 token 上限的题上另 40 个种子各 200 步：`test_an_accepted_follow_up_always_gets_the_task_moving`、`test_the_follow_up_walk_reached_every_limit_and_every_kind_of_follow_up`（去掉 token 那条检查，这一条当场红）。token：`test_follow_up_after_tokens_run_out_needs_a_token_add_and_then_work_resumes`、`test_a_token_add_is_only_for_continuous_tasks_that_have_a_token_cap`、`test_token_room_is_checked_on_a_follow_up_after_delivery_too`。内核：`test_budget_out_without_delivery_goes_to_the_human_as_exhausted`、`test_with_review_on_the_unspent_verify_share_is_not_the_solvers_to_use`、`test_follow_up_after_budget_out_needs_more_budget_and_resumes`、`test_wall_out_is_marked_by_the_watchdog_and_checked_against_the_event_time`、`test_follow_up_after_wall_out_starts_a_new_round_with_a_fresh_wall`、`test_wall_out_mark_is_refused_after_a_delivery_and_on_other_tasks`、`test_halt_without_delivery_is_halted_and_follow_up_continues`、`test_follow_up_without_delivery_must_have_seen_the_stop`、`test_follow_up_without_delivery_is_still_refused_while_it_is_working`、`test_exhausted_wins_over_halted_and_delivery_wins_over_everything`、`test_run_state_is_only_for_open_continuous_tasks_that_are_not_closed`、`test_status_view_carries_run_state_asks_and_resume`、`test_waiting_since_covers_every_way_of_stopping_on_the_human`。哮天犬（`watchdog/tests/test_exec_model_dog.py`）：`test_wall_out_stops_the_session_marks_it_and_does_not_close`、`test_wall_out_with_nobody_working_is_still_marked`、`test_budget_out_stops_the_session_and_does_not_close`、`test_follow_up_with_budget_resumes_and_the_new_round_has_its_own_wall`、`test_every_way_of_waiting_on_the_human_idle_closes`、`test_halt_still_stops_the_session_after_the_grace`、`test_the_external_deadline_still_closes`、`test_the_shift_model_still_closes_at_the_wall`。权能矩阵：`tests/fenjue/test_tables.py`（逐格比对） |
 | 006-5 | 求助进账；`wait: true` 时不派工；`hint` 带 `answers` 后重新派工；别的席位、别的题、结束了的租约提交 `ask` 被拒；等人时不算墙钟。凭据遮盖在适配层，随 1e | 内核：`test_a_waiting_ask_stops_dispatch_until_the_human_answers`、`test_a_non_waiting_ask_does_not_stop_the_work`、`test_ask_is_only_for_the_in_flight_solver_of_a_continuous_task`、`test_ask_fields_are_checked_mechanically`、`test_unanswered_asks_are_capped`、`test_hint_answers_must_name_open_asks_of_this_task`、`test_a_follow_up_drops_the_asks_of_the_round_before`、`test_waiting_for_the_human_does_not_run_the_wall_clock`、`test_a_non_waiting_ask_does_not_pause_the_wall_clock`；哮天犬：`test_waiting_on_an_ask_does_not_run_the_wall_and_idle_closes`。畸形提议体的护栏 `graph/tests/test_malformed.py` 补了 `ask`、带 `answers` 的 `hint`、到点标记、没有交付时的追问四种样本。适配层的工具测试随 1e |
 | 006-6 | 带字段的题第 5 次以后的申请照常受理，人拒过的地址仍不能再申请；不带的仍 `quota_exceeded` | `test_scope_requests_are_not_capped_per_session`、`test_scope_request_quota_still_applies_to_the_shift_model` |
-| 006-7 | 原文里有的地址开题即在范围里、来源指到区间；原文里没有的不收；保留端口不开；起草不可用时按形状识别的结果相同。引用材料里的地址不进范围：两条识别路径各一条（起草标为引用的区间；引号里、代码块里的句子），人勾上的才进。按原话直开、经接口开题、从平台导入的题，开题后任务视图都带出“开题时即可访问”的地址与题面第几句，并与开题事件里的规则逐条一致 | `qicao` 单测；内核单测（视图）；全栈集成测试（开题即通）；网页测试（新建页一行与任务页一栏读同一份数据） |
+| 006-7 | 原文里有的地址开题即在范围里、来源指到区间；原文里没有的不收；保留端口不开；起草不可用时按形状识别的结果相同。引用材料里的地址不进范围：两条识别路径各一条（起草标为引用的区间；引号里、代码块里的句子），人勾上的才进。按原话直开、经接口开题、从平台导入的题，开题后任务视图都带出“开题时即可访问”的地址与题面第几句，并与开题事件里的规则逐条一致 | 起草服务（`qicao/tests/test_stated.py`，48 条）。原文里有的进、来源指到区间：`test_stated_addresses_are_in_scope_at_open_and_point_back_into_the_statement`、`test_the_table_lists_every_literal_address_with_its_default`。原文里没有的不收：`test_property_every_rule_is_literally_in_the_statement`（200 轮随机题面、随机指认、随机勾选，进了范围的每个地址都能从来源区间里逐字读出来）、`test_a_draft_cannot_name_an_address_that_is_not_in_the_text`。引用材料不进，两条路各一条：起草标的 `test_a_drafted_quoted_span_is_off_by_default_and_everything_else_is_on`；引号、引用行、代码的形状 `test_in_quote`、`test_inline_code_with_more_than_the_address_is_quoted_material`、`test_the_mechanical_check_still_runs_when_drafting_works`。人勾上的才进：`test_the_person_can_tick_quoted_ones_and_untick_the_rest`、`test_bad_picks_are_refused`。按形状识别的结果相同：`test_raw_and_drafted_agree_when_the_draft_marks_nothing`。撤回与不生效的题逐字照旧：`test_switched_off_the_output_is_what_it_was`、`test_judged_tasks_are_untouched`；起草提示 `test_the_prompt_mentions_quoted_only_when_asked`。起草服务的接口：`test_service_returns_the_table_in_utf16_and_the_batch_in_code_points`、`test_service_takes_picks_and_refuses_bad_ones`。内核（`graph/tests/test_scope_from.py`，25 条）：`test_rules_written_at_open_keep_where_they_came_from`、`test_the_task_view_carries_it_and_matches_the_open_event_rule_by_rule`（视图与开题事件逐条一致）、`test_a_badly_formed_origin_is_refused_at_open`、`test_requests_and_intents_cannot_carry_an_origin`、`test_the_kernel_stores_it_and_reads_nothing_from_it`、`test_without_an_origin_events_and_state_are_what_they_were`。全栈（`tests/integration/test_stated_grants_e2e.py`，执行层是进程内替身）：`test_a_stated_address_is_open_from_the_first_session`（按原话直开，第一个会话的规格里就有这个地址，没有申请也没有卡；视图与开题事件逐条一致；撤销后重编的规格里没有它）。设置项：`tests/integration/test_settings_keys.py::test_grants_statement_is_optional_and_defaults_on`、`test_pd_turns_stated_addresses_off_and_the_draft_service_follows`。**还欠三样**（见 11.10）：保留端口那一条（保留口在那台电脑上，这一版那台电脑上的地址一律不进，见 11.5）；网页测试（新建页一行与任务页一栏）随网页那一份；从平台导入的题今天不走做完模型，没有可列的 |
 | 006-8 | 人写的端口段与整机通配生效；会话申请端口段或通配被拒；**端口段内的保留服务口硬拒，整机通配内的保留服务口也硬拒**（两样各一条，那台电脑的回环通配单独一条） | 内核（`graph/tests/test_scope_spans.py`，33 条）：人写的生效 `test_a_human_opens_a_continuous_task_with_a_port_span_and_a_whole_host`、`test_a_human_may_ask_for_a_span_and_it_always_goes_to_a_card`、`test_on_the_card_the_human_widens_the_port_that_was_asked_for`；会话与 Intent 里出现即拒 `test_a_session_cannot_ask_for_a_span_or_a_whole_host`、`test_an_intent_cannot_carry_a_span_in_needs_scope`、`test_the_graph_cannot_file_or_widen_one_either`；开关与题的种类 `test_the_switch_must_be_on_and_the_task_must_run_to_completion`；改宽的规矩 `test_widening_stays_on_the_same_host_and_covers_what_was_asked`、`test_the_risk_is_looked_up_again_for_what_it_was_widened_to_and_only_goes_up`；不写时逐字节不变 `test_with_the_switch_off_events_and_state_are_what_they_were`。执行层（`executor/tests/test_egress.py`，真容器）：生效与撤销 `test_a_port_span_and_a_whole_host_open_what_they_say_and_nothing_else`；**段内与整机通配内的保留服务口硬拒，两样各一轮并带对照** `test_the_reserved_ports_stay_shut_inside_a_span_and_inside_a_whole_host`；把整台宿主写进规则也不开 `test_the_host_itself_is_never_reachable_even_when_a_rule_names_it`。两边认的形状一致：`executor/tests/test_compile.py::test_the_kernel_and_the_executor_read_a_span_the_same_way`。**还欠两样**（见 10.9）：那台电脑的回环通配那一条，要等 `host` 规则由网关承接；体质试炼 T2 的做完模型一套，要等适配层接线（1e） |
-| 006-9 | 人批的规则在求解会话里连得通；撤销后立即不通 | 全栈集成测试 |
+| 006-9 | 人批的规则在求解会话里连得通；撤销后立即不通 | 适配层：`adapter/tests/test_request_access.py::test_what_a_session_without_an_intent_may_reach`（做完模型的题上求解与复核会话的上限；班次模型与 bootstrap 照旧）。全栈（`tests/integration/test_stated_grants_e2e.py`，执行层是进程内替身，看的是编给执行环境的规格）：`test_what_the_human_approves_on_a_card_opens_whatever_its_risk`（风险表没命中、标 r2 的申请，人批准后求解会话的规格里就有它）、`test_a_stated_address_is_open_from_the_first_session`（撤销后重编的规格里没有）、`test_shift_tasks_and_the_switch_off_are_what_they_were`（班次模型的题上标 r2 的批了照旧不进）。把上限改回去，前两条当场红。热撤这条路本身没有动（`test_runner_realigns_the_live_sandbox`、`executor/tests/test_egress.py` 的热加热撤）。真容器里“连得通”的端到端要等适配层接上任务级环境（1e） |
 | 006-10 | 包源连得通、装得上一个包；表外的公网地址不通；焚决的口、宿主其他口、私网不通（“包源”档位下三样各一条）；名字解析不泄到表外（直接去问容器引擎自带的解析器与外面的解析器都被拒）；执行环境给自己的连接打不上放行标记；网关没了执行环境即断网 | `executor/tests/test_egress.py`（真容器；“外面”是一张测试网段的容器网络）：`test_the_package_source_is_reachable_and_a_package_installs_through_it`、`test_nothing_outside_the_table_is_reachable`、`test_the_declared_tier_does_not_open_the_package_source`、`test_the_host_itself_is_never_reachable_even_when_a_rule_names_it`（规则里写了宿主的地址也不通；链路本地不通）、`test_private_addresses_open_only_when_the_rule_writes_the_address_and_never_on_reserved_ports`（“包源”档位下的私网与保留端口）、`test_names_cannot_be_resolved_around_the_gateway_and_the_rules_cannot_be_touched`（解析不外泄、打不上标记、规则与路由改不动）、`test_without_the_gateway_the_environment_has_no_network_and_the_next_use_brings_both_back`；另有热加热撤、休眠让出网络、访问摘要、两道题互不相通各一条。体质试炼 T2 的做完模型一套随接线那一份（1e）。`host` 规则由网关承接、真的公共包源，这一份没有证到，见 9.1、9.7 |
 | 006-11 | 系统包装得上（含建系统用户、改属主、设置组位的安装脚本）；容器里改不了网络规则、挂不了设备、建不了设备节点、换不了根、看不到宿主进程；命令写的文件会话后端改得动，会话后端写的文件命令改得动；工作区里的文件很多时，改属主这一步的时间不随文件总数涨（只改这一条命令期间新建或改过的）；新建文件的权限不随机器变 | 执行层真容器测试；体质试炼 |
 | 006-12 | 环境活过 600 秒；换届后装过的包在；外部删掉容器后下一条命令自动重建并说明；休眠再唤醒后文件与包在；休眠时在跑的后台任务：留档登记为 exec 类、结束方式是“因环境休眠中止”、唤醒后第一条工具返回里说明；执行层重启后认领；题关了容器被清 | 执行层真容器测试（`executor/tests/test_taskenv.py`）。寿命与换届：`test_one_environment_per_task_that_no_time_limit_ends`（时限给 1 秒照样活着、启动命令里没有时限、标签是题与数据标识、没有租约标签、第二次派工是同一个容器、装进系统的与工作区里的都在）；真等 620 秒的一条 `test_the_environment_and_a_job_in_it_outlive_the_old_600_seconds`（其间每 30 秒照巡查的样子清扫一轮；要 `PD_LONG=1` 才跑，CI 不跑，合并请求里报跑的结果）。重建：`test_a_removed_container_is_rebuilt_on_the_next_command_and_says_so`、`test_the_agent_can_ask_for_a_rebuild`、`test_an_environment_that_cannot_come_back_is_reported_not_raised`、`test_a_container_service_that_does_not_answer_is_reported_and_nothing_is_torn_down`。休眠：`test_hibernation_stops_without_removing_and_the_next_use_wakes_it`、`test_jobs_running_at_hibernation_are_kept_on_record_and_reported_after_waking`、`test_hibernating_when_idle_never_cuts_a_command_that_has_just_started`、`test_allowed_targets_stay_reachable_across_hibernation_and_rebuild_and_follow_the_scope`。重启与认领：`test_closing_the_executor_stops_environments_and_keeps_them`、`test_a_restarted_executor_adopts_environments_by_task`、`test_a_state_file_that_cannot_be_read_is_treated_as_absent`。清扫：`test_orphan_sweep_never_touches_task_environments`、`test_tend_clears_environments_of_closed_or_missing_tasks_only`、`test_tend_hibernates_only_what_has_waited_long_enough_and_is_not_in_use`、`test_tend_adopts_what_an_earlier_process_left_and_clears_it_once_the_task_is_closed`、`test_what_is_left_of_an_environment_is_adopted_too_and_cleared_once_the_task_is_closed`。资源：`test_limits_take_half_of_what_the_host_has_when_the_host_has_less`、`test_the_container_gets_the_fitted_limits_and_status_says_what_was_halved`。清扫钩子与“这道题现在怎样”（`tests/integration/test_sweep_hook.py`）：`test_the_hook_tends_task_environments_with_the_configured_times`、`test_the_environment_times_are_config_items_with_defaults`、`test_a_fault_in_tending_does_not_touch_the_other_two`、`test_a_fault_in_the_reclaim_does_not_stop_the_tending`、`test_a_fault_in_the_old_sweep_surfaces_after_the_tending_has_run`、`test_one_data_directory_is_one_realm_however_it_is_spelled`、`test_task_state_answers_from_this_instances_books`、`test_a_closed_task_whose_closing_moment_cannot_be_read_is_left_alone`。按租约的沙箱：`executor/tests` 原有的 121 条一条不改，全过。适配层工具测试随 1e |
@@ -120,6 +120,7 @@
 | 1b | 加 1065 行、减 22 行（`executor/src/` 4 个文件：新文件 `taskenv.py` 924 行；`runtime.py` 加 26 减 20；`capture.py` 加 74 减 1；`contract.py` 加 41 减 1）。组装层 `scripts/stack.py` 加 54 减 4（不在体质路径上，列在这里是因为清扫钩子在它里面） | `taskenv.py` 整个文件只有任务级环境走到，按租约的沙箱不经过它。`runtime.py` 的改动是四样：`ExecResult` 多三个带缺省值的字段；闸门的启动允许不带租约标签、不带时限；孤儿清扫与退出时的清理跳过带题号的；空的租约号什么也不销毁。`capture.py` 的 `Follow` 是新加的类，原有的 `pump` 没动 |
 | 1c（出口网关） | 加 730 行、减 67 行（`executor/src/` 4 个文件：新文件 `egress.py` 442 行；新文件 `gateway.Dockerfile` 13 行；`taskenv.py` 加 258 减 66；`compile.py` 加 17 减 1）。组装层 `scripts/stack.py` 加 21 减 1（不在体质路径上） | `egress.py` 是网关程序，跑在网关容器里，不在执行层进程里；`gateway.Dockerfile` 是它的镜像的构建文件（通用镜像加一个系统包）。`taskenv.py` 的改动是把“每台授权主机一个闸门”换成“每个环境一个网关”，只有任务级环境走到。`compile.py` 是 `ExecSpec` 多两个带缺省值的字段（档位、包源表）；不给这两个参数时编出来的规格与原来逐字段相同。`runtime.py`、`gate.py` 没有改：按租约的沙箱照旧用闸门 |
 | 1c（端口段与整台主机） | 加 378 行、减 64 行。`graph/src/` 9 个文件加 190 减 19：`resources.py`（两种形状与解析）、`contract.py`（一行：把解析函数给执行层的测试对形状用）、`reducer/common.py`（形状开关、收不收的判定）、`reducer/grants.py`（人的申请、卡上改宽、已盖着的不再出卡）、`reducer/problem.py`、`reducer/intent.py`、`state.py`、`views.py`、`wire_schema.py`（后三个是卡上多出的两个可选字段）。`executor/src/` 3 个文件加 188 减 45：`egress.py`、`compile.py`、`taskenv.py` | 内核的改动只在规则写成这两种形状时走到；不写时事件体与状态逐字节不变（有测试）。`compile.py` 加的是 `split_target` 与 `spans` 参数，`split_address` 与缺省的编译结果没有动。`egress.py` 的改动里，记账与放行分成各自的规则这一处对写明端口的规则也生效（行为不变，只是记账的集合满了时不再误拒） |
+| 1c（题面地址与批了就开） | 加 351 行、减 43 行。`graph/src/` 4 个文件加 48 减 5：`reducer/common.py`（来源字段的解析）、`reducer/problem.py`（一行：开题时收）、`state.py`、`wire_schema.py`（后两个是类型）。`qicao/src/` 6 个文件加 303 减 38：新文件 `stated.py` 103 行（那张表）、`vet.py`、`service.py`、`draft.py`、`extract.py`、`policy.py`。批了就开在适配层（`adapter/src/` 的 `tools.py`、`session.py`，加 32 减 13），不在体质路径上；设置项的校验与组装根的那一道放行在组装层（`scripts/settings_hub.py`、`scripts/kaiti_hub.py`） | 内核的改动只在开题体里带了 `from` 时走到；不带时事件体与状态逐字节不变（有测试）。`vet.py` 的改动整段在 `Settings.stated_ok` 为真时才走到，为假时输出与原来逐字相同（有测试，三种关法各一轮）。`draft.py` 的起草提示在不生效的部署上逐字不变；`ROLES` 多收一个 `quoted`，不生效时按 `reference` 处理。`extract.py` 加的是一个新函数，原有的抽取没有动 |
 
 ## 五、否决的做法
 
@@ -530,3 +531,132 @@ W1（01 §7 第 2 条的原文）、W5（人批过的规则一律编入，修订
 - **体质试炼 T2 的做完模型一套。** 要全栈上真有任务级环境在跑，随 1e。
 - **网页上的入口**（卡上的改宽、新建页上写端口段的那一行）：随 006-7 那一份。
 - **风险表按规则的字面匹配。** 表里单给某个端口标了更高风险的，端口段盖到它时不随之升高。今天风险最高就是 r2，未命中的端口段本来就按 r2，所以只在“人给整台主机写了一行更低的风险，同时给其中一个端口写了更高的”这种表上才有出入；人在卡上可以上调。带 `exec_model` 的题上风险标注不决定开不开（006-9）。
+
+## 十一、实现时定下的细化（1c 的第三份：题面里写明的地址开题即批，连同批了就开），等 cz 点头
+
+写 006-7 与 006-9 这一份时定下的。写法同第七到十节；都已照推荐的做法实现并有测试。这一份叠在端口段那一份（第十节）上，只有后端：起草服务、内核、适配层、设置项。网页（新建页那一行、任务页那一栏、扩权卡上的改宽）另开一份。
+
+### 11.1 落点（006-7、006-9）
+
+表里写的是 `qicao/…/vet.py`、`graph/…/reducer/problem.py`、`state.py`、`views.py`。实际：
+
+- **起草服务。** 那张表（原文里字面出现的每个地址、在哪一句、默认进不进）在新文件 `qicao/…/stated.py`，确定性，不调模型；`vet.py` 照它写规则与出处账；`service.py` 收人的勾选、把表带给新建页；`extract.py` 多一个函数认代码区间里的地址；`policy.py` 读设置项；`draft.py` 多一个角色。
+- **内核。** 来源字段的解析在 `reducer/common.py` 的 `_rule`，`problem.py` 只有一行（开题时收）。`views.py` 没有改：任务视图本来就把规则原样带出，多出来的字段跟着出来（有测试钉住）。`state.py`、`wire_schema.py` 是类型。
+- **批了就开（006-9）。** 在适配层 `tools.py` 的 `solve_reach`（原来叫 `solve_ceiling`，现在除了上限还回答“标 r2 的编不编”，所以改了名），`session.py` 与工具里各一处调用。`compile_spec` 没有改，同表里写的。
+
+### 11.2 哪些题上生效（006-7）
+
+**问题。** 表里写“题面里字面出现的服务地址，开题时进 `Problem.scope`”，没有写是哪些题。
+
+**做法。** 四个条件都成立才生效：运行时扩权开着（`grants.runtime`）；执行模型是做完模型（`lanes.exec_model = continuous`）；这道题会进开放道；回滚开关 `grants.statement` 没有关（设置里没写这一项即开）。此外组装根要放行（11.9；产品里这一份还没有放行）。判定道、人工验收、班次模型的题上，`vet` 的输出与这一份之前逐字相同。
+
+**为什么只在做完模型的题上。** 006-9（批了就开）只对带 `exec_model` 的题成立，而题面地址在风险表里多半没有登记、标的是 r2。放在班次模型的题上，规则进了授权范围，求解会话却编不进去：人在任务页看到“开题时即可访问”，环境里实际不通。这正是这次要拆的那堵墙，不能再砌一遍。做完模型今天只在开放道上，所以条件里也写了开放道。
+
+**不这样会怎样。** 判定道的题多一种开题即批：练习道的信封要逐条对规则，题面地址进了范围会把本来够格零确认的题挤出练习道；评测题的同条件（17 §15.3）也要重核。这些都不在一期裁定的范围里。
+
+**从平台导入的题。** 裁决里写“从平台导入的题也一样”，说的是任务页那一栏。内核一侧已经一样：任何题的开题体带了来源，视图都原样带出。但导入的题今天是判定道、班次模型，起草服务不给它写来源，所以没有可列的。等判定权在平台的题也走做完模型时，导入确认处那一行随之接上。
+
+**证据。** `test_switched_off_the_output_is_what_it_was`（三种关法各一轮，与之前逐字相同）、`test_judged_tasks_are_untouched`、`test_settings_doc_reads_the_switch`、`test_any_task_may_carry_it_and_shift_tasks_run_as_before`（内核）。
+
+### 11.3 默认进的是哪些：题面里字面出现的都进，模型的指认不用来放行（006-7）
+
+**问题。** 设计写“起草可用时，沿用现有的做法：模型只指认原文区间，`vet()` 逐段字面核对”。现有的做法里，只有模型指认为“入口”的地址才算数；指认为“参考资料”的、模型漏掉没指认的，只当文字。照搬过来，一个题面里写得清清楚楚的服务，会因为起草把它标成参考、或者干脆漏了，开题后还是不通。同时证据行要求“起草不可用时按形状识别的结果相同”，而按形状识别时没有“入口”与“参考”之分。
+
+**选项。**
+
+- a. **题面里字面出现的地址默认都进；模型的指认只用来多认出引用材料。** 起草标为入口、标为参考、没有指认的，一律默认进。只有两种默认不进：引用材料里的（11.4），那台电脑上的（11.5）。
+- b. **只有起草指认为入口的才进。** 参考与漏指的不进；按原话直开时没有指认，就全部进。
+
+**推荐 a。** 批准的依据是“人把地址写进题面并开题”，不是模型怎么看这个地址。模型在这里只能把东西往外拿（标成引用材料），拿不进来：它写不出原文里没有的地址，也不能让一个本来不进的地址进来。两条路的结果因此相同：起草没有标任何引用时，表与规则同按原话直开的逐条一致。
+
+**不选 a 会怎样。** 选 b：同一段题面，起草可用时比不可用时开得少，并且少在哪里取决于模型这一次怎么标；“参考 https://… 上的文档”这种地址开题后不通，智能体还得逐个申请，而人明明写了。
+
+**a 的代价，照实写。** 引用材料如果没有任何形状上的记号（没有引号、不在引用行、不在代码里），起草又没有标出来，它就默认进。兜住它的三样都在：新建页回车前逐条列出、可以去掉；开题后任务页固定列出，当场可撤；按原话直开与经接口开题时没有人看新建页，这种情况下只剩后两样。
+
+**证据。** `test_an_address_the_draft_did_not_point_at_is_still_the_persons`、`test_a_drafted_quoted_span_is_off_by_default_and_everything_else_is_on`、`test_raw_and_drafted_agree_when_the_draft_marks_nothing`、`test_property_every_rule_is_literally_in_the_statement`。
+
+### 11.4 怎么认引用材料（006-7）
+
+裁决写的是：起草可用时按起草指认的区间，按形状识别时按地址所在的句子是否在引号或代码块里。落成两道，**哪一道认了都算，并且机械的那一道在起草可用时也查**（起草把引号里的地址标成了入口，照样默认不进）：
+
+| 认法 | 表里的原因 | 说明 |
+| --- | --- | --- |
+| 起草把这个区间指认为引用材料 | `quoted` | 起草提示里多一个角色，见 11.7 |
+| 地址所在的行是引用行（以 `>` 开头） | `quote` | |
+| 地址在一对引号里，引号里还有别的内容 | `quote` | 认四种成对的引号；不跨行；直引号成对出现才算 |
+| 地址在代码块里 | `code` | 抽取时整段代码是一个区间，里面的地址另认一遍 |
+| 地址与别的内容写在同一段行内代码里 | `code` | 例如一整条命令 |
+
+两种写法不算引用材料：**引号里只有这一个地址的**（那是在强调它，不是在引用别人的话），**行内代码里只有这一个地址的**（反引号只是排版）。
+
+同一个地址在题面里出现几次只上表一次：有默认进的那一次就取它，否则取最先的一次。
+
+**为什么按“引号里的一段”而不是按“句子”。** 裁决的字面是“地址所在的句子在引号里”。抽取切出来的句子以句读为界，一句话里常常是正文带着一段引语（“同事发来的报错：‘连接某地址超时’，另外去某地址看看”）。按整句算，要么把正文里的地址也算成引用，要么把引语里的算成正文。所以取更小的单位：地址是不是落在一对引号之内。
+
+**证据。** `test_in_quote`（九种写法）、`test_the_table_lists_every_literal_address_with_its_default`、`test_inline_code_with_more_than_the_address_is_quoted_material`、`test_the_same_address_twice_is_listed_once_preferring_the_plain_mention`、`test_the_mechanical_check_still_runs_when_drafting_works`。
+
+### 11.5 那台电脑上的地址：上表，这一版不能进（006-7）
+
+表里写“那台电脑的回环地址为 `host`”。`host` 资源随宿主回环那一份（#184），还没有进 `main`；出口网关今天对宿主一律不通（第九节 9.3），把回环地址登记成 `net` 规则是一条写了也不通的规则。
+
+**做法。** 回环地址（`localhost`、`127.x.x.x`、`0.0.0.0`、容器引擎给宿主起的那两个名字）照样上表，标“那台电脑上的地址，这一版不能开题即批”，默认不进，人也勾不上（勾了回 400）。`host` 资源进来、网关承接之后，这里改成登记 `host` 规则，表的形状不变。
+
+**保留端口那一条证据因此还欠着。** 焚决自己的保留服务口都在那台电脑上，这一版那台电脑上的地址一律不进，所以“题面里写了保留端口也不开”眼下是“一律不开”里的一种，不是单独的一条判定。别的机器上碰巧同号的端口不是焚决的口；到私网地址的保留端口由出口网关硬拒（9.3，有测试）。
+
+**证据。** `test_loopback`、`test_the_table_lists_every_literal_address_with_its_default`、`test_bad_picks_are_refused`。
+
+### 11.6 来源字段的形状（006-7）
+
+`from: {start, end, sentence, picked?}`。
+
+- `start`、`end` 是题面文本里的**码位**区间（左闭右开），`sentence` 是第几句（从 1 起，按抽取的切法）。题面文本就是开题时登记的那份题面留档，区间是对着它数的。落进事件日志的用码位，与读端用什么语言无关；起草服务给新建页的那张表里是 UTF-16 下标（与它给的其余区间一致，前端字符串直接切）。
+- `picked` 只在为真时给：这条默认不进（引用材料里的），是人在新建页勾上的。
+- 内核把三个数查严（整数、`0 ≤ start < end`、`sentence ≥ 1`、不许多余的键），**不收整数值的字符串**。内核别处的整数字段历来也收字符串；这是新字段，没有旧数据要照顾。
+- 内核**只存不解释**：不核对区间是不是真的落在题面里（内核不读留档的内容），不进画像、等级与消费门。它是给人看的记录。所以班次模型的题、判定道的题带了也收，尽管起草服务今天只在 11.2 的题上写它。
+- 只有开题时写下的规则可以带。申请的规则里给了即拒；随 Intent 的 `needs_scope` 里给了不留。
+
+**证据。** `graph/tests/test_scope_from.py` 全部；起草服务一侧 `test_service_returns_the_table_in_utf16_and_the_batch_in_code_points`。
+
+### 11.7 起草提示只在生效的部署上多一个角色（006-7）
+
+**问题。** 让起草标引用材料，要在起草提示里加一个角色。起草提示在体质路径上，改了它，所有部署的起草都跟着变，包括这项功能根本不生效的。
+
+**做法。** 提示里的 `quoted` 角色与那一句说明，只在当前设置下这项功能生效时才有（每次起草时问一次设置，设置改了下一次起草就跟上）。不生效时提示与以前逐字相同。草案的解析一直收这个角色；功能不生效而草案里给了它，按参考资料处理。
+
+**不这样会怎样。** 不生效的部署上，模型多了一个可选的标法，原来会标成入口的地址有一部分会被标成引用材料，开题零出站下它们从“高亮并注明执行时可申请”变成“只当文字”。影响不大，但那是一个没有人要的行为变化。
+
+**证据。** `test_the_prompt_mentions_quoted_only_when_asked`、`test_the_model_drafter_asks_each_time_whether_to_mark_quoted_material`、`test_quoted_role_is_plain_reference_where_the_feature_does_not_apply`。
+
+### 11.8 批了就开（006-9）
+
+- **哪些会话。** 做完模型的题上的求解会话与复核会话：编入授权范围里没撤销的全部规则，不看风险标注（组装根放行之后，11.9）。服务于某条 Intent 的会话照旧取那条 Intent 的风险（做完模型的开放道题上没有这种会话）；bootstrap 照旧 r0；班次模型的题一律照旧。
+- **“人批过的”为什么可以读成“范围里没撤销的全部”。** 做完模型的开放道题上，规则只有三种来路：题面里写明的（开题是人的令牌）；扩权卡上人批的；人登记的只读白名单命中、图服务自动批的（风险表给 r2 的不自动批，所以自动批下来的不高于 r1，本来就编得进）。练习道白名单只认练习道开的题，不作用于开放道。三种都出自人。
+- **风险标注仍然查、仍然进账**，卡上照旧显示，用途是记录。题面地址在风险表里没命中的，出处账里注“按规格缺省 r2（只作记录）”。
+- **表里写的体质一侧那一处没有做**：“宿主回环第一步给扩权卡加的‘人标 r1 或 r2’，在带 `exec_model` 的题上不再决定开不开”。那个字段随 #184，`main` 上还没有。#184 合入后，它在做完模型的题上自然不再决定开不开（会话上限已经是 r2 并且编入），到时只需在那份设计的原文里改一句，并把卡上的说明改掉。17 §18 写的“宿主回环设计原文在落地 006-9 的那一份里一并改”也因为同样的原因做不了：那份设计还没有进仓库。
+
+**证据。** 见第三节 006-9 一行。
+
+### 11.9 这一份合入后产品里还不生效：两处由组装根放行（006-7、006-9）
+
+**问题。** 写完自查时发现的。产品里做完模型的题今天仍然跑在按租约的沙箱里（适配层接任务级环境在 1e）。那种沙箱的出站走闸门，闸门只连得上本机的题目容器；规格里编进一个别的目标，沙箱直接起不来，会话按失败释放。题面地址开题即批会在开题时就写下这样的规则，批了就开会把人批过的、标 r2 的规则也编进去。设置里已经把执行模型指到做完模型的部署上，这一份合入后题面里只要写了一个外面的地址，求解会话就一个也起不来，比合入之前更糟。
+
+**做法。** 两样各加一道由组装根给的放行，缺省关，产品的组装根这一份里不打开：
+
+- 起草服务一侧：组装根里的起草服务（`scripts/kaiti_hub.py`）在没放行时把“题面地址开题即批”按关处理，设置项怎么写都一样。放行之后才轮到设置项 `grants.statement` 说话。本机的 `pd kaiti` 同样先按关。
+- 适配层一侧：`AdapterConfig.approved_open`。关着时求解与复核会话的上限照旧（r1，标 r2 的不编）。
+
+两处都在 1e 把做完模型的题接到任务级环境（出口网关）时打开，与端口段的形状开关（10.3）同一份。**所以这一份合入后，对现在跑着的任何一道题没有影响**（有测试：全栈上做完模型开着、组装根没放行时，没有那张表，授权范围只有工作区）。
+
+**不这样会怎样。** 见“问题”。另一个办法是让按租约的沙箱遇到连不上的目标时跳过它照常起：那要改闸门那一套（体质路径），而那一套在做完模型的题上本来就要退役。
+
+**证据。** `tests/integration/test_settings_keys.py::test_pd_turns_stated_addresses_off_and_the_draft_service_follows`（前半段：没放行时没有那张表）、`tests/integration/test_stated_grants_e2e.py::test_until_the_assembly_root_opens_it_approved_r2_rules_stay_out`、`adapter/tests/test_request_access.py::test_approved_open_is_off_unless_the_assembly_root_turns_it_on`。
+
+### 11.10 还欠的，照实写
+
+- **网页。** 新建页输入框下方那一行（按句逐条列、每条可勾）、任务页结构页顶部“开题时即可访问”、扩权卡上的改宽、设置页上的开关。数据都齐了：起草服务结果里的 `stated`，任务视图里规则的 `from`。在那之前，经网页开题的照默认（引用材料不进，其余进），人看得到的地方是任务页现有的授权范围列表。
+- **题面里写端口段或整台主机。** 设计写“人可以在题面或新建页写端口段或整台主机”。抽取今天只认 `主机:端口` 与网址；题面里写了端口段的，认出来的是它的第一个端口。端口段的形状开关缺省关着（第十节 10.3），随适配层接线（1e）打开，题面里的识别与新建页上改宽那一行一起做。
+- **`pd kaiti`** 这条路先关着（11.9），也还没有勾选的参数；打开时一并加。
+- **打开组装根的两道放行**（11.9）：随 1e。
+- **真容器里“连得通”的端到端。** 这一份的全栈测试用的是执行层的进程内替身，看的是编给执行环境的规格。出口网关按规格放行有真容器测试（第九、十节）。两头接起来要等适配层接上任务级环境（1e），T2 试炼的做完模型一套也在那里。
+- **保留端口、回环地址**：见 11.5。
+- **从平台导入确认处的那一行**：见 11.2。

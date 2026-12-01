@@ -61,7 +61,21 @@ class Granted(TypedDict):
     request: str
 
 
-class ScopeRule(TypedDict):
+class RuleFrom(TypedDict):
+    """这条规则出自题面的哪里（体质修炼 006-7）：题面文本里的码位区间 [start, end) 与它在第几句（从 1 起）。
+    只有开题时写下的规则可以带；任务页“开题时即可访问”一栏读的就是它。内核只存不解释，不进等级、消费门与画像。"""
+
+    start: int
+    end: int
+    sentence: int
+    picked: NotRequired[bool]  # 默认不进（引用材料里的、只是参考的）而人在新建页勾上的；没有即不是
+
+
+# from 是 Python 的保留字，这一个键用函数式写法声明
+_RuleOrigin = TypedDict("_RuleOrigin", {"from": NotRequired[RuleFrom]})
+
+
+class ScopeRule(_RuleOrigin):
     resource: str
     pattern: str
     actions: list[str]

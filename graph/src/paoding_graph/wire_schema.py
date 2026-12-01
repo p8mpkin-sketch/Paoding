@@ -160,7 +160,16 @@ define(
     "ScopeRule",
     obj(
         {"resource": STR, "pattern": STR, "actions": arr(STR), "risk": ref("Risk")},
-        {"granted": obj({"seq": INT, "by": STR, "request": STR}), "revoked": INT},
+        {
+            "granted": obj({"seq": INT, "by": STR, "request": STR}),
+            "revoked": INT,
+            "from": doc(
+                obj({"start": INT, "end": INT, "sentence": INT}, {"picked": BOOL}),
+                "开题时写下的规则出自题面的哪里（体质修炼 006-7）：题面文本里的码位区间 [start, end) 与第几句"
+                "（从 1 起）；picked 为真是默认不进（引用材料里的、只是参考的）而人勾上的。"
+                "任务页“开题时即可访问”读它。",
+            ),
+        },
         doc="运行时扩权追加的规则带 granted（谁在哪个序号按哪条申请批的）；撤销的规则留在原位、带 revoked 序号。",
     ),
 )

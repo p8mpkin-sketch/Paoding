@@ -39,7 +39,7 @@
 
 ### 会话接管沙箱（组装）
 
-`SessionRunner.run` 在带 `exec` 的会话（bootstrap、explore）开始时按租约编译授权并起执行容器，结束时销毁；reason 会话不起容器。上限取所服务 Intent 的 `risk`，Bootstrap 取 r0，r2 规则只在该 Intent 已获批准时编入（规格 §3.6.2）。调用方显式给 `sandbox_id` 时沿用旧行为（测试台的假执行层）。`Problem.env.base` 是基础规格名，经 `AdapterConfig.bases` 映射到镜像。
+`SessionRunner.run` 在带 `exec` 的会话（bootstrap、explore）开始时按租约编译授权并起执行容器，结束时销毁；reason 会话不起容器。上限取所服务 Intent 的 `risk`，Bootstrap 取 r0，r2 规则只在该 Intent 已获批准时编入（规格 §3.6.2）。不服务于 Intent 的会话的上限在 `tools.solve_reach`：bootstrap 取 r0；开放道的求解与复核会话取 r1、标 r2 的不编；`AdapterConfig.approved_open` 开着时，做完模型的题（`Problem.exec_model = continuous`）上批了就开（体质修炼 006-9）：求解与复核会话编入授权范围里没撤销的全部规则，风险标注只作记录。这一项缺省关，组装根在把做完模型的题接到任务级环境的那一份打开：按租约的沙箱走闸门，只连得上本机的题目容器，别的目标编进去沙箱起不来。那里的规则都出自人：题面里写明的、扩权卡上批的、人登记的只读白名单命中的。调用方显式给 `sandbox_id` 时沿用旧行为（测试台的假执行层）。`Problem.env.base` 是基础规格名，经 `AdapterConfig.bases` 映射到镜像。
 
 对外契约（`contract.py`）：`SessionPort`（司南按租约启动会话的入口）、`SessionRunner`、`AdapterConfig`、`SessionRecord`、`EndpointProxy`、`ProxyConfig`、`PriceTable`、`ToolEndpoint`、`CliBinding`、`fake_program`、`ContainerLauncher`、`local_launcher`。
 

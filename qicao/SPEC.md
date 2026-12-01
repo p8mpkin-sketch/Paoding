@@ -25,6 +25,15 @@
 - `PriorSource`：`lookup(tier, signature) → Prior | None`、`version()`；`TablePriors` 是注入表的实现。
 - `Settings.from_doc`：读 `/v1/settings` 的形状（生命周期地图 PR #84）：`caps`、`risk`（顺序匹配，未命中 r2）、`models`（起草档案取 `routes.draft`，可按档案名覆盖，不许填端点或密钥）。
 - `Settings.grants_runtime`：读设置快照的 `grants.runtime`（运行时扩权，`docs/design/runtime-grants/` §3.1、§12 第四步），没有 `grants` 节即关。开着时 `vet` 的授权恒为工作区一条（`workspace r0`，零出站），起草模型标的入口与参考地址只进 `Vetted.mentions`（`{value, span}`）与 `scope.mention` 出处行（注"执行时如需访问，会按需申请"），不生成规则、不查风险表、不影响道别；`overrides.risk` 无行可改。关着时走旧分支（入口地址即授权），保留作回退与对照臂。
+- 题面里写明的地址开题即批（体质修炼 006-7，`docs/design/fenjue/17-exec-model.md` §7.3；`stated.py`）。只在 `Settings.stated_ok(accept)` 为真的题上生效：运行时扩权开着、`lanes.exec_model = continuous`（做完模型）、这道题会进开放道、`grants.statement` 没有关（设置里没写这一项即开，它是回滚开关）。生效时：
+  - `vet` 得出一张表 `Vetted.stated`（`public()` 里同名）：原文里字面出现的每个地址一行，`{value, start, end, sentence, span, aside, blocked, on}`。`value` 是 `主机:端口`，逐字取自原文（网址取主机与端口）；`start`、`end` 是题面里的码位区间，`sentence` 是第几句（从 1 起）；`span` 是区间表里的 id（代码里的地址给它所在的代码区间）。
+  - 默认都进授权范围（`on: true`），两类除外。引用材料里的默认不进，`aside` 写原因：`quoted` 是起草把这个区间指认为引用材料，`quote` 是地址落在引号里或引用行里（机械的，起草可用不可用都查），`code` 是代码块里的、或与别的内容写在同一段行内代码里的。那台电脑上的地址（回环）上表但不能进，`blocked: "loopback"`：它不是 `net` 资源，等宿主回环的通路。行内代码里只有这一个地址的、引号里只有这一个地址的，当普通地址。
+  - 起草指认为参考资料的、没有指认的地址照样默认进：人写在题面里的地址就是人批的，模型的指认只用来多认出引用材料，不用来放行。所以起草不可用、按原话直开时得到的表与规则，同起草可用而没有标任何引用时的相同。
+  - 进了范围的地址是 `scope` 里的一条 `net` 规则，带来源 `from: {start, end, sentence}`（默认不进而人勾上的另带 `picked: true`），风险照常查风险表（未命中 r2，只作记录，不挡道）。题面地址排在前面，工作区一条在最后。出处账里每条规则一行 `scope[k].pattern`（注“题面第 n 句：开题即可访问”），没进的每个一行 `scope.stated`（注原因）。没进范围的地址区间照旧进材料清单。
+  - 人的勾选经 `vet(..., stated={表里的下标: 进不进})`；下标不在表里、勾了进不了的地址、这道题上没有这张表而给了勾选，`stated.BadPick`（起草服务回 400）。
+  - 开放道的题有了出站规则也不出确认卡（新建页回车前已经逐条列出、可以去掉）。
+  - 起草提示只在这项功能生效的部署上多一个角色 `quoted`（`draft.system(kinds, quoted=True)`）；不生效时提示与以前逐字相同。草案里给了 `quoted` 而功能不生效的，按 `reference` 处理。
+  - 不生效的题（判定道、人工验收、班次模型、开关关着、运行时扩权关着）：`vet` 的输出与这一项之前逐字相同。
 - `offline.py`：§10 第 3 条的离线读数；练习道判定精确率达到 1.0 是零确认放行的前提。
 
 ## 起草服务（第二期）

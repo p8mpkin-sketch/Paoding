@@ -37,7 +37,7 @@ from . import creds, tunshi
 from .mcp import ToolEndpoint
 from .package import MEDIA_TYPE, render
 from .proxy import EndpointProxy
-from .tools import KnowledgePort, Session, ToolHost, solve_ceiling, tool_order
+from .tools import KnowledgePort, Session, ToolHost, solve_reach, tool_order
 
 LOG = logging.getLogger("adapter")
 
@@ -125,6 +125,10 @@ class AdapterConfig:
     grants_runtime: Callable[[], bool] | None = None
     # 热加闸门（设计 §12.2 的退路）：关掉时批下来的规则不进在跑的沙箱，等下一个租约起沙箱时生效
     grants_hot: bool = True
+    # 批了就开（体质修炼 006-9）：做完模型的题上，求解与复核会话编入授权范围里没撤销的全部规则，不看风险标注。
+    # 缺省关：按租约的沙箱走闸门，闸门只连得上本机的题目容器，别的目标编进去沙箱就起不来。
+    # 组装根在把做完模型的题接到任务级环境（出口网关）的那一份打开
+    approved_open: bool = False
     # 模型档案解析（宪章 03 §3.2）：(角色, 任务的 prefs.model) → 档案 {model, endpoint, key_slot}，或 None 用缺省。
     # 会话开起时解析一次，中途不变；组装根给出读设置存储的函数
     resolve_model: Callable[[str, str | None], Mapping[str, Any] | None] | None = None
@@ -293,6 +297,7 @@ class SessionRunner:
             access=lambda: self.reconcile(lease_id),
             knowledge=kb if "kb_search" in tools else None,
             analysis=an,
+            approved_open=self.cfg.approved_open,
         )
         url = self.endpoint.mount(host)
         log = act.ActivityLog(sdir, s.secrets, lease_id)  # 实时活动（工作台轮询 activity()；原话里的凭据先遮盖）
@@ -717,13 +722,16 @@ class SessionRunner:
 
     def _spec(self, pid: str, lease: Mapping[str, Any], ws: Path) -> ExecSpec:
         """编译授权：上限取所服务 Intent 的 risk，Bootstrap 取 r0，开放道的 solve 取 r1（只含人批过的规则）；
-        r2 规则只在该 Intent 已获批准时编入；
+        r2 规则只在该 Intent 已获批准时编入；cfg.approved_open 开着时，做完模型的题上求解与复核会话编入全部
+        没撤销的规则（批了就开，体质修炼 006-9，见 tools.solve_reach）；
         Intent 声明了 touches 时只编入其中的规则；已撤销的规则不编入（compile_spec 跳过）。"""
         st = self.reader.state
         p = st["problems"][pid]
         intent = st["intents"].get(lease.get("target") or "")
-        ceiling = intent["risk"] if intent else solve_ceiling(lease)
-        approved = bool(intent and st.get("approvals", {}).get(intent["id"]))
+        if intent:
+            ceiling, approved = intent["risk"], bool(st.get("approvals", {}).get(intent["id"]))
+        else:
+            ceiling, approved = solve_reach(lease, p if self.cfg.approved_open else None)
         env = {**p["env"], "base": self.cfg.bases.get(p["env"]["base"], p["env"]["base"])}
         touches = intent.get("touches") if intent else None  # add_intent 已校验，这里只取用
         only = None if touches is None else frozenset(t["rule"] for t in touches)

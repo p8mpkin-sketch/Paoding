@@ -17,7 +17,9 @@ from .extract import Extraction
 
 FORMS = ("answer", "command", "external", "none")  # 全集；某个部署实际可用的形态见 catalog.Catalog.kinds()
 TIERS = ("easy", "medium", "hard")
-ROLES = ("entry", "reference")
+# quoted：引用的日志、报错、别人发来的文字里的地址（体质修炼 006-7）。提示里只在该功能生效时才提到它（system）；
+# 不生效的题上草案给了它，按 reference 处理
+ROLES = ("entry", "reference", "quoted")
 _KEYS = {"title", "goal_sentence", "entries", "deliverable", "check", "deadline", "spend", "tier_guess", "materials"}
 
 
@@ -84,7 +86,7 @@ def parse_draft(doc: Any, ext: Extraction, model: str = "") -> Draft:
     entries = []
     for e in doc.get("entries") or []:
         if not isinstance(e, dict) or set(e) != {"span", "role"} or e["role"] not in ROLES:
-            raise DraftError("entries 每项须为 {span, role}，role 取 entry 或 reference")
+            raise DraftError("entries 每项须为 {span, role}，role 取 entry、reference 或 quoted")
         entries.append((_sid(e["span"], ext, ("addr", "url"), "entries.span"), str(e["role"])))
     if len({s for s, _ in entries}) != len(entries):
         raise DraftError("entries 有重复区间")
@@ -122,16 +124,30 @@ _CHECK_LINE = (
 )
 
 
-def system(kinds: tuple[str, ...] | None = None) -> str:
-    """起草提示。kinds 是本部署可用的判据形态（catalog.Catalog.kinds()，由注册表驱动）；缺省同旧版。"""
+_ROLE_LINE = ' "entries": [{"span": "地址或网址区间 id", "role": "entry（任务要连的入口）| reference（参考资料）"}],\n'
+_ROLE_LINE_QUOTED = (
+    ' "entries": [{"span": "地址或网址区间 id",\n'
+    '              "role": "entry（任务要连的入口）| reference（参考资料）| quoted（引用材料里的地址）"}],\n'
+)
+_QUOTED_NOTE = "quoted 指贴进来的日志、报错或别人发来的文字里出现的地址：它们不是写给你去访问的。\n"
+_UNSURE = "拿不准的地址标 reference。"
+
+
+def system(kinds: tuple[str, ...] | None = None, quoted: bool = False) -> str:
+    """起草提示。kinds 是本部署可用的判据形态（catalog.Catalog.kinds()，由注册表驱动）；缺省同旧版。
+    quoted：让起草把引用材料里的地址另标出来（体质修炼 006-7）。只在题面地址开题即批生效的部署上开
+    （Settings.stated_ok）；不开时提示与以前逐字相同。"""
+    base = SYSTEM
+    if quoted:
+        base = base.replace(_ROLE_LINE, _ROLE_LINE_QUOTED).replace(_UNSURE, _QUOTED_NOTE + _UNSURE)
     if kinds is None or "external" not in kinds:
-        return SYSTEM
+        return base
     from .catalog import WORD
 
     forms = " | ".join(WORD.get(k, k) for k in kinds if k != "none") + " | none"
     line = f' "check": {{"form": "{forms}", "spans": ["command：命令所在代码区间 id；external：平台地址区间 id"]}},\n'
     return (
-        SYSTEM.replace(_CHECK_LINE, line)
+        base.replace(_CHECK_LINE, line)
         + "原文提到的外部平台说了算时用 external，指认平台的地址区间；不要把提交示例当检查命令。"
     )
 
@@ -213,6 +229,7 @@ def draft(
     profile: str = "",
     max_tokens: int = 1200,
     kinds: tuple[str, ...] | None = None,
+    quoted: bool = False,
 ) -> Draft:
-    out = model.complete(system(kinds), prompt(ext, has_answer), max_tokens)
+    out = model.complete(system(kinds, quoted), prompt(ext, has_answer), max_tokens)
     return parse_draft(first_json(out), ext, profile)

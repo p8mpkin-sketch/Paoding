@@ -369,6 +369,24 @@ def test_lanes_review_is_optional_and_defaults_on():
             validate_settings({**d, "lanes": {"open": True, "review": bad}})
 
 
+def test_grants_statement_is_optional_and_defaults_on():
+    """题面里写明的地址开题即批的回滚开关（17-exec-model §7.3，体质修炼 006-7）：grants.statement 可缺（缺即开，
+    旧快照摘要不变）；给了须为布尔。起草服务读它：只在做完模型的题上有作用。"""
+    d = defaults()
+    assert "statement" not in d["grants"]
+    assert digest_of(validate_settings(d)) == digest_of(d)
+    cont = {**d, "lanes": {"open": True, "exec_model": "continuous"}}
+    assert QicaoSettings.from_doc({"settings": cont}).stated_ok("open")
+    assert not QicaoSettings.from_doc({"settings": d}).stated_ok("open")  # 缺省仍是班次模型：不生效
+    for value in (True, False):
+        ok = validate_settings({**cont, "grants": {**d["grants"], "statement": value}})
+        assert ok["grants"]["statement"] is value
+        assert QicaoSettings.from_doc({"settings": ok}).stated_ok("open") is value
+    for bad in (0, "false", None, {}):
+        with pytest.raises(BadBody):
+            validate_settings({**d, "grants": {**d["grants"], "statement": bad}})
+
+
 def test_grants_readonly_allow_is_optional_and_checked():
     """开放道只读白名单（地图 Q36）：grants.readonly_allow 可缺（缺即空，旧快照摘要不变）；每行是 net 的 主机:端口。"""
     d = defaults()
@@ -413,3 +431,32 @@ def test_pd_writes_the_readonly_allowlist_and_the_graph_takes_it(stack, monkeypa
     assert pd(["--url", stack.url, "settings", "set", "grants.readonly_allow", '[{resource: net, pattern: "x"}]']) == 1
     assert pd(["--url", stack.url, "settings", "set", "grants.readonly_allow", "[]"]) == 0
     assert stack.graph.cfg.readonly_allow is None
+
+
+def test_pd_turns_stated_addresses_off_and_the_draft_service_follows(stack, monkeypatch):
+    """体质修炼 006-7 的撤回办法：pd settings set grants.statement false 之后，题面里的地址照旧只当材料。
+    起草服务与内核读的是同一份设置：做完模型（lanes.exec_model）开着时才有那张表。
+    组装根另有一道放行（KaitiHub.stated），缺省关：没放行时设置怎么写都没有那张表。"""
+    monkeypatch.setenv("PD_TOKEN", stack.human_token)
+    text = {"text": "看看 svc.lab:8443 返回什么，写一份说明。"}
+
+    def draft() -> dict:
+        code, out = req(stack.url, "POST", "/v1/drafts", text, stack.human_token)
+        assert code == 200 and out["lane"] == "open", out
+        return out
+
+    assert "stated" not in draft()  # 缺省是班次模型
+    assert pd(["--url", stack.url, "settings", "set", "lanes.exec_model", "continuous"]) == 0
+    # 产品里现在的样子：组装根还没有放行（适配层没接上任务级环境），做完模型开着也没有那张表
+    assert stack.kaiti.stated is False and "stated" not in draft()
+    assert [r["resource"] for r in draft()["ops"][-1]["body"]["scope"]] == ["workspace"]
+    stack.kaiti.stated = True  # 接上任务级环境的那一份由组装根打开；这里替它打开，看设置项这一层
+    on = draft()
+    assert [(r["value"], r["on"]) for r in on["stated"]] == [("svc.lab:8443", True)]
+    assert [r["pattern"] for r in on["ops"][-1]["body"]["scope"]] == ["svc.lab:8443", ""]
+    assert pd(["--url", stack.url, "settings", "set", "grants.statement", "false"]) == 0
+    off = draft()
+    assert "stated" not in off and [r["resource"] for r in off["ops"][-1]["body"]["scope"]] == ["workspace"]
+    assert pd(["--url", stack.url, "settings", "set", "grants.statement", "yes please"]) == 1
+    assert pd(["--url", stack.url, "settings", "set", "grants.statement", "true"]) == 0
+    assert "stated" in draft()

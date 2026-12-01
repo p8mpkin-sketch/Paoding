@@ -47,6 +47,8 @@ export type ScopeRule = {
   risk: Risk;
   granted?: { seq: number; by: string; request: string };
   revoked?: number;
+  /** 开题时写下的规则出自题面的哪里（体质修炼 006-7）：题面文本里的码位区间 [start, end) 与第几句（从 1 起）；picked 为真是默认不进（引用材料里的、只是参考的）而人勾上的。任务页“开题时即可访问”读它。 */
+  from?: { start: number; end: number; sentence: number; picked?: boolean };
 };
 /** 一句话开题的出处账引用与道别（增量 13）；policy 只在练习道，由图服务从信封抄入。 */
 export type DraftRef = { record: ArtifactId; lane: "practice" | "confirm" | "open"; policy?: { version: number; digest: string } };

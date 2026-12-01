@@ -124,12 +124,15 @@ class ToolHost:
         access: Callable[[], Any] | None = None,
         knowledge: KnowledgePort | None = None,
         analysis: tunshi.Analysis | None = None,
+        approved_open: bool = False,
     ):
         """access：把本会话在跑的沙箱对齐到当前授权范围（会话运行器的 reconcile），request_access 批下来时调用。
         knowledge：查资料的端口；会话有 kb_search / kb_read 工具时才用。
-        analysis：方案分析会话在宿主一侧的状态（tunshi.py）；别的会话没有。"""
+        analysis：方案分析会话在宿主一侧的状态（tunshi.py）；别的会话没有。
+        approved_open：批了就开开没开（AdapterConfig.approved_open）；request_access 回话时据此说这条规则开没开。"""
         self.s, self.graph, self.reader, self.blobs, self.executor = s, graph, reader, blobs, executor
         self.access, self.knowledge, self.analysis = access, knowledge, analysis
+        self.approved_open = approved_open
         self._kb = {"search": 0, "read": 0}
         self._asked: dict[str, str] = {}  # 本会话提过的扩权申请 → 上次告诉模型的状态
         self._n = 0
@@ -246,15 +249,15 @@ class ToolHost:
     def _compiled(self, target: str) -> bool:
         lease = self.reader.state["leases"].get(self.s.lease_id)
         iid = lease.get("target") if lease else None
+        p = self.reader.state["problems"][self.s.pid]
         ceiling = (
             self.reader.state["intents"][iid]["risk"]
             if iid and iid in self.reader.state["intents"]
-            else solve_ceiling(lease)
+            else solve_reach(lease, p if self.approved_open else None)[0]
         )
         rank = {"r0": 0, "r1": 1, "r2": 2}
         return any(
-            r["pattern"] == target and "revoked" not in r and rank[r["risk"]] <= rank[ceiling]
-            for r in self.reader.state["problems"][self.s.pid]["scope"]
+            r["pattern"] == target and "revoked" not in r and rank[r["risk"]] <= rank[ceiling] for r in p["scope"]
         )
 
     def _access_news(self) -> list[dict[str, Any]]:
@@ -877,11 +880,19 @@ def tool_schemas(tools: tuple[Any, ...], order: tuple[str, ...] | None = None) -
     return [{"name": n, **s[n]} for n in order if n in tools]
 
 
-def solve_ceiling(lease: Mapping[str, Any] | None) -> str:
-    """不服务于 Intent 的会话编译授权时的风险上限：bootstrap 取 r0；开放道的 solve 取 r1——它碰得到的规则只有
-    人在扩权卡上批过的（开题零出站），r2 仍要逐次批准，solve 不编入（open-lane §3.2、§9）。
-    复核会话（verify）与求解会话同一个上限：重跑自检要碰得到求解时用过的那些规则，碰不到更多。"""
-    return "r1" if lease is not None and lease.get("kind") in ("solve", "verify") else "r0"
+def solve_reach(lease: Mapping[str, Any] | None, problem: Mapping[str, Any] | None = None) -> tuple[str, bool]:
+    """不服务于 Intent 的会话编译授权时的（风险上限，标 r2 的规则编不编）。
+    bootstrap 取 r0；开放道的 solve 取 r1——它碰得到的规则只有人在扩权卡上批过的（开题零出站），r2 仍要逐次批准，
+    solve 不编入（open-lane §3.2、§9）。复核会话（verify）与求解会话同一个上限：重跑自检要碰得到求解时用过的
+    那些规则，碰不到更多。
+    做完模型的题（带 exec_model，体质修炼 006-9）：批了就开。授权范围里没撤销的规则都出自人——题面里写明的、
+    扩权卡上批的、人登记的只读白名单命中的——一律编入，风险标注只作记录。
+    problem 不给即照旧：调用方在 AdapterConfig.approved_open 关着时不给（执行环境还连不上任意目标）。"""
+    if lease is None or lease.get("kind") not in ("solve", "verify"):
+        return "r0", False
+    if problem is not None and problem.get("exec_model") == "continuous":
+        return "r2", True
+    return "r1", False
 
 
 def _same(a: Mapping[str, Any], b: Mapping[str, Any]) -> bool:
