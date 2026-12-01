@@ -117,7 +117,6 @@
 | 份 | 体质路径上的改动 | 其中 |
 | --- | --- | --- |
 | 1a | 加 611 行、减 29 行（`graph/src/` 15 个文件里的 14 个，`watchdog/src/` 1 个）。其中审读之后为 token 一轨的追问加了 58 行、减 3 行（`reducer/deliver.py` 加 38 减 2，`wire_schema.py` 加 20 减 1，后者是线格式的类型） | `work.py` 约 200 行是做完模型的派生量（状态、余量、墙钟、等人的起点），整段只在带字段的题上走到；`wire_schema.py` 约 60 行是线格式的类型；新文件 `reducer/ask.py` 66 行；哮天犬 43 行 |
-
 | 1b | 加 1065 行、减 22 行（`executor/src/` 4 个文件：新文件 `taskenv.py` 924 行；`runtime.py` 加 26 减 20；`capture.py` 加 74 减 1；`contract.py` 加 41 减 1）。组装层 `scripts/stack.py` 加 54 减 4（不在体质路径上，列在这里是因为清扫钩子在它里面） | `taskenv.py` 整个文件只有任务级环境走到，按租约的沙箱不经过它。`runtime.py` 的改动是四样：`ExecResult` 多三个带缺省值的字段；闸门的启动允许不带租约标签、不带时限；孤儿清扫与退出时的清理跳过带题号的；空的租约号什么也不销毁。`capture.py` 的 `Follow` 是新加的类，原有的 `pump` 没动 |
 
 ## 五、否决的做法
