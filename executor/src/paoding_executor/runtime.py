@@ -31,7 +31,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -46,6 +46,7 @@ KILL_GRACE_S = 30  # 容器内的 timeout 没能收场时，本进程再等这�
 LABEL = "paoding.sandbox"
 LEASE = "paoding.lease"  # 沙箱所服务的租约；按租约回收时用
 ROLE = "paoding.role"  # sandbox（执行容器）| gate（出站闸门）| env（题目环境容器）
+TASK = "paoding.task"  # 任务级环境（taskenv.py）所属的题。带这个标签的容器与网络寿命跟着题，不跟着起它的进程
 GATE_IMAGE = "python:3.12-slim"  # 闸门只要一个带 Python 标准库的镜像；与题目、与执行容器的镜像无关
 GATE_SOURCE = Path(__file__).with_name("gate.py").read_text(encoding="utf-8")
 GATE_READY_S = 20.0
@@ -127,7 +128,10 @@ class ExecResult:
     output: str  # 截断后的回显
     truncated: bool  # 回显或采集是否截断
     provenance: dict[str, Any]  # exec 出处字段（§3.2.2），judge 模式下交给判官运行器
-    ended_by: str = "exit"  # exit | timeout | oom | killed
+    ended_by: str = "exit"  # exit | timeout | oom | killed；任务级环境另有 background | not_run | hibernated | stopped
+    reason: str = ""  # 环境类失败的原因码（17 §6.7）：env_rebuilt | env_lost | mem_limit | hibernated；不是环境的事为空
+    job: str | None = None  # 转到后台时的任务号
+    notices: list[dict[str, Any]] = field(default_factory=list)  # 这次返回顺带的通知：后台任务跑完了、环境休眠过
 
 
 def _docker(*args: str, check: bool = True, timeout: float | None = 120) -> subprocess.CompletedProcess[Any]:
@@ -357,7 +361,7 @@ class DockerExecutor:
                 if _docker("inspect", "--type", "container", host, check=False).returncode != 0:
                     raise ScopeError(f"M0 只支持本机题目容器作为出站目标：{host!r} 不是容器")
                 _docker("network", "connect", "--alias", host, up, host)
-            left = max(1, int(info["deadline"] - time.monotonic()))
+            left = None if info["deadline"] is None else max(1, int(info["deadline"] - time.monotonic()))
             gate_of.update(
                 self._start_gates(
                     sid, info["net"], up, {h: new[h] for h in add}, info["labels"], info["lease"], left, fresh=True
@@ -374,11 +378,12 @@ class DockerExecutor:
         hosts: dict[str, list[dict[str, Any]]],
         labels: list[str],
         lease_id: str,
-        wall_s: int,
+        wall_s: int | None,
         fresh: bool = False,
     ) -> dict[str, str]:
         """每台授权主机一个闸门：在沙箱网络上顶着主机名，另一只脚在上游网络。等它们都开始监听再返回。
-        返回 主机 → 闸门容器名。fresh：热加时用随机后缀起名，不与已有闸门撞名。"""
+        返回 主机 → 闸门容器名。fresh：热加时用随机后缀起名，不与已有闸门撞名。
+        wall_s 为 None、lease_id 为空：任务级环境的闸门，寿命跟着环境，不设墙钟，不带租约标签。"""
         if not hosts:
             return {}
         src = _ip(sid, net)
@@ -393,8 +398,7 @@ class DockerExecutor:
                 "--name",
                 gate,
                 *labels,
-                "--label",
-                f"{LEASE}={lease_id}",
+                *(["--label", f"{LEASE}={lease_id}"] if lease_id else []),
                 "--label",
                 f"{ROLE}=gate",
                 "--network",
@@ -415,10 +419,7 @@ class DockerExecutor:
                 "--stop-timeout",
                 "1",
                 self.gate_image,
-                "timeout",
-                "-s",
-                "KILL",
-                str(int(wall_s) + 60),
+                *(["timeout", "-s", "KILL", str(int(wall_s) + 60)] if wall_s is not None else []),
                 "python",
                 "-u",
                 "-c",
@@ -456,7 +457,10 @@ class DockerExecutor:
 
     def destroy_lease(self, lease_id: str) -> list[str]:
         """销毁**本实例**某个租约名下的全部沙箱（Worker 的执行容器与判官的洁净容器）。返回销毁的 sid。
-        按标签找时核对属主：租约编号在每个实例里从 1 顺序编，共用一个容器服务的两个实例一定有相同的编号。"""
+        按标签找时核对属主：租约编号在每个实例里从 1 顺序编，共用一个容器服务的两个实例一定有相同的编号。
+        空的租约号什么也不销毁：任务级环境在册时租约一栏是空的，它不归哪个租约。"""
+        if not lease_id:
+            return []
         sids = [s for s, i in self._live.items() if i["lease"] == lease_id]
         mine = _list(f"label={LEASE}={lease_id}", f"label={ROLE}=sandbox", f"label={OWNER}={self.owner}")
         sids += [s for s in mine if s not in sids]
@@ -586,8 +590,9 @@ class DockerExecutor:
         return out
 
     def close(self) -> None:
-        """进程正常退出时：把自己名下的沙箱全部销毁。异常退出留下的由 sweep_orphans 清。"""
-        for sid in list(self._live):
+        """进程正常退出时：把自己名下的沙箱全部销毁。异常退出留下的由 sweep_orphans 清。
+        任务级环境不在此列：它活到关题，进程退出时由 TaskEnvs.close 停下（不删）。"""
+        for sid in [s for s, i in self._live.items() if not i.get("task")]:
             self.destroy(sid)
 
     def __enter__(self) -> DockerExecutor:
@@ -961,26 +966,27 @@ def sweep_orphans() -> list[str]:
     """哮天犬用：清理带本层标签、且属主进程已不存活的容器与网络。返回清掉的名字。
 
     只清本机属主确定已死的：属主在别的主机、标签缺失或格式不明的一律不动（宁漏勿误杀活沙箱）。
+    带任务标签的（任务级环境与它的闸门、网络）一律不动：它的寿命跟着题，起它的进程死了，重启后的进程按题认领；
+    它什么时候该清，由 TaskEnvs.tend 按“题已关或不存在”判。
     两条列取命令用短超时（LIST_S）：容器服务无响应时不抛，记一行警告，按“没清到”返回，下一轮再来——
     不让巡查的每一轮都在这里卡上两分钟（过期回收与预算检查跟它在同一轮里）。"""
 
     def dead(listing: str) -> list[str]:
         out = []
         for line in listing.splitlines():
-            name, _, owner = line.partition(" ")
-            if name and owner_alive(owner.strip()) is False:
+            name, owner, task = (line.split("\t") + ["", ""])[:3]
+            if name and not task.strip() and owner_alive(owner.strip()) is False:
                 out.append(name)
         return out
 
-    ps = _listing("ps", "-a", "--filter", f"label={LABEL}", "--format", f'{{{{.Names}}}} {{{{.Label "{OWNER}"}}}}')
+    cols = f'\t{{{{.Label "{OWNER}"}}}}\t{{{{.Label "{TASK}"}}}}'
+    ps = _listing("ps", "-a", "--filter", f"label={LABEL}", "--format", "{{.Names}}" + cols)
     if ps is None:
         return []
     names = dead(ps.stdout.decode())
     for n in names:
         _docker("rm", "-f", "-v", n, check=False)
-    nets = _listing(
-        "network", "ls", "--filter", f"label={LABEL}", "--format", f'{{{{.Name}}}} {{{{.Label "{OWNER}"}}}}'
-    )
+    nets = _listing("network", "ls", "--filter", f"label={LABEL}", "--format", "{{.Name}}" + cols)
     if nets is None:
         return names  # 容器那一半已经做了：如实返回，网络下一轮再来
     for n in dead(nets.stdout.decode()):
