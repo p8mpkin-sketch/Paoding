@@ -15,7 +15,9 @@ test.beforeEach(async ({ page, request }) => {
 async function openSteps(page: Page) {
   await page.goto("/p/demo-9");
   await expect(page.locator("[data-conn-label]")).toHaveText("实时");
-  await page.locator('[data-task-tab="steps"]').click();
+  // 一次调用一行的清单现在是「结构」下的执行轨迹（过程一栏改成了工作记录，见 story.spec.ts）
+  await page.locator('[data-task-tab="struct"]').click();
+  await page.locator('[data-action="struct-trace"]').click();
   await expect(page.locator("[data-trace] [data-run]")).toHaveCount(3);
 }
 /** 一组元素的外框。 */
@@ -23,7 +25,7 @@ const boxes = (page: Page, sel: string) => page.locator(sel).evaluateAll((els) =
 const pageWider = (page: Page) => page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
 
 for (const [name, width, height] of [["宽屏", 1360, 900], ["中等宽度", 1000, 800], ["手机", 390, 844]] as const) {
-  test(`${name}：过程里每条一行，种类一栏不塌，标记与状态不竖排，页面不被撑宽`, async ({ page }) => {
+  test(`${name}：执行轨迹里每条一行，种类一栏不塌，标记与状态不竖排，页面不被撑宽`, async ({ page }) => {
     await page.setViewportSize({ width, height });
     await openSteps(page);
     const lines = await boxes(page, "[data-trace] .tr-line");

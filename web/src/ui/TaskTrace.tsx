@@ -1,4 +1,4 @@
-// 任务页“过程”：全链路追踪（任务详情 v6 §2.2）。把事件账（编排、授权、预算、交付、判定、人的操作）与每个会话的活动
+// 任务页“结构 → 执行轨迹”：全链路追踪（任务详情 v6 §2.2）。原来是“过程”一栏；“过程”现在是工作记录（ui/TaskStory.tsx），逐条的完整记录在这里。把事件账（编排、授权、预算、交付、判定、人的操作）与每个会话的活动
 // （思考、模型调用、自述、工具调用与输出）按时间合成一条轨迹，按会话与轮次分组；可筛、可搜、可只看一个会话、可跟到最新。
 // 只排版两路数据里已有的字段（合并在 model/trace.ts，纯函数）；访问申请还没批时，就在请求发生的那一行给出处理入口。
 // 一条一行（时刻、种类、一句话摘要，右侧是状态与用时），点开才有命令全文、输出、思考全文；出错、输出被截断、
@@ -135,7 +135,7 @@ const KIND_ICON: Record<string, LucideIcon> = {
 };
 const STATE_WORD: Record<string, string> = { now: "进行中", ok: "成功", bad: "出错", gone: "没等到结果" };
 
-type Handlers = { onEvidence: (id: string) => void; onScope?: (requestId: string) => void; pendingScope: Set<string> };
+type Handlers = { onEvidence: (id: string) => void; onScope?: (requestId: string) => void; pendingScope: Set<string>; /** 回到“过程”工作记录里这一条所在的段落。 */ onStory?: (key: string) => void };
 
 /** 一条的完整正文：命令全文与输出、思考全文、模型调用的各项用量。过程里点开一行、执行图的检视都用这一份。 */
 export function EntryBody({ x, h }: { x: Entry; h: Handlers }) {
@@ -268,7 +268,7 @@ function Meta({ x, h }: { x: Entry; h: Handlers }) {
   );
 }
 
-function kindOf(x: Entry): { word: string; Icon: LucideIcon } {
+export function kindOf(x: Entry): { word: string; Icon: LucideIcon } {
   if (byHuman(x)) return { word: stepOf(x.ev!)?.k ?? "你", Icon: User };
   const s = x.ev && !x.item ? stepOf(x.ev) : null;
   if (x.kind === "call") return { word: s?.k ?? (isExec(x) ? "命令" : "工具"), Icon: isExec(x) ? Terminal : Wrench };
@@ -278,7 +278,7 @@ function kindOf(x: Entry): { word: string; Icon: LucideIcon } {
 type RowProps = { x: Entry; t0: number; h: Handlers; sel: boolean; open: boolean; onSel: () => void; onToggle: () => void };
 
 /** 一条一行：时刻、种类、一句话摘要，右侧是标记、状态与用时；点开才有全文。 */
-function Row({ x, t0, h, sel, open, onSel, onToggle }: RowProps) {
+export function Row({ x, t0, h, sel, open, onSel, onToggle }: RowProps) {
   const { word, Icon } = kindOf(x);
   const flags = flagsOf(x);
   const hot = flags.some((f) => f === "truncated" || f === "cut" || f === "refused" || f === "abnormal");
@@ -292,7 +292,7 @@ function Row({ x, t0, h, sel, open, onSel, onToggle }: RowProps) {
         <Meta x={x} h={h} />
         <button type="button" className="tr-chev" aria-expanded={open} aria-label={open ? "收起这一条" : "展开这一条"} data-action="row-toggle" onClick={(e) => { e.stopPropagation(); onSel(); onToggle(); }}><ChevronRight aria-hidden="true" /></button>
       </div>
-      {open && <div className="tr-detail" data-row-detail><EntryBody x={x} h={h} /></div>}
+      {open && <div className="tr-detail" data-row-detail><EntryBody x={x} h={h} />{h.onStory && <button type="button" className="k-link tr-to-story" data-action="trace-to-story" onClick={() => h.onStory!(x.key)}>在过程里看这一段</button>}</div>}
     </li>
   );
 }
@@ -344,12 +344,14 @@ function SessionHead({ g, t0 }: { g: SessionGroup; t0: number }) {
   );
 }
 
-export function TaskTrace({ data, vm, seq, live, filter, onFilter, focus, onScope }: {
+export function TaskTrace({ data, vm, seq, live, filter, onFilter, focus, onScope, onStory }: {
   data: TraceData; vm: ViewModel; seq: number; live: boolean;
   filter: Filter; onFilter: (f: Filter) => void;
   /** 从执行图“在过程里定位”过来的条目。 */
   focus?: string | null;
   onScope?: (requestId: string) => void;
+  /** 回到“过程”的工作记录。 */
+  onStory?: (key: string) => void;
 }) {
   const { trace, error, actErrors, t0 } = data;
   const [q, setQ] = useState("");
@@ -364,7 +366,7 @@ export function TaskTrace({ data, vm, seq, live, filter, onFilter, focus, onScop
   const listRef = useRef<HTMLOListElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const pendingScope = useMemo(() => new Set(vm.todo.filter((t) => t.why === "scope_request").map((t) => t.target)), [vm.todo]);
-  const h: Handlers = { onEvidence: setEv, onScope, pendingScope };
+  const h: Handlers = { onEvidence: setEv, onScope, pendingScope, onStory };
 
   const brief = (x: Entry) => detail || !(x.kind === "think" || x.kind === "turn" || x.kind === "cost" || x.kind === "end");
   const shown = (x: Entry) => brief(x) && matches(x, filter, q.trim(), lease);
@@ -412,9 +414,9 @@ export function TaskTrace({ data, vm, seq, live, filter, onFilter, focus, onScop
       const t = e.target as HTMLElement | null;
       if (e.metaKey || e.ctrlKey || e.altKey || (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)))) return;
       const i = sel === null ? -1 : nav.indexOf(sel);
-      if (e.key === "j" || e.key === "k") {
+      if (e.key === "j" || e.key === "k" || ((e.key === "ArrowDown" || e.key === "ArrowUp") && sel !== null && !(t && /^(BUTTON|A|SUMMARY|PRE)$/.test(t.tagName)))) {
         e.preventDefault();
-        const n = e.key === "j" ? Math.min(nav.length - 1, i + 1) : Math.max(0, i < 0 ? nav.length - 1 : i - 1);
+        const n = e.key === "j" || e.key === "ArrowDown" ? Math.min(nav.length - 1, i + 1) : Math.max(0, i < 0 ? nav.length - 1 : i - 1);
         if (nav[n] !== undefined) { setSel(nav[n]); setFollow(false); }
       } else if (e.key === "Enter" && sel && i >= 0 && !(t && /^(BUTTON|A|SUMMARY)$/.test(t.tagName))) {
         e.preventDefault(); toggle(sel);
@@ -439,7 +441,7 @@ export function TaskTrace({ data, vm, seq, live, filter, onFilter, focus, onScop
 
   return (
     <div className="tr" data-trace data-filter={filter} data-merging={merging}>
-      <div className="tr-bar" role="toolbar" aria-label="筛选过程">
+      <div className="tr-bar" role="toolbar" aria-label="筛选执行轨迹">
         <div className="tr-filters" role="group" aria-label="类型">
           {FILTERS.filter((f) => f === "all" || trace.counts[f] > 0).map((f) => (
             <button key={f} type="button" className="tr-chip" aria-pressed={filter === f} data-filter={f} onClick={() => onFilter(f)}>

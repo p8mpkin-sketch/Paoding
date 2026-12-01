@@ -89,8 +89,12 @@ for (const theme of THEMES) {
     await scan("采纳确认");
     await page.keyboard.press("Escape");
     await page.locator('[data-task-tab="steps"]').click();
-    await expect(page.locator("[data-step]").first()).toBeVisible();
+    await expect(page.locator("[data-story] [data-para]").first()).toBeVisible();
     await scan("过程");
+    await page.locator('[data-task-tab="struct"]').click();
+    await page.locator('[data-action="struct-trace"]').click();
+    await expect(page.locator("[data-trace] [data-step]").first()).toBeVisible();
+    await scan("执行轨迹");
   });
 }
 
@@ -131,8 +135,12 @@ for (const theme of THEMES) {
     await expect(page.locator("[data-file-trust]")).toBeVisible();
     await scan("文件");
     await page.locator('[data-task-tab="steps"]').click();
-    await expect(page.locator("[data-step]").first()).toBeVisible();
+    await expect(page.locator("[data-story] [data-para]").first()).toBeVisible();
     await scan("过程");
+    await page.locator('[data-task-tab="struct"]').click();
+    await page.locator('[data-action="struct-trace"]').click();
+    await expect(page.locator("[data-trace] [data-step]").first()).toBeVisible();
+    await scan("执行轨迹");
     await page.locator('[data-task-tab="struct"]').click();
     await expect(page.locator('[role="tabpanel"]')).toHaveAttribute("data-pane", "struct");
     await scan("结构");
@@ -292,19 +300,60 @@ for (const theme of THEMES) {
     await page.locator('[data-activity] [data-action="act-run-toggle"]').first().click();
     await page.locator('[data-activity] [data-act="call"][data-state="bad"] [data-action="act-toggle"]').first().click();
     await scan("会话活动面板");
-    await page.locator('[data-task-tab="steps"]').click();
+    await page.locator('[data-task-tab="struct"]').click();
+    await page.locator('[data-action="struct-trace"]').click();
     await expect(page.locator("[data-trace] [data-run]")).toHaveCount(3);
-    await scan("过程（收着）");
+    await scan("执行轨迹（收着）");
     await page.locator('[data-action="trace-follow"]').click();
     await page.locator("[data-trace] [data-run] .tr-line").first().click();
     await page.locator('[data-trace] [data-flags~="truncated"] .tr-line').click();
     await page.locator('[data-trace] [data-flags~="truncated"]').scrollIntoViewIfNeeded();
-    await scan("过程（点开一组与一条出错的命令）");
+    await scan("执行轨迹（点开一组与一条出错的命令）");
     await page.locator('[data-action="trace-expand"]').click();
     await expect(page.locator("[data-trace] [data-row-detail]").first()).toBeVisible();
-    await scan("过程（全部展开）");
+    await scan("执行轨迹（全部展开）");
     await page.locator("[data-task-scroll]").evaluate((e) => { e.scrollTop = e.scrollHeight; });
-    await scan("过程（全部展开，滚到底）");
+    await scan("执行轨迹（全部展开，滚到底）");
   });
 }
 
+// 过程一栏的工作记录（demo-10：两个会话、八十多次模型调用）：收着、展开到动作清单、点开原始输出与思考、
+// 点开一个“数出来的”标记、搜索时其余段落变淡、滚到底（吸顶的进度带盖在内容上）；宽屏与手机各一遍。
+for (const theme of THEMES) {
+  for (const [name, width, height] of [["宽屏", 1360, 900], ["手机", 390, 844]] as const) {
+    test(`axe：过程的工作记录，${name}（${theme}）`, async ({ page }) => {
+      await page.setViewportSize({ width, height });
+      await page.addInitScript((t) => localStorage.setItem("paoding.theme", t), theme);
+      const scan = async (what: string) => {
+        await page.waitForTimeout(200);
+        const r = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"]).analyze();
+        expect(r.violations.map((v) => `${what} ${v.id}（${v.impact}）× ${v.nodes.length}：${v.nodes.slice(0, 3).map((n) => n.target.join(" ")).join(" | ")}`)).toEqual([]);
+      };
+      await page.goto("/p/demo-10");
+      await expect(page.locator("[data-conn-label]")).toHaveText("实时");
+      await page.locator('[data-task-tab="steps"]').click();
+      await expect(page.locator("[data-story] [data-para]").first()).toBeVisible();
+      await page.locator('[data-action="story-follow"]').click();
+      await scan("工作记录（收着）");
+      await page.locator('[data-story] [data-mark]').first().click();
+      await expect(page.locator("[data-story] [data-mark-list]").first()).toBeVisible();
+      await scan("工作记录（点开一个标记）");
+      await page.locator('[data-action="story-expand"]').click();
+      await expect(page.locator("[data-story] [data-acts]").first()).toBeVisible();
+      await scan("工作记录（展开到动作清单）");
+      const bad = page.locator('[data-story] [data-act][data-call-state="bad"] [data-action="act-toggle"]').first();
+      await bad.scrollIntoViewIfNeeded();
+      await bad.click();
+      await expect(page.locator("[data-story] [data-raw]").first()).toBeVisible();
+      await page.locator('[data-story] [data-action="heads-toggle"]').first().click();
+      await scan("工作记录（原始输出与思考）");
+      await page.locator("[data-story-search]").fill("pytest");
+      await expect(page.locator("[data-story] [data-para].dim").first()).toBeAttached();
+      await scan("工作记录（搜索）");
+      await page.locator("[data-story-search]").fill("");
+      await page.locator("[data-task-scroll]").evaluate((e) => { e.scrollTop = e.scrollHeight; });
+      await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight));
+      await scan("工作记录（滚到底）");
+    });
+  }
+}
