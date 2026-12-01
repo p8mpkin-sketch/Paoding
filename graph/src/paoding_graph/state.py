@@ -221,6 +221,10 @@ class Problem(TypedDict):
     settings: NotRequired[Body]  # 宪章 D5：{version, digest}，开题时的设置快照；不进等级、消费门与画像
     gongfa: NotRequired[Body]  # 焚决 F3：{jie, digest}，开题时的功法；同 settings，只记不解释
     repins: NotRequired[list[Body]]  # 体质修炼 003：人改钉 {seq, ts, to: {jie, digest}, reason}；gongfa 不动
+    # 体质修炼 006（执行模型重做，docs/design/fenjue/17-exec-model.md）。三项都只在带 exec_model 的题上出现
+    exec_model: NotRequired[str]  # continuous：做到做完为止；开题时由设置抄入。没有即班次模型（旧行为）
+    asks: NotRequired[list[Body]]  # 求助（ask）：{id, seq, ts, lease, question, tried, needs, wait, answered?}
+    limits: NotRequired[list[Body]]  # 到界限的标记（哮天犬的 budget_mark）：{seq, ts, axis}；墙钟到点只在这里看得到
 
 
 class Producer(TypedDict):
@@ -338,6 +342,8 @@ class Lease(TypedDict):
     outcome: NotRequired[str]
     ended_seq: NotRequired[int]
     transcript_ref: NotRequired[str]
+    issued_ts: NotRequired[int]  # 体质修炼 006：带 exec_model 的题上记租约的起止时刻，算墙钟与等人用
+    ended_ts: NotRequired[int]
 
 
 class Hint(TypedDict):
@@ -349,6 +355,7 @@ class Hint(TypedDict):
     closed: bool
     text: str
     about: NotRequired[str]
+    answers: NotRequired[list[str]]  # 体质修炼 006：这句指导答复了哪几条求助（ask 的编号）
 
 
 class Cost(TypedDict):

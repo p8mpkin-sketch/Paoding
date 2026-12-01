@@ -49,6 +49,7 @@ REGISTER = {
     "candidate": "叙述",
     "review": "叙述",  # 开放道的复核意见（地图 Q34）：复核会话写的，读数由确定性代码数出
     "delivery": "叙述",  # 开放道的交付：答案、主张、自检、未验证项都是会话写的（docs/design/open-lane/ §3.4）
+    "ask": "叙述",  # 做完模型的求助（体质修炼 006-5）：问题、试过什么、需要什么都是会话写的
     # 人：Hint、裁决与拒绝的理由、豁免、覆盖理由、开题时人写下的目标陈述
     "hint": "人",
     "human_reason": "人",
@@ -381,6 +382,22 @@ def _hint(h: Hint) -> View:
         "closed": bool(h.get("closed")),
         "about": h.get("about"),
         "text": tag("hint", h["text"]),
+        **({"answers": list(h["answers"])} if h.get("answers") else {}),  # 答复了哪几条求助（体质修炼 006-5）
+    }
+
+
+def _ask(a: Mapping[str, Any]) -> View:
+    """一条求助的投影（体质修炼 006-5）。内容是会话写的，语域“叙述”；答复只给是哪一句指导。"""
+    return {
+        "id": a["id"],
+        "seq": a["seq"],
+        "ts": a["ts"],
+        "lease": a["lease"],
+        "question": tag("ask", a["question"]),
+        "tried": [tag("ask", x) for x in a["tried"]],
+        "needs": [tag("ask", x) for x in a["needs"]],
+        "wait": bool(a["wait"]),
+        "answered": {"hint": a["answered"]["hint"], "seq": a["answered"]["seq"]} if "answered" in a else None,
     }
 
 
@@ -553,6 +570,8 @@ def status(state: State, pid: str) -> View:
             "profile": dict(p["profile"]),
             **({"gongfa": dict(p["gongfa"])} if "gongfa" in p else {}),  # 焚决 F3：旧题没有，读端读作第 0 阶
             **({"repins": [dict(r) for r in p["repins"]]} if p.get("repins") else {}),  # 体质修炼 003：人改钉功法
+            # 体质修炼 006-1：执行模型。只有做完模型的题有；没有即班次模型，旧日志的视图逐字节不变
+            **({"exec_model": p["exec_model"]} if "exec_model" in p else {}),
             "derived_profile": dict(p.get("derived_profile", p["profile"])),
             "profile_overrides": [
                 {
@@ -604,6 +623,8 @@ def status(state: State, pid: str) -> View:
                                     "seq": u["seq"],
                                     "text": tag("hint", u["text"]),
                                     "after_delivery": u["after_delivery"],
+                                    # 没有交付时的追问（体质修炼 006-3）：从哪一种停继续
+                                    **({"resume": u["resume"]} if "resume" in u else {}),
                                 }
                                 for u in p["follow_ups"]
                             ]
@@ -613,11 +634,16 @@ def status(state: State, pid: str) -> View:
                     ),
                     **({"halted": {"seq": p["halted"]["seq"]}} if wk.halted(state, pid) else {}),
                     **({"idle_close_at": wk.idle_close_at(state, pid)} if "idle_close_s" in p else {}),
+                    # 做完模型的求助（体质修炼 006-5）：有过求助才给
+                    **({"asks": [_ask(a) for a in p["asks"]]} if p.get("asks") else {}),
                 }
                 if p["goal"]["accept"] == "open"
                 else {}
             ),
         },
+        # 体质修炼 006-4：做完模型的题此刻的状态，由内核从账里派生；任务页顶部只显示它，不自己推断。
+        # 关了的题、别的题没有这一项
+        **({"run": rs} if (rs := wk.run_state(state, pid)) is not None else {}),
         "facts": [_fact(state, pid, f, ctx, "summary") for f in _facts(state, pid)],
         "intents": [_intent(state, pid, i, ctx, "summary") for i in _intents(state, pid)],
         "hints": [

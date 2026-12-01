@@ -403,7 +403,8 @@ define(
             "closed": BOOL,
             "about": null(STR),
             "text": ref("Tagged"),
-        }
+        },
+        {"answers": doc(arr(STR), "这句指导答复了哪几条求助（体质修炼 006-5）")},
     ),
 )
 define("GraphNode", one(ref("FactNode"), ref("IntentNode")))
@@ -526,6 +527,10 @@ define(
                             "prefs": ref("TaskPrefs"),
                             "gongfa": doc(ref("Gongfa"), "开题时的功法（焚决 F3）；旧题没有，读作第 0 阶"),
                             "repins": doc(arr(ref("Repin")), "人改钉的功法（体质修炼 003）；最后一条即此刻生效的"),
+                            "exec_model": doc(
+                                lit("continuous"),
+                                "执行模型（体质修炼 006-1）：continuous 即做到做完为止；没有即班次模型",
+                            ),
                         },
                     ),
                 ),
@@ -547,6 +552,7 @@ define(
                         "follow_ups": arr(ref("FollowUp")),
                         "halted": obj({"seq": INT}),
                         "idle_close_at": null(INT),
+                        "asks": doc(arr(ref("Ask")), "做完模型的求助（体质修炼 006-5）；有过求助才给"),
                     },
                 ),
                 "facts": arr(ref("FactNode")),
@@ -556,8 +562,45 @@ define(
                 "requests": arr(ref("JudgeRequestRow")),
                 "review": BOOL,
                 "closeout": arr(ANY),
-            }
+            },
+            {"run": doc(ref("RunState"), "做完模型的题此刻的状态（体质修炼 006-4）；关了的题、别的题没有")},
         )
+    ),
+)
+define(
+    "RunState",
+    obj(
+        {"state": lit("working", "scheduling", "retrying", "asked", "halted", "exhausted", "delivered")},
+        {
+            "lease": doc(STR, "working：在途的求解租约"),
+            "fails": doc(INT, "retrying：最近连续以故障结束的求解租约数"),
+            "ask": doc(STR, "asked：最早一条没答复的、要等的求助"),
+            "seq": doc(INT, "halted：叫停事件的 seq"),
+            "axis": doc(lit("usd_milli", "tokens", "wall_s"), "exhausted：到了哪条界限"),
+            "delivery": doc(STR, "delivered：这一轮最后一次交付"),
+            "outcome": doc(lit("answered", "partial", "blocked"), "delivered：那次交付的结局"),
+            "requests_pending": doc(INT, "等人批的访问申请数；可以与任何一种状态同时出现，没有时不带"),
+        },
+        doc="做完模型（17 §3.1 的 I-run）：没关的任务任何时刻恰好处在这七种状态之一，由内核从事件账派生。"
+        "working 在做；scheduling 正在安排；retrying 出了故障、正在重试；asked 智能体停了、在等你；"
+        "halted 你叫停了；exhausted 预算或时间用完；delivered 已交付。",
+    ),
+)
+define(
+    "Ask",
+    obj(
+        {
+            "id": STR,
+            "seq": INT,
+            "ts": INT,
+            "lease": STR,
+            "question": ref("Tagged"),
+            "tried": arr(ref("Tagged")),
+            "needs": arr(ref("Tagged")),
+            "wait": doc(BOOL, "true：没有别的可做了，停下等；false：问了，接着做别的"),
+            "answered": null(obj({"hint": STR, "seq": INT})),
+        },
+        doc="求助（体质修炼 006-5）：不是交付，任务不结束。人用带 answers 的 hint 答复。",
     ),
 )
 define("GroundBrief", obj({"id": ref("ArtifactId"), "class": ref("ArtifactClass")}))
@@ -636,15 +679,22 @@ define(
     "FollowUp",
     obj(
         {"id": STR, "seq": INT, "text": ref("Tagged"), "after_delivery": null(STR)},
-        doc="人在交付之后的追问（地图 Q31）：回到求解，带着工作区与上一轮交付。",
+        {"resume": doc(lit("exhausted", "halted"), "没有交付时的追问（体质修炼 006-3）：从哪一种停继续")},
+        doc="人在交付之后的追问（地图 Q31）：回到求解，带着工作区与上一轮交付。"
+        "做完模型的题停在预算或时间用完、或叫停而没有交付时也能追问，这时 after_delivery 为空、带 resume。",
     ),
 )
 define(
     "HumanWorkItem",
     obj(
         {"kind": lit("human"), "target": STR, "why": STR},
+        {
+            "axis": doc(lit("usd_milli", "tokens", "wall_s"), "why=exhausted：到了哪条界限"),
+            "wait": doc(lit(True), "why=asked：这条求助标了要等（不答就不再派工）"),
+        },
         doc="why：needs_human（待审批的 Intent）、stalled（停滞，target 为题目 id）；开放道另有 delivered、blocked"
-        "（交付了，等人看）；M1 起还有续期门等。",
+        "（交付了，等人看）；M1 起还有续期门等。做完模型的题（体质修炼 006）没有 stalled，另有 exhausted"
+        "（预算或时间用完）、halted（叫停后没有交付）、asked（求助，target 为求助的 id）。",
     ),
 )
 define(

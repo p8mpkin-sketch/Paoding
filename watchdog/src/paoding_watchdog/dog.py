@@ -11,6 +11,11 @@
    开放道（地图 v0.9 Q20、Q33）另有三条：人叫停之后通知在途的求解会话收尾，HALT_GRACE_S 之后仍在就终止；
    墙钟按“这一轮”计（从开题或最后一次追问算起），交付之后等人的时间不算；交付后闲置满 idle_close_s
    （开题时抄入，缺省 7 天）自动关题，原因 idle，不带反馈。
+   做完模型的题（开题事件里带 exec_model，体质修炼 006-3；docs/design/fenjue/17-exec-model.md §4.2）另有四条：
+   题花费到顶或这一轮的墙钟到点，照旧终止在途会话，但**不关题**（内核的 /work 给人一条 exhausted 项，人追加预算
+   继续或者关题）；墙钟到点时记一条到点标记（budget_mark，mark=100、axis=wall_s，一轮一次；金额的界限账里
+   本来就看得到）；标了“要等”的求助在等人时不算墙钟；等人的四种状态（已交付、预算或时间用完、叫停、求助等待）
+   闲置期满都自动关。外部时限到点照旧关题。
 3. 清理孤儿容器：调用注入的清扫函数（执行层按标签回收）。
 4. 健康告警：某后端最近 N 个任务里失败占比超过阈值 → backend_unhealthy 告警交人。
 
@@ -24,7 +29,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
-from paoding_graph.contract import GraphPort, GraphReader
+from paoding_graph.contract import GraphPort, GraphReader, waiting_since, wall_used_ms
 
 from .contract import TaskControl
 
@@ -52,6 +57,12 @@ class TickReport:
     closed: list = field(default_factory=list)
     swept: list = field(default_factory=list)
     alerts: list = field(default_factory=list)
+    limits: list = field(default_factory=list)  # 做完模型的题到了界限而没有关：(题, problem_budget | wall_s)
+
+
+def _continuous(p: dict) -> bool:
+    """做完模型的题：开放道，开题事件里抄入了 exec_model（体质修炼 006-1）。"""
+    return p["goal"]["accept"] == "open" and p.get("exec_model") == "continuous"
 
 
 def _last(p: dict, key: str) -> dict | None:
@@ -175,7 +186,10 @@ class Watchdog:
                     self.control.soft_line(l["id"])
                 r.soft.append(l["id"])
         p = st["problems"][pid]
+        cont = _continuous(p)
         used = _wall_used(p, view, now)
+        if cont and used is not None:  # 做完模型：要等的求助在等人时不算（内核的口径，时钟用哮天犬自己的）
+            used = wall_used_ms(st, pid, now) / (p["budget"]["wall_s"] * 1000)
         if p["goal"]["accept"] == "open" and used is not None and used >= SOFT_LINE:
             # 开放道（docs/design/open-lane/ §3.3）：墙钟到 90% 也叫求解会话收尾交付，到点关题时人手里有东西
             for l in self._active(pid):
@@ -189,8 +203,10 @@ class Watchdog:
         cap = view["cap"].get("usd_milli")
         over_cap = cap is not None and view["spent"]["usd_milli"] >= cap
         why = "problem_budget" if over_cap else _over_time(p, view, now)
+        if cont and not over_cap:
+            why = "wall_s" if used is not None and used >= 1 else None
         dl = (p.get("deadline") or {}).get("at")
-        if why is None and dl is not None and now >= dl:
+        if (why is None or cont) and dl is not None and now >= dl:
             # 外部时限到了：停掉工作租约；延迟判官的回执还在路上时，settle_s 之内不关题（§5.6）
             for l in self._active(pid):
                 if l["kind"] != "judge":
@@ -202,11 +218,31 @@ class Watchdog:
         if why is not None:
             for l in self._active(pid):
                 self._halt(l["id"], why, r)
+            if cont and why != "deadline":
+                self._limit(pid, p, why, r)
+                return
             out = self.graph.submit(
                 self.cfg.token, pid, f"close:{pid}:{why}", [{"op": "close_problem", "body": {"reason": why}}]
             )
             if out["ok"]:
                 r.closed.append(pid)
+
+    def _limit(self, pid: str, p: dict, why: str, r: TickReport) -> None:
+        """做完模型的题到了界限而这一轮没有交付：不关题。墙钟到点记一条标记，内核据此把题交给人（exhausted）；
+        题花费到顶不用记，余量在账里。标记一轮一次：幂等键带这一轮的起点，内核也会拒掉重复的。"""
+        if why == "wall_s":
+            u = _last(p, "follow_ups")
+            start = int(u["seq"]) if u is not None else int(p["opened_seq"])
+            out = self.graph.submit(
+                self.cfg.token,
+                pid,
+                f"wall_out:{pid}:{start}",
+                [{"op": "budget_mark", "body": {"mark": 100, "axis": "wall_s"}}],
+            )
+            if not out["ok"]:
+                return
+        if (pid, why) not in r.limits:
+            r.limits.append((pid, why))
 
     def _open_lane(self, pid: str, p: dict, now: int, r: TickReport) -> bool:
         """开放道的叫停与闲置（地图 Q20、Q33）。返回 True 表示这道题本轮已处理完（等人或已关），不再看墙钟与题预算：
@@ -222,7 +258,8 @@ class Watchdog:
                     r.soft.append(l["id"])
                 if now - int(h["ts"]) >= HALT_GRACE_S * 1000:
                     self._halt(l["id"], "halted", r)
-        since = _open_waiting_since(p, bool(solves))
+        # 做完模型的题等人的状态多三种（预算或时间用完、叫停后没有交付、求助等待），起点由内核派生
+        since = waiting_since(self.reader.state, pid) if _continuous(p) else _open_waiting_since(p, bool(solves))
         if since is None:
             return False
         if "idle_close_s" in p and now - since >= int(p["idle_close_s"]) * 1000:  # 没抄入的（更早的）题不闲置关

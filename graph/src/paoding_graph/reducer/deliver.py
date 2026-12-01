@@ -11,12 +11,15 @@
   收尾保留（题预算的 10%）时，追问必须附追加预算 budget_add_usd_milli，追加后的题预算受单题硬顶管。
 - halt（叫停）：任何时候可以停。之后不再派新的求解会话；在途的收到收尾轮，哮天犬在 HALT_GRACE_S 之后仍未交付
   就终止它（D12）。追问会解除叫停。
+
+做完模型的题（体质修炼 006-3）：停在“预算或时间用完”或“你叫停了”而这一轮没有交付时，也能追问（继续）。
 """
 
 from __future__ import annotations
 
 from typing import cast
 
+from .. import work as wk
 from ..parse import Obj
 from ..state import Actor, Body, Event, Problem, State
 from ..work import budget_view
@@ -161,11 +164,18 @@ def _v_follow_up(state: State, actor: Actor, pid: str, body: Obj, cfg: Config) -
     if not (isinstance(seen, dict) and set(seen) == {"seq"} and type(seen["seq"]) is int and seen["seq"] >= 0):
         return Reject("schema_error", "follow_up 须带 seen {seq}：你看到的链头")
     last_d = last_seq(p, "deliveries")
-    if last_d < 0:
-        return Reject("conflict", "还没有交付：在做的时候用 hint 补充一句")
-    if last_seq(p, "follow_ups") > last_d:
-        return Reject("conflict", "上一次追问还没有交付：等它交付之后再问，或用 hint 补充一句")
-    if seen["seq"] < last_d:
+    resume: str | None = None
+    if last_d < 0 or last_seq(p, "follow_ups") > last_d:  # 这一轮没有交付
+        resume = _resumable(state, pid)
+        if resume is None:
+            if last_d < 0:
+                return Reject("conflict", "还没有交付：在做的时候用 hint 补充一句")
+            return Reject("conflict", "上一次追问还没有交付：等它交付之后再问，或用 hint 补充一句")
+        if resume == "busy":
+            return Reject("conflict", "在途的会话还在收尾：等它交出已有结果或结束之后再继续")
+        if seen["seq"] < wk.stopped_seq(state, pid):
+            return Reject("stale_view", "你看到的不是它停下来时的样子：刷新之后再继续")
+    elif seen["seq"] < last_d:
         return Reject("stale_view", "你看到的不是最新一次交付：刷新之后再问")
     add = body.get("budget_add_usd_milli")
     if add is not None and (type(add) is not int or add <= 0):
@@ -174,7 +184,9 @@ def _v_follow_up(state: State, actor: Actor, pid: str, body: Obj, cfg: Config) -
     after = cap + (add or 0)
     if cfg.open_cap_usd_milli is not None and after > cfg.open_cap_usd_milli:
         return Reject("over_budget", f"追加后的题预算 {after} 超过单题硬顶 {cfg.open_cap_usd_milli} 毫美元")
-    left = remaining_usd_milli(state, pid) + (add or 0)
+    # 做完模型的题按求解会话实际能用的余量算（开了复核时让出验证份额），与 /work 判“预算用完”同一个数
+    room = int(wk.solve_room(state, pid)["usd_milli"]) if wk.continuous(state, pid) else remaining_usd_milli(state, pid)
+    left = room + (add or 0)
     need = -(-after * int(CLOSE_RESERVE * 100) // 100)  # 收尾保留：追加后题预算的 10%，向上取整
     if left < need:
         return Reject(
@@ -185,10 +197,23 @@ def _v_follow_up(state: State, actor: Actor, pid: str, body: Obj, cfg: Config) -
         {
             "text": text,
             "seen": {"seq": seen["seq"]},
-            "after_delivery": p["deliveries"][-1]["id"],
+            # 没有交付时的追问（体质修炼 006-3）不带 after_delivery，带 resume：从哪一种停继续
+            **({"resume": resume} if resume is not None else {"after_delivery": p["deliveries"][-1]["id"]}),
             **({"budget_add_usd_milli": add} if add else {}),
         }
     )
+
+
+def _resumable(state: State, pid: str) -> str | None:
+    """这一轮没有交付时能不能追问（体质修炼 006-3）：只有做完模型的题、停在“预算或时间用完”或“你叫停了”时能，
+    返回 exhausted 或 halted；叫停之后在途的会话还没结束时返回 busy。其余 None（照旧拒）。
+    预算用完的要附追加预算，由下面的收尾保留检查管；只是墙钟到点的，追问即开始新的一轮，墙钟从它起算。"""
+    rs = wk.run_state(state, pid)
+    if rs is None or rs["state"] not in ("exhausted", "halted"):
+        return None
+    if any(l["active"] and l["kind"] == "solve" for l in wk.active_leases(state, pid)):
+        return "busy"
+    return str(rs["state"])
 
 
 def _v_halt(state: State, actor: Actor, pid: str, body: Obj, cfg: Config) -> Ok | Reject:
@@ -215,7 +240,8 @@ def _a_follow_up(s: State, ev: Event) -> None:
         "seq": ev["seq"],
         "ts": ev["ts"],
         "text": b["text"],
-        "after_delivery": b["after_delivery"],
+        "after_delivery": b.get("after_delivery"),
+        **({"resume": b["resume"]} if "resume" in b else {}),
     }
     nxt = cast(Problem, {**p, "follow_ups": [*p.get("follow_ups", []), entry]})
     if b.get("budget_add_usd_milli"):
