@@ -52,6 +52,7 @@ export function ExecGraph({ data, vm, seq, live, onLocate, focus }: {
   const [manual, setManual] = useState<ReadonlySet<string> | null>(null);
   const [rows, setRows] = useState<ReadonlySet<string>>(NONE);
   const [ev, setEv] = useState<string | null>(null);
+  const root = useRef<HTMLDivElement>(null);
   const stage = useRef<HTMLDivElement>(null);
   const canvas = useRef<CanvasHandle>(null);
   const pin = useRef<number | undefined>(undefined);
@@ -97,12 +98,25 @@ export function ExecGraph({ data, vm, seq, live, onLocate, focus }: {
     const zoom = Math.min(box.w / g.width, box.h / g.height);
     if (zoom < AUTO_FULL_ZOOM || box.h < window.innerHeight * AUTO_FULL_SHARE) setFull(true);
   }, [g, box, full]);
+  // Esc 一次只关最上面的一层：证据抽屉、图例、检视抽屉，依次往下；没有别的可关了才退出铺满，也只有这时才记“留在页内”
+  // （顺手按一下 Esc 关抽屉，不该把以后的缺省也改了）。
+  const layers = useRef({ ev, sel, full });
+  layers.current = { ev, sel, full };
   useEffect(() => {
-    if (!full) return;
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") { setFull(false); setTouched(false); setStays(true); } };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      const now = layers.current;
+      const legend = root.current?.querySelector<HTMLDetailsElement>(".xg-legend[open]");
+      if (now.ev !== null) setEv(null);
+      else if (legend) legend.open = false;
+      else if (now.sel !== null) setSel(null);
+      else if (now.full) { setFull(false); setTouched(false); setStays(true); }
+      else return;
+      e.preventDefault();
+    };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [full]);
+  }, []);
 
   const onTouch = useCallback(() => { setTouched(true); setFollow(false); }, []);
   const toggleRun = useCallback((key: string) => {
@@ -137,7 +151,7 @@ export function ExecGraph({ data, vm, seq, live, onLocate, focus }: {
   const cost = selNode ? selNode.entries.reduce((a, x) => a + (x.cost?.usd_milli ?? 0), 0) : 0;
 
   return (
-    <div className={`xg${full ? " full" : ""}`} data-exec-graph data-full={full} data-touched={touched} data-inspect={selNode ? "node" : "none"} data-nodes={g.nodes.length} data-level={level ?? "mixed"} data-groups-folded={groupsFolded} data-runs-folded={folded}>
+    <div ref={root} className={`xg${full ? " full" : ""}`} data-exec-graph data-full={full} data-touched={touched} data-inspect={selNode ? "node" : "none"} data-nodes={g.nodes.length} data-level={level ?? "mixed"} data-groups-folded={groupsFolded} data-runs-folded={folded}>
       <div className="xg-bar">
         {(g.groups.length > 0 || g.runs.length > 0) && (
           <div className="tr-seg" role="group" aria-label="详略">
