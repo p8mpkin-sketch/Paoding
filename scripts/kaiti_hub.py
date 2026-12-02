@@ -150,7 +150,9 @@ class KaitiHub:
 
     def sources(self, caps: dict[str, Any], practice: Any) -> dict[str, Any]:
         """设置页的两节只读（宪章 03 §2、Q6）。信封 = 组件的信封数据 + 设置层的练习上限，摘要取内核此刻加载的那一份；
-        先验表是外部注入的可插拔数据源（占位表时 placeholder 为真），只报档位与默认值，不报来源路径。"""
+        先验表是外部注入的可插拔数据源（占位表时 placeholder 为真），只报档位与默认值，不报来源路径。
+        live：组装根放行了哪几样（现在只有题面地址开题即批一样）。设置页据此决定出不出对应的开关：
+        没放行的部署上开关改了也不起作用，就不摆出来。"""
         env = practice_doc(self.envelope, caps)
         tiers = getattr(self.priors, "tiers", None)
         return {
@@ -172,6 +174,7 @@ class KaitiHub:
                     for name, p in (tiers or {}).items()
                 },
             },
+            "live": {"statement": self.stated},
         }
 
     def use_settings(self, current: Callable[[], dict[str, Any]]) -> None:

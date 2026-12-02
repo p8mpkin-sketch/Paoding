@@ -5,6 +5,8 @@ import RECORDED from "./kaiti.json" with { type: "json" };
 
 type Rec = {
   extract: Record<string, { text: string; out: KaitiExtract }>; drafts: Record<string, { text: string; out: KaitiVetted }>; overrides: { name: string; overrides: unknown; out: KaitiVetted }[];
+  /** 新建页“开题后直接可以访问”一行：带着人的勾选回车之后的结果（只录了一段原文的三种勾选）。 */
+  stated: { name: string; stated: Record<string, boolean>; out: KaitiVetted }[];
   /** 拒绝页第 02 条路：人给验收清单之后的确认卡。 */
   acceptance: { name: string; acceptance: unknown; out: KaitiVetted }[];
   /** 从平台导入：一个假平台 plat-a，清单一题，领题回来的确认卡（qicao 的 import_view 录下）。 */
@@ -21,7 +23,7 @@ export function kaitiExtract(text: string): KaitiExtract {
   return byText(KAITI.extract, text)?.[1].out ?? { text, spans: [], answers: 0 };
 }
 
-export function kaitiDraft(body: { text: string; draft?: unknown; raw?: boolean; overrides?: unknown; acceptance?: unknown }): KaitiVetted | Error {
+export function kaitiDraft(body: { text: string; draft?: unknown; raw?: boolean; overrides?: unknown; acceptance?: unknown; stated?: unknown }): KaitiVetted | Error {
   const hit = byText(KAITI.drafts, body.text);
   if (!hit) {
     const refuse = KAITI.drafts.refuse.out;
@@ -36,6 +38,12 @@ export function kaitiDraft(body: { text: string; draft?: unknown; raw?: boolean;
     return a ? a.out : new Error("假服务只认录下的那一份验收清单");
   }
   const ov = body.overrides && Object.keys(body.overrides as object).length ? body.overrides : null;
+  // 人的勾选：只在录了勾选的那段原文上认（别的原文上这项功能不适用，真服务也不看它）
+  const picks = KAITI.stated.filter((x) => x.name === name);
+  if (picks.length && body.stated && Object.keys(body.stated as object).length) {
+    const s = picks.find((x) => sorted(x.stated) === sorted(body.stated));
+    return s && !ov ? s.out : new Error("假服务只认录下的那几种勾选");
+  }
   if (!ov) return rec.out;
   const o = KAITI.overrides.find((x) => x.name === name && sorted(x.overrides) === sorted(ov));
   if (o) return o.out;

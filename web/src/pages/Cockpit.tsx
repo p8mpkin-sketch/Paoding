@@ -11,6 +11,7 @@ import { shortHash } from "../model/text";
 import { AcceptanceCard } from "../ui/AcceptanceCard";
 import { ApprovalCard } from "../ui/ApprovalCard";
 import { ScopeCard } from "../ui/ScopeCard";
+import { StatedReach } from "../ui/StatedReach";
 import { TerminalBadge } from "../ui/criterion";
 import { ExtensionDialog } from "../ui/ExtensionDialog";
 import { Frontier } from "../ui/Frontier";
@@ -264,6 +265,8 @@ function CockpitView({ session, pid, asOf, node }: { session: ProblemSession; pi
           {live && asOf === null && <span className="tl-live t2"><span className="tl-dot" aria-hidden="true" />实时更新</span>}
         </div>
         <div className="tk-pane" role="tabpanel" id="tk-pane" aria-labelledby={`tk-tab-${cur}`} data-pane={cur}>
+          {/* 开题时即可访问：放在这一栏的错误边界外面。图排不出来时，这一块（连同撤销）照样在 */}
+          {cur === "struct" && <StatedReach pid={pid} scope={vm.scope} canWrite={writable} />}
           {/* 每一栏包一层错误边界：一栏排不出来，只换掉这一栏，标题、别的栏与输入框照常可用 */}
           <Boundary resetKey={`${cur}@${vm.seq}`} fallback={(e) => <div className="tk-broken" role="alert" data-pane-broken={cur}><b>“{TAB_WORD[cur]}”这一栏显示不出来</b><p>原因：<Plain text={e.message || e.name} /></p><p className="t2">别的栏、时间轴与输入框照常可用；任务有新进展时会自动再试一次。</p></div>}>
           {cur === "result" && <TaskResult vm={vm} onReply={dock ? replyInDock : undefined} />}

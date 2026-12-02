@@ -125,3 +125,13 @@
   .kt-recent li { grid-template-columns: minmax(0, 1fr) auto; }
   .kt-recent li .r { display: none; }
 }
+
+/* 开题后直接可以访问（执行模型重做 §7.3）：输入框下面逐条列出题面里写明的地址，每条一个勾选框 */
+.kt-stated { margin: 6px 16px 10px; padding: 8px 12px 10px; border: 1px solid var(--rule-2); border-radius: var(--r); min-width: 0; }
+.kt-stated legend { padding: 0 6px; font-size: var(--fs-xs); font-weight: 600; color: var(--ink-2); }
+.kt-stated ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.kt-stated li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; font-size: var(--fs-sm); }
+.kt-stated label { display: inline-flex; align-items: baseline; gap: 6px; margin: 0; min-width: 0; }
+.kt-stated code { font: var(--fs-sm) var(--mono); color: var(--ink); overflow-wrap: anywhere; }
+.kt-stated li[data-blocked] code, .kt-stated li[data-aside] code { color: var(--ink-2); }
+.kt-stated p { margin: 8px 0 0; font-size: var(--fs-xs); }

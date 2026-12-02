@@ -2,6 +2,7 @@
 // 只查外壳与页面上真实可交互、可读的部分；标志图形对读屏器隐藏。
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test } from "@playwright/test";
+import { KAITI } from "../mock/kaiti";
 
 const TOKEN = "mock-human-token";
 const PAGES = ["/", "/today", "/inbox", "/problems", "/new", "/import", "/import/platform", "/readings", "/capability", "/capability/analyses", "/capability/analyses/p_fixture_delta_code", "/capability/analyses/p_fixture_alpha_code/process", "/capability/analyses/p_fixture_gamma_code", "/capability/analyses/p_fixture_beta_code", "/capability/analyses/p_fixture_delta_code.dry", "/capability/candidates", "/models", "/knowledge", "/knowledge/memory", "/settings", "/p/demo-1", "/p/demo-3", "/p/demo-4", "/p/demo-5", "/p/demo-6", "/p/demo-7", "/p/demo-8", "/p/demo-11"];
@@ -283,6 +284,34 @@ for (const theme of THEMES) {
     await page.locator('[data-action="strict"]').click();
     await expect(page.locator('[data-field="kaiti-answer"]')).toBeVisible();
     await scan("严格判定");
+  });
+}
+
+// 原文里写明的地址（执行模型重做 §7.3）：新建页那一行、任务页结构一栏顶部那一块与撤销的输入框，各扫一遍。
+for (const theme of THEMES) {
+  test(`axe：新建后直接可以访问一行、新建时即可访问一块（${theme}）`, async ({ page }) => {
+    await page.addInitScript((t) => localStorage.setItem("paoding.theme", t), theme);
+    const scan = async (what: string) => {
+      await page.waitForTimeout(200);
+      const r = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"]).analyze();
+      expect(r.violations.map((v) => `${what} ${v.id}（${v.impact}）× ${v.nodes.length}：${v.nodes.slice(0, 3).map((n) => n.target.join(" ")).join(" | ")}`)).toEqual([]);
+    };
+    await page.goto("/new");
+    await expect(page.locator(".shell-status")).toContainText("已连接");
+    await page.locator('[data-field="kaiti-text"]').fill(KAITI.drafts.stated.text);
+    await expect(page.locator("[data-kaiti-stated] [data-stated]")).toHaveCount(3);
+    await scan("新建页那一行");
+    await page.locator('[data-field="kaiti-text"]').press("Enter");
+    await expect(page).toHaveURL(new RegExp(`/p/${KAITI.drafts.stated.out.pid}`));
+    await page.locator('[data-task-tab="struct"]').click();
+    await expect(page.locator("[data-stated-reach] [data-stated-rule]")).toHaveCount(1);
+    await scan("任务页那一块");
+    await page.locator('[data-action="stated-revoke"]').click();
+    await scan("撤销的输入框");
+    await page.locator('[data-field="stated-revoke-reason"]').fill("不该开");
+    await page.locator('[data-action="stated-revoke-go"]').click();
+    await expect(page.locator("[data-stated-reach] [data-stated-off]")).toBeVisible();
+    await scan("撤销之后");
   });
 }
 
