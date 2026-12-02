@@ -11,7 +11,7 @@ from .. import cards
 from .. import refmodel as rm
 from ..parse import BadBody, Obj
 from ..practice import PracticePolicy
-from ..resources import external_resources, rule_target, span_like
+from ..resources import RESOURCE_REQUESTABLE, external_resources, rule_target, span_like
 from ..state import Actor, Amount, Body, Check, Event, Fact, Intent, JudgeEntry, ScopeRule, State
 
 RISKS = ("r0", "r1", "r2")
@@ -149,6 +149,20 @@ def spans_fault(rules: Sequence[ScopeRule], no: Reject | None) -> Reject | None:
                 return Reject(
                     "schema_error",
                     f"{r['resource']} 的端口段写作 主机:低-高（低小于高）或 主机:*，主机不带通配：{r['pattern']!r}",
+                )
+    return None
+
+
+def shape_fault(rules: Sequence[ScopeRule]) -> Reject | None:
+    """有地址形状的资源（net）：地址三种形状都不是的，拒，写明该怎么写。盖一段端口的两种由 spans_fault 管，
+    这里只看其余的。不在开题时拒的话，题开得出来，起环境时才报错，人看到的是一道起不来的题。"""
+    for r in rules:
+        if r["resource"] in RESOURCE_REQUESTABLE and not span_like(r["resource"], r["pattern"]):
+            if rule_target(r["resource"], r["pattern"]) is None:
+                return Reject(
+                    "schema_error",
+                    f"{r['resource']} 的地址写作 主机:端口、主机:低-高 或 主机:*（主机写明一台、不带通配与空白，"
+                    f"端口 1 到 65535）：{r['pattern']!r}",
                 )
     return None
 

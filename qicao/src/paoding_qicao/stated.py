@@ -9,7 +9,8 @@
   按原话直开时得到的表，与起草可用而没有标任何引用时的相同。起草指认为参考资料的、没有指认的地址照样默认进：
   人写在题面里的地址就是人批的，模型的指认只用来多认出引用材料，不用来放行。
 - 代码里的地址。抽取时整段代码是一个区间，里面的地址不单列，这里再认一遍。行内代码里只有这一个地址的，
-  反引号只是排版，当普通地址；代码块里的、与别的内容写在同一段行内代码里的，算引用材料（code）。
+  反引号只是排版，当普通地址：照样过上面两道（起草可以把这个代码区间指认为 quoted；它在引号里或引用行里
+  算 quote，判“引号里只有它”时连反引号一起看）。代码块里的、与别的内容写在同一段行内代码里的，算引用材料（code）。
 - 那台电脑上的地址（回环）上表但不能进（blocked）：它不是 `net` 资源，要等宿主回环的通路。
 
 引用材料里的默认不进：日志、报错、别人发来的文字里出现的地址，不是人写给智能体去访问的。人勾上的才进，
@@ -98,8 +99,17 @@ def candidates(ext: Extraction, d: Draft | None, url_ports: dict[str, int] | Non
         fenced = sp.text.startswith("```")
         for a, b, value in addresses(sp.text, url_ports):
             alone = not fenced and sp.text[a:b] == str(sp.value).strip()
+            aside = "code"
+            if alone:  # 反引号只是排版：与正文里的地址过同样两道，引号与引用行按整段行内代码（连反引号）看
+                aside = (
+                    "quoted"
+                    if roles.get(sp.id) == "quoted"
+                    else "quote"
+                    if in_quote(ext.text, sp.start, sp.end)
+                    else ""
+                )
             start = sp.start + a
-            found.append(Stated(value, start, sp.start + b, sentence_no(ext, start), sp.id, "" if alone else "code"))
+            found.append(Stated(value, start, sp.start + b, sentence_no(ext, start), sp.id, aside))
     best: dict[str, Stated] = {}
     for c in sorted(found, key=lambda c: (bool(c.aside), c.start)):
         best.setdefault(c.value.lower(), c)
