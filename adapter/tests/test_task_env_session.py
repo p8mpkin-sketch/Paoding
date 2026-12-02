@@ -18,7 +18,7 @@ from adapter_rig import CFG, Rig, make_graph, upstream  # noqa: F401  fixture
 from test_solve import lease_solve, open_lane
 
 from paoding_adapter import creds
-from paoding_adapter.tools import tool_schemas
+from paoding_adapter.tools import MANIFEST_CMD, tool_schemas
 from paoding_executor.contract import TASK_LIMITS, ExecResult, NoSuchJob
 from paoding_fenjue.contract import at, current
 
@@ -111,6 +111,7 @@ class FakeEnvs:
         return self.job_tail(pid, job)
 
     def job_stop(self, pid, job):
+        self.calls.append({"stop": job})
         if self.jobs_[job]["state"] == "running":
             self.jobs_[job].update(state="exited", ended_by="stopped")
         return self.job_tail(pid, job)
@@ -175,9 +176,14 @@ def test_a_continuous_solve_session_runs_in_the_task_environment(tmp_path, upstr
         assert pid == "p1" and spec.tier == "packages" and tuple(spec.packages) == PACKAGES
         assert spec.limits == TASK_LIMITS
         assert spec.workspace == str(rig.cfg.root / "tasks" / "p1" / "workspace")
-        assert rig.envs.calls == [
-            {"pid": "p1", "cmd": "python -c 'print(6*7)'", "wait_s": 30, "background": False, "cwd": "/workspace"}
-        ]
+        assert rig.envs.calls[0] == {
+            "pid": "p1",
+            "cmd": "python -c 'print(6*7)'",
+            "wait_s": 30,
+            "background": False,
+            "cwd": "/workspace",
+        }
+        assert [c["cmd"] for c in rig.envs.calls[1:]] == [MANIFEST_CMD]  # 交付成功后的环境清单（17 §6.6）
         assert rig.executor.calls == []  # 按租约的执行层一次也没用到
         assert rig.envs.destroyed == []  # 会话结束不拆环境：它活到关题
         assert {"mcp__paoding__jobs", "mcp__paoding__env", "mcp__paoding__ask_human"} <= set(init_tools(rec))
@@ -260,6 +266,8 @@ def test_a_successful_delivery_stops_what_is_still_running_in_the_background(tmp
         assert "还有 1 个后台任务在跑，已经停掉" in delivered["detail"]
         assert rig.envs.jobs_["j_1"]["ended_by"] == "stopped"  # 在跑的那一个被停
         assert "ended_by" not in rig.envs.jobs_["j_2"]  # 跑完了的不动
+        order = [c.get("stop") or c["cmd"] for c in rig.envs.calls][-2:]
+        assert order == ["j_1", MANIFEST_CMD]  # 先停，再抓环境清单：清单里是停下之后的环境（14.7）
     finally:
         rig.close()
 

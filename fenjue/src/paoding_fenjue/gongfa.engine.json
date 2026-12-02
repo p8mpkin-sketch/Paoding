@@ -84,8 +84,13 @@
    "fire": "h3.base@3",
    "from": "h3.base@2",
    "change": "本火修订，不升品阶：做完模型的会话在任务级环境上多 jobs、env、ask_human，exec 到时转后台（执行模型重做 17 §6.5、§6.6、§4.5，1e）"
+  },
+  {
+   "fire": "h1.solo@3",
+   "from": "h1.solo@2",
+   "change": "本火修订，不升品阶：做完模型的求解会话（任务级环境上）换一份提示词，开头写明处境且与执行同源，没交付就停时原地续接，没有轮数上限（执行模型重做 17 §4.3、§4.4、§5，1e）"
   }
  ],
  "variant": "engine",
- "base": "56662a4c393d760c7e1208723bc05e469cc0ae875c89d059fbf53e820a351f5e"
+ "base": "495f051164dbb3ff7eacd36974ce2f3393b946fecd31ece1ae86368dbf902c5b"
 }

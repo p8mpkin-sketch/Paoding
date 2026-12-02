@@ -27,6 +27,7 @@ from __future__ import annotations
 import hashlib
 import json
 import secrets
+import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -43,15 +44,26 @@ from paoding_graph.contract import (
     Obj,
     canonicalize,
     node_levels,
+    wall_used_ms,
 )
 
 from . import creds, tunshi
+from . import situation as sit
 
 MAX_SAME_REJECT = 3
 KB_SEARCH_MAX = 40  # 每个会话至多检索 40 次、读 200 段（资料库设计“执行中检索”：检索不花钱，但占上下文）
 KB_READ_MAX = 200
 KB_K_MAX = 20
 SHOW_RANGE_MAX = 8 * 1024
+# 交付时的环境清单（17 §6.6）：镜像自带的清单头几行、python 与虚拟环境里 pip 装的、全部系统包与版本
+MANIFEST_CMD = (
+    "echo '[镜像]'; head -n 4 /etc/paoding/*/manifest.txt 2>/dev/null; "
+    "echo '[python]'; python3 --version 2>&1; "
+    f"echo '[pip：{sit.VENV}]'; "
+    f"if [ -x {sit.VENV}/bin/python ]; then {sit.VENV}/bin/python -m pip list --local --format=freeze "
+    "--disable-pip-version-check 2>/dev/null; fi; "
+    "echo '[系统包]'; dpkg-query -W -f '${Package}=${Version}\\n' 2>/dev/null | sort; true"
+)
 SHOW_RANGE_TASK = 64 * 1024  # 任务级环境上的会话：回显 32 KB，按区间读放宽到 64 KB（17 §6.5）
 LATER_OPS = {"escalate_intent": "M1", "add_support": "完整版", "add_contradiction": "完整版"}
 FINAL_OUTCOMES = ("found", "nothing", "failed", "unsolved")
@@ -78,6 +90,7 @@ class Session:
     kb_cite: str = "grounds"  # 会话形态（功法 H1）：资料段落能进交付的 refs（refs），还是只能拿来找方向（grounds）
     tool_order: tuple[str, ...] | None = None  # 工具面的顺序（功法 H3），取自这道题开题时的那一版功法（FJ6）
     task_env: bool = False  # 用的是这道题的任务级环境（做完模型）：exec 的形状不同，另有 jobs、env、ask_human
+    asked_wait: bool = False  # 提交过要等的求助（ask_human 的 wait=true）：会话运行器不再续接
 
 
 class EnvPort(TaskEnvPort, Protocol):
@@ -137,12 +150,17 @@ class ToolHost:
         analysis: tunshi.Analysis | None = None,
         approved_open: bool = False,
         envs: EnvPort | None = None,
+        situation: sit.Situation | None = None,
+        wall_clock: Callable[[], int] | None = None,
     ):
         """access：把本会话在跑的沙箱对齐到当前授权范围（会话运行器的 reconcile），request_access 批下来时调用。
         knowledge：查资料的端口；会话有 kb_search / kb_read 工具时才用。
         analysis：方案分析会话在宿主一侧的状态（tunshi.py）；别的会话没有。
         approved_open：批了就开开没开（AdapterConfig.approved_open）；request_access 回话时据此说这条规则开没开。
-        envs：任务级环境（做完模型的求解会话才有）；有它时 exec、jobs、env 转到这道题的那一个环境。"""
+        envs：任务级环境（做完模型的求解会话才有）；有它时 exec、jobs、env 转到这道题的那一个环境。
+        situation：做完模型的求解会话开起时的处境（situation.py）。有它时工具返回多带三样：钱或时间用掉的越过
+        50%、75%、90% 那一次（crossed），同一件事连续失败到 FAIL_STREAK 次的提醒（hint），人在这期间给的指导
+        （guidance，17 §9.4 补送达）；交付成功后另抓一份环境清单（environment）。wall_clock 与事件账同一把钟。"""
         self.s, self.graph, self.reader, self.blobs, self.executor = s, graph, reader, blobs, executor
         self.access, self.knowledge, self.analysis = access, knowledge, analysis
         self.approved_open = approved_open
@@ -152,24 +170,103 @@ class ToolHost:
         self._n = 0
         self._nonce = secrets.token_hex(4)  # 幂等键带宿主实例号：同一租约换了宿主也不会撞上旧结果
         self._rejects: dict[str, tuple[int, dict[str, Any]]] = {}
+        self.busy = 0  # 在途的工具调用数：会话运行器的停滞计时在它不为 0 时不走（17 §4.4）
+        self._busy_lock = threading.Lock()
+        self.situation = situation
+        self.wall_clock = wall_clock
+        self._fails: dict[str, int] = {}  # 签名 → 连续失败次数（成功一次清零；与网页 story.ts 同一个规则）
+        self._used: dict[str, float] = {}
+        self._hints: set[str] = set()
+        if situation is not None:
+            self._used = self._usage()
+            self._hints = {str(h["id"]) for h in self._open_hints()}  # 开起时已有的指导在任务包里，不再送一遍
 
     # ---------- 入口 ----------
 
     def call(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
         self._n += 1
-        if name not in self.s.tools:
-            out = _err("forbidden_op", f"本会话没有工具 {name}")
-        else:
-            try:
-                out = self._TOOLS[name](self, Obj(args if isinstance(args, dict) else {}, "args"))
-            except BadBody as e:
-                out = _err("schema_error", str(e))
-        if self.envs is not None:  # 后台任务跑完了、环境休眠过：随下一次任意工具的返回告诉智能体（17 §6.5）
-            notes = self.envs.take_notices(self.s.pid)
-            if notes:
-                out = {**out, "notices": notes}
+        with self._busy_lock:
+            self.busy += 1
+        try:
+            if name not in self.s.tools:
+                out = _err("forbidden_op", f"本会话没有工具 {name}")
+            else:
+                try:
+                    out = self._TOOLS[name](self, Obj(args if isinstance(args, dict) else {}, "args"))
+                except BadBody as e:
+                    out = _err("schema_error", str(e))
+            if self.envs is not None:  # 后台任务跑完了、环境休眠过：随下一次任意工具的返回告诉智能体（17 §6.5）
+                notes = self.envs.take_notices(self.s.pid)
+                if notes:
+                    out = {**out, "notices": notes}
+            if self.situation is not None:
+                out = self._situated(name, args, out)
+        finally:
+            with self._busy_lock:
+                self.busy -= 1
         self.s.calls.append({"n": self._n, "tool": name, "args": args, "result": out})
         return out
+
+    # ---------- 做完模型：随工具返回带的几样（17 §5.3、§4.3、§9.4） ----------
+
+    def _situated(self, name: str, args: Any, out: dict[str, Any]) -> dict[str, Any]:
+        extra: dict[str, Any] = {}
+        lines = self._crossed()
+        if lines:
+            extra["crossed"] = lines
+        sig = sit.signature(name, args if isinstance(args, Mapping) else {})
+        if sit.failed(name, out):
+            n = self._fails[sig] = self._fails.get(sig, 0) + 1
+            if n % sit.FAIL_STREAK == 0:  # 到 3 次提醒一次；还在同一件事上失败，每再 3 次再提醒
+                extra["hint"] = sit.fail_note(sig, n)
+        elif out.get("ok") is not False and out.get("exit_code") in (0, None) and "job" not in out:
+            self._fails.pop(sig, None)  # 成功了才清零；转到后台、还没结束的不算成也不算败
+        news = [h for h in self._open_hints() if h["id"] not in self._hints]
+        if news:
+            self._hints.update(h["id"] for h in news)
+            extra["guidance"] = [
+                {"id": h["id"], "text": h["text"], **({"answers": list(h["answers"])} if h.get("answers") else {})}
+                for h in news
+            ]
+        return {**out, **extra} if extra else out
+
+    def _usage(self) -> dict[str, float]:
+        """用掉的比例：钱按这次会话的预留（与哮天犬的收尾线同一个分母），时间按题的墙钟上限（等人的时候不算）。"""
+        x = self.situation
+        assert x is not None
+        st = self.reader.state
+        out: dict[str, float] = {}
+        if x.reserve > 0:
+            x.lease_spent = sit.lease_spent(st, self.s.lease_id)
+            out["usd"] = x.lease_spent / x.reserve
+        if x.wall_cap_s > 0 and self.wall_clock is not None:
+            x.wall_used_s = wall_used_ms(st, self.s.pid, self.wall_clock()) / 1000
+            out["wall"] = x.wall_used_s / x.wall_cap_s
+        return out
+
+    def _crossed(self) -> list[str]:
+        x = self.situation
+        assert x is not None
+        now = self._usage()
+        lines: list[str] = []
+        for axis, frac in now.items():
+            marks = sit.crossed(self._used.get(axis, 0.0), frac)
+            if marks:  # 一次越过几条只说最高的那条
+                left = (
+                    sit.money(x.reserve - x.lease_spent)
+                    if axis == "usd"
+                    else sit.duration(x.wall_cap_s - x.wall_used_s)
+                )
+                lines.append(sit.used_line(axis, marks[-1], left))
+        self._used = now
+        return lines
+
+    def _open_hints(self) -> list[Mapping[str, Any]]:
+        hints: Mapping[str, Mapping[str, Any]] = self.reader.state["hints"]
+        return sorted(
+            (h for h in hints.values() if h["problem_id"] == self.s.pid and not h.get("closed")),
+            key=lambda h: int(h["seq"]),
+        )
 
     # ---------- exec ----------
 
@@ -312,6 +409,7 @@ class ToolHost:
         if not r.get("ok"):
             return _err(r.get("code", "schema_error"), r.get("detail", ""))
         wait = body.get("wait") is True
+        self.s.asked_wait = self.s.asked_wait or wait
         res: dict[str, Any] = {
             "ok": True,
             "id": r["id"],
@@ -479,13 +577,16 @@ class ToolHost:
         if products:
             res["artifacts"] = len(products)
         if self.envs is not None:
-            n = self._stop_jobs()
+            n = self._stop_jobs()  # 先停：清单里看到的是停下之后的环境，复核拷到的是交付时的工作区（13.3）
             res["jobs_stopped"] = n
             if n:
                 res["detail"] += (
                     f" 交付时还有 {n} 个后台任务在跑，已经停掉（到停下为止的输出照常留档）："
                     "交付之后工作区不再变，复核看到的就是交付时的样子。"
                 )
+            env = self._manifest()
+            if env:
+                res["environment"] = env
         return res
 
     def _stop_jobs(self) -> int:
@@ -504,6 +605,19 @@ class ToolHost:
             except Exception:  # noqa: BLE001  这一个停不了（刚自己结束了、环境没了）：接着停下一个
                 continue
         return n
+
+    def _manifest(self) -> str | None:
+        """交付时的环境清单（17 §6.6）：在这道题的环境里跑一条清单命令，它的留档就是“这份答案是在装了这些
+        东西的环境里做出来的”。与交付同一个租约、紧跟在交付后面登记（还在跑的后台任务先停掉）。抓不到（环境停着、
+        命令出错）不影响交付。"""
+        assert self.envs is not None
+        try:
+            r = self.envs.exec(
+                self.s.pid, MANIFEST_CMD, f"manifest:{self.s.lease_id}:{self._nonce}:{self._n}", wait_s=60
+            )
+        except Exception:  # noqa: BLE001  清单是附带的：交付已经成了，不因为它报错
+            return None
+        return r.artifact if r.exit_code == 0 else None
 
     # ---------- review（开放道的复核会话） ----------
 

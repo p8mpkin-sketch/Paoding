@@ -208,9 +208,14 @@ class Rig:
         )
         return out["results"][0]["id"]
 
-    def script(self, steps, resume_steps=()):
+    def script(self, steps, resume_steps=(), resumes=None):
+        """resumes：第 n 次续接跑第 n 份步骤（用完了一步也不跑），给做完模型的续接用；
+        不给就每次续接都跑 resume_steps。"""
         p = self.tmp / f"script-{len(list(self.tmp.glob('script-*')))}.json"
-        p.write_text(json.dumps({"steps": list(steps), "resume_steps": list(resume_steps)}))
+        doc = {"steps": list(steps), "resume_steps": list(resume_steps)}
+        if resumes is not None:
+            doc["resumes"] = [list(x) for x in resumes]
+        p.write_text(json.dumps(doc))
         self.cfg.extra_env = {"PD_FAKE_SCRIPT": str(p)}
         return p
 

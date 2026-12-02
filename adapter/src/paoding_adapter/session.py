@@ -29,6 +29,8 @@ from typing import IO, Any
 
 from paoding_executor.contract import (
     TASK_LIMITS,
+    WAIT_MAX_S,
+    WAIT_S,
     ExecSpec,
     Limits,
     SandboxPort,
@@ -36,14 +38,15 @@ from paoding_executor.contract import (
     compile_spec,
 )
 from paoding_fenjue.contract import View, for_problem, params
-from paoding_graph.contract import Actor, BlobPort, GraphPort, GraphReader, TokenIssuer
+from paoding_graph.contract import Actor, BlobPort, GraphPort, GraphReader, TokenIssuer, wall_used_ms
 
 from . import activity as act
 from . import backend as be
 from . import creds, tunshi
 from .mcp import ToolEndpoint
-from .package import MEDIA_TYPE, render
+from .package import MEDIA_TYPE, overlay, render
 from .proxy import EndpointProxy
+from .situation import VENV, Situation, lease_spent
 from .tools import EnvPort, KnowledgePort, Session, ToolHost, solve_reach, tool_order
 
 LOG = logging.getLogger("adapter")
@@ -108,6 +111,8 @@ def stderr_file(cwd: Path) -> IO[bytes]:
 
 
 TTL_S = 120
+STALL_GRACE_S = 10  # 停滞中断之后这么久还不退就终止
+STALL_ROUNDS = 3  # 做完模型：连续这么多次停滞（一次请求过了停滞门槛没有任何输出）才按故障结束（17 §4.4）
 OUTCOME = {"found": "done", "nothing": "nothing", "unsolved": "nothing", "failed": "failed"}
 
 
@@ -162,6 +167,10 @@ class AdapterConfig:
     # 包源表（设置层 net.packages，缺即内置的那一张）：组装根给出读当前设置的函数。只编给任务级环境
     packages: Callable[[], Sequence[str]] | None = None
     env_limits: Limits = TASK_LIMITS  # 任务级环境的资源上限（17 §6.5；宿主不够时执行层取一半并照实说）
+    # 做完模型的求解会话（h1.solo@3）告诉智能体的几样，与执行同源（17 §5.3）：
+    soft_line: float = 0.9  # 哮天犬叫会话收尾的那条线（组装根给 watchdog 的 SOFT_LINE）
+    base_notes: dict[str, str] = field(default_factory=dict)  # 基础规格名 → 镜像的一句话清单（处境里写）
+    wall_clock: Callable[[], int] = field(default=lambda: int(time.time() * 1000))  # 毫秒；与事件账的 ts 同一把钟
 
 
 @dataclass
@@ -269,6 +278,9 @@ class SessionRunner:
         # 会话形态（功法 H1 的清单，paoding_fenjue）：带哪些工具、要不要接力、以什么收尾。
         # 独行（开放道，open-lane §3.2）一个会话做到底，交付即结束，接力时拷上一个会话的工作区；三段式写论断、交判官
         shape = gf.form(role, pid)
+        # 做完模型的形态（h1.solo@3 的 continuous）：提示词、原地续接、没有轮数上限。只在任务级环境上用
+        cont = tenv and isinstance(shape.get("continuous"), dict)
+        shape = overlay(shape, cont)
         tools: tuple[str, ...] = tuple(shape["tools"])
         if shape["relay"] and not tenv:  # 任务级环境：工作区本来就是这道题的那一个，不拷
             self._relay(pid, lease_id, ws, shape["relay"])
@@ -285,9 +297,11 @@ class SessionRunner:
         boxed = "exec" in tools or bool(shape.get("sandbox"))  # 形态可以要沙箱而不给模型 exec（宿主工具自己用）
         owned = None  # 本会话自己起的执行容器：会话结束即销毁（3.5.5 的 3）
         no_box = ""  # 执行容器起不来的原因（执行层编不了这道题的授权，例如范围里有它连不了的外部主机）
+        env_up: tuple[ExecSpec, dict[str, Any]] | None = None  # 编给任务级环境的规格与 ensure 的返回（处境要用）
         if tenv:
             try:
-                sandbox_id = self._ensure_env(pid, lease)
+                sandbox_id, spec_up, info_up = self._ensure_env(pid, lease)
+                env_up = (spec_up, info_up)
             except Exception as e:  # noqa: BLE001  编不了授权或起不来：按失败释放，司南按故障退避再派（h2.sinan@3）
                 why = f"执行环境起不来：{e if isinstance(e, ScopeError) else launch_fault(e)}"
                 LOG.warning("会话 %s 的%s", lease_id, why)
@@ -319,7 +333,8 @@ class SessionRunner:
         s.no_box = no_box
         s.task_env = tenv
         an = tunshi.Analysis(shape["ref"], self.cfg.analysis or (lambda _pid: {})) if driver else None
-        max_turns = int(shape.get("max_turns") or self.cfg.max_turns)
+        max_turns = 0 if cont else int(shape.get("max_turns") or self.cfg.max_turns)  # 做完模型没有轮数上限
+        sit = self._situation(pid, lease, env_up, tools) if cont and env_up is not None else None
         s.kb_cite = shape["kb_cite"]
         s.tool_order = tool_order(gf)
         s.secrets = creds.found(statement)  # 原话里的凭据：写进扩权申请与交付之前逐字遮盖（creds.py）
@@ -334,6 +349,8 @@ class SessionRunner:
             analysis=an,
             approved_open=self.cfg.approved_open or tenv,
             envs=self.cfg.task_envs if tenv else None,
+            situation=sit,
+            wall_clock=self.cfg.wall_clock,
         )
         url = self.endpoint.mount(host)
         log = act.ActivityLog(sdir, s.secrets, lease_id)  # 实时活动（工作台轮询 activity()；原话里的凭据先遮盖）
@@ -344,6 +361,8 @@ class SessionRunner:
             # 任务级环境不归会话：叫停、终止只结束会话，环境留到关题（17 §6.1）
             "sandbox_id": None if tenv else s.sandbox_id,
             "task_env": tenv,
+            "unbounded": bool(cont),  # 做完模型：没有轮数上限；停滞时中断并续接，工具在途时不计时（17 §4.4）
+            "host": host,
             "ws": ws,
             "env": {**self.cfg.extra_env, **(self.cfg.env_for(lease) if self.cfg.env_for else {})},
             "activity": log,
@@ -375,6 +394,8 @@ class SessionRunner:
                 kits=kits,
                 focus=focus,
                 limits=limits,
+                continuous=bool(cont),
+                situation=sit,
             )
             rec.package_ref = self._register(token, pid, f"package:{lease_id}", pkg.as_bytes(), MEDIA_TYPE)
             (sdir / "system.md").write_text(pkg.system, encoding="utf-8")
@@ -413,7 +434,9 @@ class SessionRunner:
             exit_status = self._round(plan, rec, pid, token)
             delivers = shape["ends_on"] == "deliver"
             reviews = shape["ends_on"] == "review"
-            if delivers:
+            if delivers and sit is not None:
+                exit_status = self._carry_on(plan, rec, pid, token, s, sit)
+            elif delivers:
                 # 开放道的收尾轮（open-lane §3.3）：软线（预算或墙钟到 90%）→ 立即交付；没交付就结束 → 交付或留笔记接力
                 # 驱动程序的会话：检查点每个单元都落在工作区，没交付就结束时不用再跑一轮“写笔记”；
                 # 只有软线要一轮收尾——停在当前单元，把已有的结果连同检查点交付
@@ -766,6 +789,83 @@ class SessionRunner:
             LOG.info("会话 %s 的出站闸门已对齐：新增 %s，撤下 %s", lease_id, out.get("added"), out.get("removed"))
         return out
 
+    def _situation(
+        self, pid: str, lease: Mapping[str, Any], env_up: tuple[ExecSpec, dict[str, Any]], tools: tuple[str, ...]
+    ) -> Situation:
+        """这个会话开起时的处境：每一项取自执行路径上实际读的那个值（17 §5.3，见 situation.py 的表）。"""
+        st = self.reader.state
+        p = st["problems"][pid]
+        spec, info = env_up
+        view = self.reader.budget(pid)
+        now = self.cfg.wall_clock()
+        lim = info.get("limits") or spec.limits
+        at = (p.get("deadline") or {}).get("at")
+        return Situation(
+            usd_cap=int(view["cap"].get("usd_milli", 0)),
+            usd_spent=int(view["spent"].get("usd_milli", 0)),
+            reserve=int((lease.get("reserve") or {}).get("usd_milli", 0)),
+            lease_spent=lease_spent(st, str(lease["id"])),
+            soft_line=self.cfg.soft_line,
+            wall_cap_s=int(p["budget"].get("wall_s") or 0),
+            wall_used_s=wall_used_ms(st, pid, now) / 1000,
+            image=spec.image,
+            cpu=float(lim.cpu),
+            mem_mb=int(lim.mem_mb),
+            halved=tuple(info.get("halved") or ()),
+            system_packages=bool(getattr(self.cfg.task_envs, "system_packages", True)),
+            venv=VENV,
+            tier=spec.tier,
+            allowed=tuple(str(x) for x in spec.egress_allow),
+            packages=tuple(spec.packages),
+            can_request="request_access" in tools,
+            wait_s=WAIT_S,
+            wait_max_s=WAIT_MAX_S,
+            stall_s=self.cfg.stall_s,
+            tokens_cap=int(view["cap"]["tokens"]) if "tokens" in view["cap"] else None,
+            tokens_spent=int(view["spent"].get("tokens", 0)),
+            deadline_left_s=(int(at) - now) / 1000 if isinstance(at, int) else None,
+            base_note=self.cfg.base_notes.get(p["env"]["base"], ""),
+        )
+
+    def _carry_on(
+        self, plan: be.LaunchPlan, rec: SessionRecord, pid: str, token: str, s: Session, sit: Situation
+    ) -> str | None:
+        """做完模型的会话没交付就停下时（17 §4.3、§4.4）：原地续接，不发“写笔记然后结束”。
+
+        停的条件只有这几样：交付了；提交了要等的求助；被叫停或终止；软线到了（一轮收尾交付之后停）；CLI 自己
+        出错退出（不是我们中断的）；一轮里一次模型请求都没有（再续也一样，交给司南按“什么都没做”处理）；
+        连续 3 次停滞。续接没有次数上限，真正的界限是预算。"""
+        lv = self.live[plan.lease_id]
+        status: str | None = None
+        idle = stalls = reqs = 0  # 代理的任务凭据一个会话一张，请求从 0 数起：第一轮也要看它发没发过请求
+        while status is None and not lv["killed"] and not s.delivered and not s.asked_wait:
+            if lv["closing"]:  # 软线：一轮收尾交付，之后不再续
+                plan.resume, plan.user_prompt = True, be.SOLVE_CLOSING_BUDGET
+                return self._round(plan, rec, pid, token)
+            if lv.pop("stalled", None) is not None:
+                stalls += 1
+                if stalls >= STALL_ROUNDS:
+                    return "failed(stalled)"
+            else:
+                stalls = 0
+                if rec.exit_codes and rec.exit_codes[-1] != 0:  # CLI 自己出错退出：照常收尾，交给司南
+                    return None
+            t = self.proxy.task(plan.task_token)
+            now_reqs = t.requests if t else 0
+            if now_reqs == reqs and not stalls:  # 这一轮一次模型请求都没有：再续也一样
+                return None
+            # 这一轮一次工具调用都没有（代理工具与文件工具都算）：空转
+            used = any(_tool_uses(e) for e in rec.events if e.get("round") == rec.rounds)
+            idle = 0 if used else idle + 1
+            reqs = now_reqs
+            view = self.reader.budget(pid)
+            sit.usd_spent = int(view["spent"].get("usd_milli", 0))
+            sit.lease_spent = lease_spent(self.reader.state, plan.lease_id)
+            sit.wall_used_s = wall_used_ms(self.reader.state, pid, self.cfg.wall_clock()) / 1000
+            plan.resume, plan.user_prompt = True, sit.continue_prompt(idle)
+            status = self._round(plan, rec, pid, token)
+        return status
+
     def _task_env(self, pid: str, role: str, gf: View) -> bool:
         """这个会话用不用任务级环境：接了它、题是做完模型、席位是求解，并且这道题开题时的那一版功法的工具面
         认得它（h3.base@3 起写了 continuous）。复核会话照旧（在副本上、自己的容器里）；开在旧功法下的做完模型的题
@@ -778,7 +878,7 @@ class SessionRunner:
     def _task_ws(self, pid: str) -> Path:
         return self.cfg.root / "tasks" / pid / "workspace"
 
-    def _ensure_env(self, pid: str, lease: Mapping[str, Any]) -> str:
+    def _ensure_env(self, pid: str, lease: Mapping[str, Any]) -> tuple[str, ExecSpec, dict[str, Any]]:
         """按这道题此刻的授权范围编规格，让它的任务级环境处在能用的状态（建、唤醒、认领、重建或对齐闸门），
         返回环境标识。规格：批了就开（求解会话编入没撤销的全部规则），档位“包源”加设置层的包源表，端口段照编。"""
         te = self.cfg.task_envs
@@ -803,8 +903,8 @@ class SessionRunner:
             packages=packages,
             spans=True,
         )
-        sid: str = te.ensure(pid, spec)["sid"]
-        return sid
+        info = te.ensure(pid, spec)
+        return str(info["sid"]), spec, info
 
     def _spec(self, pid: str, lease: Mapping[str, Any], ws: Path) -> ExecSpec:
         """编译授权：上限取所服务 Intent 的 risk，Bootstrap 取 r0，开放道的 solve 取 r1（只含人批过的规则）；
@@ -876,7 +976,20 @@ class SessionRunner:
                 scope_seen = sig
                 self.reconcile(plan.lease_id)
             now = self.clock()
-            if now - last[0] > self.cfg.stall_s:
+            if lv.get("unbounded"):  # 做完模型（17 §4.4）：工具在途时不计时；模型一侧真的没有输出才中断，回头续接
+                host = lv.get("host")
+                if host is not None and host.busy:
+                    last[0] = now
+                elif lv.get("stalled") is not None and now - lv["stalled"] > STALL_GRACE_S:
+                    _terminate(proc)  # 中断了不退：终止，回头照样续接
+                    break
+                elif now - last[0] > self.cfg.stall_s and lv.get("stalled") is None:
+                    lv["stalled"] = now
+                    LOG.warning(
+                        "会话 %s 第 %d 轮 %.0f 秒没有任何输出：中断，续接", plan.lease_id, rec.rounds, now - last[0]
+                    )
+                    _signal(proc, signal.SIGINT)
+            elif now - last[0] > self.cfg.stall_s:
                 status = "failed(stalled)"
             elif turns[0] > (plan.max_turns or self.cfg.max_turns):
                 status = "failed(max_turns)"  # 回合上限由 Adapter 计数执行（见 backend.py）
@@ -942,6 +1055,14 @@ def _scope_sig(state: Mapping[str, Any], pid: str) -> tuple[Any, ...]:
 
 class RegisterRefused(RuntimeError):
     pass
+
+
+def _tool_uses(ev: Mapping[str, Any]) -> int:
+    """一条流事件里模型发起的工具调用数（assistant 消息里的 tool_use 块）。"""
+    if ev.get("type") != "assistant":
+        return 0
+    content = (ev.get("message") or {}).get("content") or []
+    return sum(1 for c in content if isinstance(c, dict) and c.get("type") == "tool_use")
 
 
 def _signal(proc: subprocess.Popen[Any] | None, sig: int) -> None:

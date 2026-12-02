@@ -1,0 +1,212 @@
+"""求解会话的处境（执行模型重做 17 §5.2、§5.3；功法 h1.solo@3）：告知与执行同源。
+
+处境里的每一个数不写死在提示词里：会话运行器开会话时把系统实际执行时读的那同一个值交给 `Situation`，
+由它渲染成提示词里“你的处境”那一节，以及原地续接时的那句续接词。值的来源：
+
+| 处境里的 | 取自 |
+| --- | --- |
+| 钱 | 题的预算视图（上限、已花）；求解租约的预留与它名下的计量；收尾线 `AdapterConfig.soft_line`（哮天犬比的是预留） |
+| 时间 | 题的墙钟上限与这一轮用掉的（内核的 `wall_used_ms`，等人的时候不算）；外部时限 |
+| 执行环境 | 任务级环境 `ensure` 的返回：镜像、核数与内存（宿主不够取了一半的照实写） |
+| 装包 | 执行层的 `system_packages`、虚拟环境的位置（`VENV`，与执行层的那一个由测试对齐） |
+| 网络 | 编给环境的规格：档位、放行的地址、包源表；有没有 `request_access` |
+| 命令 | 执行层的 `WAIT_S`、`WAIT_MAX_S` |
+| 你自己的一次请求 | 会话运行器的停滞门槛 `AdapterConfig.stall_s` |
+| 连续失败几次换路 | `FAIL_STREAK`，与工具返回里那句机械提醒同一个数 |
+
+钱和时间会变：用掉的越过 50%、75%、90% 时，工具宿主在下一次工具返回里带一行（`crossed`），不是每次都带。钱按这次会话
+的预留算（与收尾线同一个分母），时间按题的墙钟上限算。
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import Any
+
+VENV = "/workspace/.venv"  # pip 装的落在哪（执行层 taskenv.VENV；它不在执行层的契约里，这里抄一份，测试对齐）
+FAIL_STREAK = 3  # 同一签名连续失败到这么多次提醒换路（与网页过程页 story.ts 的 FAIL_STREAK 同一个数）
+IDLE_ROUNDS = 3  # 连续这么多次续接都是空转（一上来就停）：续接词换成三选一
+MARKS = (50, 75, 90)  # 余量越过这几条线时在工具返回里说一句
+TIER_WORDS = {
+    "declared": "只有授权范围里写明的地址",
+    "packages": "授权范围里写明的地址，加上系统包与 Python 包的源",
+}
+
+
+def money(usd_milli: int) -> str:
+    return f"{usd_milli / 1000:.2f} 美元"
+
+
+def duration(s: float) -> str:
+    s = max(0, int(s))
+    if s < 60:
+        return f"{s} 秒"
+    if s < 3600:
+        return f"{s // 60} 分钟"
+    h, m = divmod(s // 60, 60)
+    return f"{h} 小时" + (f" {m} 分钟" if m else "")
+
+
+def mem(mb: int) -> str:
+    return f"{mb // 1024} GB" if mb % 1024 == 0 else f"{mb} MB"
+
+
+@dataclass
+class Situation:
+    """一个求解会话开起时的处境。字段都是执行路径上实际读的那个值（见模块说明的表）。"""
+
+    usd_cap: int  # 题的金额上限（毫美元）
+    usd_spent: int  # 题已花的（毫美元）
+    reserve: int  # 这个求解租约的预留（毫美元）：哮天犬的收尾线按它算
+    soft_line: float  # 收尾线：花到预留、墙钟到上限的这个比例时系统叫会话收尾（哮天犬）
+    wall_cap_s: int  # 题的墙钟上限（秒）
+    wall_used_s: float  # 这一轮用掉的墙钟（秒；等人的时候不算）
+    image: str  # 执行环境的镜像
+    cpu: float
+    mem_mb: int
+    halved: tuple[str, ...]  # 宿主不够、取了一半的几项（cpu、mem）
+    system_packages: bool  # 系统包能不能装（执行层以管理员身份加七项能力跑命令）
+    venv: str  # pip 装的落在哪
+    tier: str  # 出站档位
+    allowed: tuple[str, ...]  # 已经可以访问的地址（编给环境的规格里放行的）
+    packages: tuple[str, ...]  # 包源表（档位是 packages 时才放行）
+    can_request: bool  # 有没有 request_access
+    wait_s: int  # exec 缺省等多久
+    wait_max_s: int  # 至多可以要求等多久
+    stall_s: float  # 一次请求多久没有任何输出会被中断并续接
+    lease_spent: int = 0  # 这个租约已花的（毫美元）
+    tokens_cap: int | None = None  # 题的 token 上限（开题时设了才有）
+    tokens_spent: int = 0
+    deadline_left_s: float | None = None  # 外部时限还剩多久（有外部时限的题才有）
+    base_note: str = ""  # 镜像的一句话清单（组装配置里按基础规格名登记的）
+
+    # ---------- 渲染 ----------
+
+    def lines(self) -> list[str]:
+        soft = round(self.soft_line * 100)
+        left = self.usd_cap - self.usd_spent
+        out = [
+            "- 轮数：没有上限。",
+            f"- 钱：这个任务一共 {money(self.usd_cap)}，已用 {money(self.usd_spent)}，还剩 {money(left)}。"
+            f"这次会话从里面预留了 {money(self.reserve)}，用到预留的 {soft}% 时系统会叫你收尾交付。",
+        ]
+        if self.tokens_cap is not None:
+            out.append(
+                f"- token：这个任务一共 {self.tokens_cap}，已用 {self.tokens_spent}，"
+                f"还剩 {self.tokens_cap - self.tokens_spent}。"
+            )
+        deadline = f"外部时限还剩 {duration(self.deadline_left_s)}。" if self.deadline_left_s is not None else ""
+        out.append(
+            f"- 时间：任务时限还剩 {duration(self.wall_cap_s - self.wall_used_s)}（等你答复的时候不算）。"
+            f"{deadline}到 {soft}% 时系统会叫你收尾交付。"
+        )
+        halved = "（这台机器不够，按一半给的）" if self.halved else ""
+        note = f"{self.base_note}；" if self.base_note else ""
+        out.append(
+            "- 执行环境：一个任务一个，活到任务结束。换会话不换环境，/workspace 里的文件和装过的包都在。"
+            f"镜像 {self.image}（{note}全表用 env 看）。{self.cpu:g} 核，内存 {mem(self.mem_mb)}{halved}。"
+        )
+        if self.system_packages:
+            out.append(
+                f"- 装包：可以。pip 直接装，装在 {self.venv}，环境重建后还在。系统包用 apt-get，环境重建后要重装；"
+                "重建过系统会告诉你。"
+            )
+        else:
+            out.append(f"- 装包：pip 可以，装在 {self.venv}，环境重建后还在。系统包装不了（这个部署关掉了）。")
+        reach = "、".join(self.allowed) or "（没有）"
+        ask = (
+            "别的地址用 request_access 申请，不限次数；申请后先做别的，批下来会在下一次工具返回里告诉你。"
+            if self.can_request
+            else "别的地址连不上。"
+        )
+        src = f"包源：{'、'.join(self.packages)}。" if self.tier == "packages" and self.packages else ""
+        out.append(f"- 网络：{TIER_WORDS.get(self.tier, self.tier)}。已经可以访问：{reach}。{src}{ask}")
+        out.append(
+            f"- 命令：exec 缺省等 {self.wait_s} 秒，可以要求等到 {self.wait_max_s} 秒；到时不会被杀，"
+            "会转到后台接着跑，并告诉你任务号。要跑很久的直接放后台。跑完了系统会在下一次工具返回里通知你。"
+        )
+        out.append(
+            f"- 你自己的一次请求：超过 {duration(self.stall_s)}没有任何输出会被中断并续接（上下文都在，接着做）。"
+            "要想很久的事，分几步想，中间写下来。"
+        )
+        return out
+
+    def text(self) -> str:
+        return "\n".join(self.lines())
+
+    def fill(self, prompt: str) -> str:
+        """把提示词里的占位换成这一份处境（缺哪个占位就不换哪个：别的形态的提示词不受影响）。"""
+        return prompt.replace("{{处境}}", self.text()).replace("{{连续失败}}", str(FAIL_STREAK))
+
+    # ---------- 原地续接（17 §4.3 第 1 条） ----------
+
+    def continue_prompt(self, idle: int) -> str:
+        """模型自己停下而没有交付、也没有求助时的续接词：你还没有交付，也没有说卡住；钱和时间还剩多少；接着做。
+        idle：连续几次续接都是空转（一上来就停）；到 IDLE_ROUNDS 次换成三选一（提醒，不是限制）。"""
+        left = (
+            f"这次会话的钱还剩 {money(self.reserve - self.lease_spent)}，"
+            f"时间还剩 {duration(self.wall_cap_s - self.wall_used_s)}。"
+        )
+        if idle >= IDLE_ROUNDS:
+            return (
+                f"你已经连续 {idle} 次一接着就停下了。{left}三选一：接着做（先看 /workspace/PLAN.md 里没做完的）；"
+                "做完了就用 deliver 交付；缺的东西只有人能给，就用 ask_human 说清楚。"
+            )
+        return (
+            f"你还没有交付，也没有说卡住。{left}接着做；在等什么（后台任务、访问申请、人的答复）就说在等什么，"
+            "并去做别的。"
+        )
+
+
+def crossed(before: float, now: float) -> list[int]:
+    """用掉的比例从 before 到 now 越过了哪几条线（百分数）。"""
+    return [m for m in MARKS if before * 100 < m <= now * 100]
+
+
+def used_line(axis: str, mark: int, left: str) -> str:
+    what = {"usd": "这次会话的预留", "wall": "时间"}[axis]
+    return f"{what}已经用掉 {mark}%，还剩 {left}。"
+
+
+def lease_spent(state: Mapping[str, Any], lease_id: str) -> int:
+    """这条租约已花的（毫美元）：计量账里记在它名下的逐条相加（哮天犬判收尾线用的是同一个和）。"""
+    return sum(int(c["usd_milli"]) for c in state["costs"] if c["task_id"] == lease_id)
+
+
+def program_of(cmd: str) -> str:
+    """命令的程序名：跳过前面的环境变量赋值与 sudo、env、time，取第一个词的文件名部分（与网页 groups.ts 的
+    programOf 同一个规则）。只用来判“同一件事”，不解释命令。"""
+    words = cmd.strip().split()
+    i = 0
+    while i < len(words) - 1 and (_assign(words[i]) or words[i] in ("sudo", "env", "time")):
+        i += 1
+    w = words[i] if words else ""
+    parts = [x for x in w.split("/") if x]
+    return (parts[-1] if parts else w)[:32]
+
+
+def _assign(word: str) -> bool:
+    name, eq, _ = word.partition("=")
+    return bool(eq) and bool(name) and (name[0].isalpha() or name[0] == "_") and name.replace("_", "a").isalnum()
+
+
+def signature(tool: str, args: Mapping[str, Any]) -> str:
+    """一次调用的签名：exec 取“exec:程序名”，别的工具就是工具名（与网页 groups.ts 的 sigOf 同一个规则）。"""
+    cmd = args.get("cmd") if tool == "exec" else None
+    if not isinstance(cmd, str):
+        return tool
+    p = program_of(cmd)
+    return f"{tool}:{p}" if p else tool
+
+
+def failed(tool: str, out: Mapping[str, Any]) -> bool:
+    """这次调用算不算失败：工具报错，或者命令以非零退出码结束（转到后台、还没结束的不算）。"""
+    if out.get("ok") is False:
+        return True
+    return tool == "exec" and isinstance(out.get("exit_code"), int) and out["exit_code"] != 0
+
+
+def fail_note(sig: str, n: int) -> str:
+    what = sig.split(":", 1)[1] if ":" in sig else sig
+    return f"这件事（{what}）已经连续失败 {n} 次：换一条路，或者在 PLAN.md 里把它标成卡住，先做别的。"
