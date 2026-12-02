@@ -17,12 +17,16 @@ export type ModelRole = "draft" | "bootstrap" | "reason" | "explore" | "verify";
 export type Grants = { runtime: boolean; auto: { practice: boolean }; statement?: boolean };
 // budget：时限与花费分开的开关（docs/design/external-verdict/ §5.6）；旧快照里可缺，缺省 wall_mode=elapsed（旧行为）
 export type BudgetMode = { wall_mode: "elapsed" | "spend"; life_s: number };
+// net：包源表（执行模型重做 §7.1、§7.2）。可缺，缺即内置的那一张（/v1/settings/sources 的 packages.builtin）；
+// 写了就以写的为准，空表即一个也不放。每行是 主机:端口
+export type NetSettings = { packages: string[] };
 export type Settings = {
   caps: Caps;
   risk: RiskRule[];
   models: { profiles: ModelProfile[]; routes: Record<ModelRole, string> };
   grants?: Grants;
   budget?: BudgetMode;
+  net?: NetSettings;
 };
 export type SettingsDoc = { version: number; digest: string; settings: Settings };
 export type SettingsLogEntry = { version: number; from: string | null; to: string; keys: string[]; by: string; ts: number };
@@ -42,5 +46,11 @@ export type PracticeEnvelope = {
   goal: { max_attempts_max: number };
 };
 export type PriorTier = { usd_milli: number; wall_s: number; bootstrap_share: number | null; note: string };
-/** live：这个部署的组装根放行了哪几样（可缺，缺即都没放行）。没放行的，设置页不出对应的开关：改了也不起作用。 */
-export type SettingsSources = { envelope: PracticeEnvelope; priors: { version: string; placeholder: boolean; tiers: Record<string, PriorTier> }; live?: { statement?: boolean } };
+/** live：这个部署的组装根放行了哪几样（可缺，缺即都没放行）。没放行的，设置页不出对应的开关：改了也不起作用。
+ *  packages.builtin：内置的包源表，设置里没写 net 一节时用的就是它。 */
+export type SettingsSources = {
+  envelope: PracticeEnvelope;
+  priors: { version: string; placeholder: boolean; tiers: Record<string, PriorTier> };
+  packages?: { builtin: string[] };
+  live?: { statement?: boolean; packages?: boolean };
+};

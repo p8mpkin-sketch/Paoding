@@ -359,3 +359,21 @@ test("知识页资料：选文件后列在抽屉里，导入后出现作业", as
   await expect(page.locator("[data-kn-import]")).toHaveCount(0);
   await expect(page.locator("[data-source]", { hasText: "告警规则.yaml" })).toBeVisible();
 });
+
+test("设置页包源表：换成内网镜像、保存、重读还在；改回内置的表", async ({ page }) => {
+  await page.goto("/settings");
+  const sec = page.locator("[data-settings-packages]");
+  await expect(sec.locator("[data-package-row]")).toHaveCount(4);
+  await sec.locator('[data-action="own-packages"]').click();
+  for (let i = 3; i >= 1; i--) await sec.locator('[data-action="drop-package"]').nth(i).click();
+  await sec.locator('[data-field="net.packages.0"]').fill("mirror.corp:8443");
+  await page.locator('[data-action="save-settings"]').click();
+  await expect(page.locator(".settings")).toHaveAttribute("data-settings-version", "2");
+  await page.reload();
+  await expect(sec.locator('[data-field="net.packages.0"]')).toHaveValue("mirror.corp:8443");
+  await expect(sec.locator("[data-packages]")).toHaveAttribute("data-packages", "own");
+  await sec.locator('[data-action="builtin-packages"]').click();
+  await page.locator('[data-action="save-settings"]').click();
+  await expect(page.locator(".settings")).toHaveAttribute("data-settings-version", "3");
+  await expect(sec.locator("[data-package-row]")).toHaveCount(4);
+});

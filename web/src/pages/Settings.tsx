@@ -12,7 +12,8 @@ import { fmtTs, useServices } from "../app/context";
 import { hrefOf, navigate } from "../app/router";
 import { Button, Mark, Mast, SectionHead } from "../kit";
 import {
-  KEY_NOTE, capIssues, changedKeys, emptyRule, fromMinInput, fromUsdInput, parseActions, rulerFraction, settingsIssues, toMinInput, toUsdInput,
+  KEY_NOTE, PACKAGES_MAX, capIssues, changedKeys, emptyRule, fromMinInput, fromUsdInput, packageRowIssue, parseActions, rulerFraction, settingsIssues,
+  toMinInput, toUsdInput,
 } from "../model/settings";
 import { shortHash, usd } from "../model/text";
 import { pending, recorded, rejected } from "../ui/feedback";
@@ -25,16 +26,9 @@ const clone = <T,>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
 /** 旧快照没有 grants 节：按“关”呈现（与服务端 grants_of 的缺省一致）；勾选即写入这一节。 */
 const GRANTS_OFF: Grants = { runtime: false, auto: { practice: true } };
 
-function GrantsSec({ draft, set, writable }: { draft: Settings; set: (p: (s: Settings) => void) => void; writable: boolean }) {
-  const { api } = useServices();
+function GrantsSec({ draft, set, writable, statementLive }: { draft: Settings; set: (p: (s: Settings) => void) => void; writable: boolean; statementLive: boolean }) {
   const g = draft.grants ?? GRANTS_OFF;
-  // 这个部署放行了“原文里写明的地址一新建就能访问”没有：没放行时下面那个开关改了也不起作用，不摆出来
-  const [statementLive, setStatementLive] = useState(false);
-  useEffect(() => {
-    let live = true;
-    api.settingsSources().then((d) => { if (live) setStatementLive(d.live?.statement === true); }, () => { if (live) setStatementLive(false); });
-    return () => { live = false; };
-  }, [api]);
+  // statementLive：这个部署放行了“原文里写明的地址一新建就能访问”没有。没放行时下面那个开关改了也不起作用，不摆出来
   return (
     <div className="grants" data-grants>
       <label>
@@ -66,6 +60,16 @@ export function SettingsPage() {
   const [error, setError] = useState<string | null>(null);
   const [stale, setStale] = useState(false);
   const [busy, setBusy] = useState(false);
+  // 只读的几样（信封、先验、内置包源表）与这个部署放行了哪几样：设置每保存一版就重读（信封的练习上限抄设置层）
+  const [src, setSrc] = useState<SettingsSources | null>(null);
+  const [srcError, setSrcError] = useState<string | null>(null);
+  const version = doc?.version;
+  useEffect(() => {
+    if (version === undefined) return;
+    let live = true;
+    api.settingsSources().then((x) => { if (live) { setSrc(x); setSrcError(null); } }, (e) => { if (live) setSrcError(errText(e)); });
+    return () => { live = false; };
+  }, [api, version]);
 
   const load = useCallback(async () => {
     try {
@@ -114,7 +118,7 @@ export function SettingsPage() {
         <Caps draft={draft} set={set} writable={writable} />
       </section>
 
-      <Sources version={doc.version} />
+      <Sources src={src} error={srcError} />
 
       <section className="settings-sec" aria-labelledby="sec-models">
         <SectionHead id="sec-models" title="模型档案与默认分配" note="已搬到单独的模型页：在那里添加、测试连接和分配" />
@@ -128,8 +132,17 @@ export function SettingsPage() {
 
       <section className="settings-sec" aria-labelledby="sec-grants">
         <SectionHead id="sec-grants" title="运行时扩权" note="新建的任务起生效；关掉即回到新建时预测授权的旧做法" />
-        <GrantsSec draft={draft} set={set} writable={writable} />
+        <GrantsSec draft={draft} set={set} writable={writable} statementLive={src?.live?.statement === true} />
       </section>
+
+      {/* 包源表只在适配层按“包源”档位编执行环境的部署上有人读；没放行时不摆，改了也不起作用 */}
+      {src?.live?.packages === true && (
+        <section className="settings-sec" aria-labelledby="sec-packages" data-settings-packages>
+          <SectionHead id="sec-packages" title="包源"
+            note="出站档位是“包源”的任务，执行环境除了授权范围里的地址，还连得上这张表里的；可以整张换成内网镜像" />
+          <Packages draft={draft} set={set} writable={writable} builtin={src.packages?.builtin ?? null} />
+        </section>
+      )}
 
       <div className="settings-foot" data-settings-foot>
         {stale && (
@@ -339,18 +352,57 @@ function Risk({ draft, set, writable }: Part) {
   );
 }
 
+// ---------- 包源表（执行模型重做 §7.1、§7.2） ----------
+
+function Packages({ draft, set, writable, builtin }: Part & { builtin: string[] | null }) {
+  const own = draft.net?.packages ?? null;
+  if (own === null) {
+    return (
+      <div className="packages" data-packages="builtin">
+        <p className="muted" data-packages-state>用的是内置的表{builtin ? `（${builtin.length} 行）` : ""}：公共的 Python 包索引与 Debian 系统包源。</p>
+        {builtin ? (
+          <ul className="packages-rows">{builtin.map((r) => <li key={r} className="k-mono" data-package-row={r}><Plain text={r} /></li>)}</ul>
+        ) : <p className="issues" data-packages-unknown>这个部署没有带出内置的那张表。</p>}
+        <Button tone="line" size="sm" disabled={!writable} data-action="own-packages"
+          onClick={() => set((s) => { s.net = { packages: [...(builtin ?? [])] }; })}>改成自己的表</Button>
+      </div>
+    );
+  }
+  const edit = (i: number, v: string) => set((s) => { s.net!.packages[i] = v; });
+  return (
+    <div className="packages" data-packages="own">
+      <p className="muted" data-packages-state>
+        {own.length === 0 ? "一行都没有：这类任务除了授权范围里的地址，什么也连不上。" : `用的是这里写的 ${own.length} 行；每行是 主机:端口，不带通配。`}
+      </p>
+      <ol className="packages-rows">
+        {own.map((r, i) => {
+          const bad = r === "" ? null : packageRowIssue(r); // 刚加的空行先不标红；保存键下面的问题清单照样列它
+          return (
+            <li key={i} data-package-row={i}>
+              <input className={`k-mono${bad ? " bad" : ""}`} value={r} spellCheck={false} disabled={!writable} aria-label={`包源第 ${i + 1} 行`} aria-invalid={!!bad}
+                placeholder="mirror.example.com:443" data-field={`net.packages.${i}`} onChange={(e) => edit(i, e.target.value.trim())} />
+              <Button tone="bare" size="sm" disabled={!writable} aria-label={`删去包源第 ${i + 1} 行`} data-action="drop-package"
+                onClick={() => set((s) => { s.net!.packages.splice(i, 1); })}>删</Button>
+              {bad && <span className="issues" data-package-issue>{bad}</span>}
+            </li>
+          );
+        })}
+      </ol>
+      <div className="row">
+        <Button tone="line" size="sm" disabled={!writable || own.length >= PACKAGES_MAX} data-action="add-package"
+          onClick={() => set((s) => { s.net!.packages.push(""); })}>加一行</Button>
+        <Button tone="line" size="sm" disabled={!writable} data-action="builtin-packages"
+          onClick={() => set((s) => { delete s.net; })}>改回内置的表</Button>
+      </div>
+    </div>
+  );
+}
+
 // ---------- 练习道信封与预算先验（宪章 03 §2、Q6：只读） ----------
 
 const minutes = (s: number) => `${Math.round((s / 60) * 100) / 100} 分钟`;
 
-function Sources({ version }: { version: number }) {
-  const { api } = useServices();
-  const [src, setSrc] = useState<SettingsSources | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  // 设置每保存一版就重读：信封的练习上限抄设置层，摘要跟着变
-  useEffect(() => {
-    api.settingsSources().then((x) => { setSrc(x); setError(null); }, (e) => setError(errText(e)));
-  }, [api, version]);
+function Sources({ src, error }: { src: SettingsSources | null; error: string | null }) {
   if (error) return <section className="settings-sec"><p className="error">读不到信封与先验：<Plain text={error} /></p></section>;
   if (!src) return null;
   const e = src.envelope;

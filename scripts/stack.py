@@ -64,7 +64,7 @@ from paoding_judgebox.contract import (  # noqa: E402
     load_registry,
 )
 from paoding_watchdog.contract import DogConfig, Watchdog  # noqa: E402
-from settings_hub import KEY_NOTE, SettingsHub, SettingsStore  # noqa: E402
+from settings_hub import KEY_NOTE, PACKAGE_SOURCES, SettingsHub, SettingsStore  # noqa: E402
 from settings_hub import defaults as settings_defaults  # noqa: E402
 
 from paoding_adapter.contract import (  # noqa: E402
@@ -537,11 +537,7 @@ class Stack:
         # 起草服务读同一份设置（单题硬顶、风险表），不再读 kaiti.settings 静态文件
         self.kaiti.use_settings(lambda: self.settings.store.settings)
         # 设置页的两节只读（宪章 Q6）：练习道信封（内核此刻加载的那一份）与预算先验表
-        self.http.mount(
-            "GET",
-            r"/v1/settings/sources",
-            lambda q, b: self.kaiti.sources(self.settings.store.settings["caps"], self.graph.cfg.practice),
-        )
+        self.http.mount("GET", r"/v1/settings/sources", lambda q, b: self.sources())
         self.endpoint = ToolEndpoint()
         # 端点先起：模型容器的启动器要知道它们在本机回环上的端口
         proxy_port = self.proxy.serve()[1]
@@ -807,6 +803,17 @@ class Stack:
             }
         active = bool(lease["active"]) and as_of is None
         return {**out, "problem_id": lease["problem_id"], "kind": lease["kind"], "active": active}
+
+    # 包源表有没有人读：适配层把做完模型的题接到任务级环境、按“包源”档位编规格之后才有（1e 打开）。
+    # 在那之前设置页不摆包源一节：表改了也不起作用
+    packages_live = False
+
+    def sources(self) -> dict[str, Any]:
+        """GET /v1/settings/sources：起草服务的两节只读，加包源表内置的那一张（设置里没写 net 一节时用的就是它）。"""
+        out = self.kaiti.sources(self.settings.store.settings["caps"], self.graph.cfg.practice)
+        out["packages"] = {"builtin": list(PACKAGE_SOURCES)}
+        out["live"] = {**out["live"], "packages": self.packages_live}
+        return out
 
     def _own_ports(self, *ports: int) -> None:
         """焚决自己的服务口：出口网关对“到私网地址的这些口”硬拒，授权范围里写了那个地址也不开。

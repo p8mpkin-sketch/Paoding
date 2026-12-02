@@ -500,14 +500,25 @@ def _remote(a) -> Remote:
 
 # 可缺的叶子：快照里没有也能 set（设置存储在写入时校验形状）
 OPTIONAL_LEAVES = frozenset(
-    {"grants.readonly_allow", "grants.statement", "lanes.idle_close_days", "lanes.review", "lanes.exec_model"}
+    {
+        "grants.readonly_allow",
+        "grants.statement",
+        "lanes.idle_close_days",
+        "lanes.review",
+        "lanes.exec_model",
+        "net.packages",
+    }
 )
+# 可缺的整节：快照里没有这一节时，set 它里面的键会连同这一节一起建
+OPTIONAL_SECTIONS = frozenset({"net"})
 
 
 def _set_path(doc: dict, path: str, value: object) -> None:
     keys = path.split(".")
     cur = doc
-    for k in keys[:-1]:
+    for i, k in enumerate(keys[:-1]):
+        if isinstance(cur, dict) and k not in cur and ".".join(keys[: i + 1]) in OPTIONAL_SECTIONS:
+            cur[k] = {}
         if not isinstance(cur, dict) or k not in cur:
             raise KeyError(path)
         cur = cur[k]
