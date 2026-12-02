@@ -88,8 +88,8 @@ def parse_draft(doc: Any, ext: Extraction, model: str = "") -> Draft:
         if not isinstance(e, dict) or set(e) != {"span", "role"} or e["role"] not in ROLES:
             raise DraftError("entries 每项须为 {span, role}，role 取 entry、reference 或 quoted")
         # 行内代码里只写了一个地址的，抽取时不单列地址区间：要标它是引用材料，指认的是那个代码区间
-        kinds = ("addr", "url", "code") if e["role"] == "quoted" else ("addr", "url")
-        entries.append((_sid(e["span"], ext, kinds, "entries.span"), str(e["role"])))
+        may = ("addr", "url", "code") if e["role"] == "quoted" else ("addr", "url")
+        entries.append((_sid(e["span"], ext, may, "entries.span"), str(e["role"])))
     if len({s for s, _ in entries}) != len(entries):
         raise DraftError("entries 有重复区间")
     deliverable = doc.get("deliverable")
