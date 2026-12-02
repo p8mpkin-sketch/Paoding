@@ -200,6 +200,7 @@ export function ScopeCard({ pid, requestId, head, canWrite, statementRef }: { pi
                     <input className="k-mono" inputMode="numeric" size={6} aria-label="端口段到" value={span.hi} data-widen-hi disabled={w.mode !== "span"} onChange={(e) => setW(k, { ...span, hi: e.target.value })} />
                   </label>
                   <label><input type="radio" name={`widen-${requestId}-${k}`} checked={w.mode === "all"} data-widen-mode="all" onChange={() => setW(k, { mode: "all" })} /> 整台主机：它上面的所有端口</label>
+                  {w.mode === "all" && <p className="widen-own" data-widen-own>焚决自己的服务口不在内。</p>}
                   <p className="t2">服务的端口会变（重建一次换一个）时用。只能在同一台主机上改宽，并且要盖住申请的端口；改宽只有你能做，智能体申请不了。</p>
                 </fieldset>
               );

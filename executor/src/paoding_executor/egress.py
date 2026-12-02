@@ -6,7 +6,7 @@
 1. **按地址放行。** 出站缺省全拒。放行的是「地址 . 端口」的集合：写明地址的规则直接进集合；写名字的规则，
    名字被解析出来的地址才进集合。只放 TCP。到宿主、到私网、到容器引擎自带解析器的连接，不在集合里就是拒。
    规则可以盖一段端口（`低-高`；整台主机就是 1-65535，体质变更 006-8）：每一种区间一个地址集合加两条规则，
-   换表时连同规则一起重排。
+   换表时连同规则一起重排。解析出的地址，不论进的是哪一种集合，都放行 6 小时、有流量就续上。
 2. **名字解析。** 执行环境的解析配置指向这里（127.0.0.1:53）。只回答放行的名字：先把解析出的地址放行，
    再回答，所以第一次连接就通。没放行的名字答“拒绝”，并记一笔。只答 IPv4 地址；问 IPv6 地址的答“没有”。
 3. **记账。** 新建的放行连接、被拒的连接、被拒的名字，各记到最近一次的时刻，供执行层按命令的起止时刻取
@@ -45,7 +45,7 @@ from typing import Any
 
 MARK = 0x70616F  # 网关自己的连接带的标记
 DOCKER_DNS = "127.0.0.11"  # 容器引擎自带的解析器：只有它认得本机题目容器的名字
-KEEP_S = 6 * 3600  # 解析出的地址放行这么久；有流量就续上
+KEEP_S = 6 * 3600  # 解析出的地址放行这么久；有流量就续上。启动参数 keep_s 可另给（测试用短的）
 SEEN_S = 3600  # 记账留这么久
 SLACK_MS = 20  # 取“某一刻之后碰过的”时多留这么多
 EVENTS = 4000  # 被拒的名字留这么多条
@@ -58,16 +58,19 @@ PRIVATE = "10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10"
 HARD = "0.0.0.0/8, 127.0.0.0/8, 169.254.0.0/16, 224.0.0.0/3"  # 另加宿主的地址，启动与换表时现查
 HOST_NAMES = ("host.docker.internal", "gateway.docker.internal")  # 容器服务给宿主起的名字（有的平台才有）
 
-RULES = f"""
+
+def rules(keep_s: int = KEEP_S) -> str:
+    """网关启动时装的整张表。keep_s：解析出的地址放行多久（秒）。"""
+    return f"""
 table inet egress
 delete table inet egress
 table inet egress {{
   set hard4 {{ type ipv4_addr; flags interval; auto-merge; elements = {{ {HARD} }} }}
   set private4 {{ type ipv4_addr; flags interval; elements = {{ {PRIVATE} }} }}
   set reserved {{ type inet_service; }}
-  set local4 {{ type ipv4_addr . inet_service; flags dynamic,timeout; timeout {KEEP_S}s; size 65535; }}
+  set local4 {{ type ipv4_addr . inet_service; flags dynamic,timeout; timeout {keep_s}s; size 65535; }}
   set static4 {{ type ipv4_addr . inet_service; }}
-  set allowed4 {{ type ipv4_addr . inet_service; flags dynamic,timeout; timeout {KEEP_S}s; size 65535; }}
+  set allowed4 {{ type ipv4_addr . inet_service; flags dynamic,timeout; timeout {keep_s}s; size 65535; }}
   set seen4 {{ type ipv4_addr . inet_service; flags dynamic,timeout; timeout {SEEN_S}s; size 65535; }}
   set denied4 {{ type ipv4_addr . inet_service; flags dynamic,timeout; timeout {SEEN_S}s; size 65535; }}
   set deniedu4 {{ type ipv4_addr . inet_service; flags dynamic,timeout; timeout {SEEN_S}s; size 8192; }}
@@ -109,12 +112,16 @@ table inet egress {{
   }}
 }}
 """
+
+
 # 记账与放行、拒绝各是各的规则：记账的集合满了（把一台放行了整机的主机从头扫到尾就会），那一条记不上，
 # 连接照样按前面的判定放行或拒掉。写在同一条规则里的话，记不上会让整条规则不算数。
 #
 # 盖一段端口的规则（低 < 高）不进「地址 . 端口」的集合：每一种区间一个只装地址的集合（s_/l_/a_ 加低与高），
 # 配一条“目的地在这个集合里、端口在这一段里”的规则，放在 span_local（本机题目容器，排在保留端口那一条之前）
-# 或 span（其余）。这两条链与这些集合在换表时整个重排。这些集合里的地址不设寿命：留到规则被撤、网关重起。
+# 或 span（其余）。这两条链与这些集合在换表时整个重排。名字解析出来的地址（l_、a_）与「地址 . 端口」的集合
+# 一样带寿命：放行 keep_s 秒，有流量就续（已建的连接上的包经过时把集合里的这个地址续满）；名字换了地址，
+# 旧地址没人用了，到期自己失效。写明地址的（s_）是人写的，不设寿命，留到规则被撤。
 
 _LOCK = threading.Lock()
 _names: dict[str, list[tuple[int, int]]] = {}  # 放行的名字 → 端口区间（单个端口是 低 = 高）
@@ -122,9 +129,11 @@ _local: set[str] = set()  # 其中是本机题目容器的（问容器引擎自�
 _private_ok: set[str] = set()  # 其中可以解析到私网地址的（包源表里的名字）
 _static: set[tuple[str, int, int]] = set()  # 写明地址的规则：地址、低、高
 _ips: dict[str, dict[str, int]] = {}  # 地址 → {名字: 最近一次解析出它的时刻}
+_latest: dict[str, int] = {}  # 名字 → 最近一次解析出地址的时刻（那一次给的地址是它现在的地址）
 _denied_names: deque[tuple[int, str]] = deque(maxlen=EVENTS)
 _resolvers: list[str] = []
 _span_sets: set[str] = set()  # 现在装着的区间集合的名字
+_keep = [KEEP_S]  # 解析出的地址放行多久（秒）：启动时定
 
 
 def now_ms() -> int:
@@ -294,9 +303,18 @@ def span_rules(names: dict[str, list[tuple[int, int]]], local: set[str], static:
     out = "flush chain inet egress span_local\nflush chain inet egress span\n"
     out += "".join(f"delete set inet egress {name}\n" for name in sorted(_span_sets))
     for name, (chain, lo, hi) in sorted(want.items()):
-        out += f"add set inet egress {name} {{ type ipv4_addr; size 65535; }}\n"
-        out += f"add rule inet egress {chain} ip daddr @{name} tcp dport {lo}-{hi} ct state new jump pass\n"
-        out += f"add rule inet egress {chain} ip daddr @{name} tcp dport {lo}-{hi} accept\n"
+        match = f"ip daddr @{name} tcp dport {lo}-{hi}"
+        if name.startswith("s_"):  # 人写明的地址：不设寿命
+            out += f"add set inet egress {name} {{ type ipv4_addr; size 65535; }}\n"
+            out += f"add rule inet egress {chain} ct state established,related {match} accept\n"
+        else:  # 解析出来的：放行 keep_s 秒，已建的连接上有包经过就续满
+            out += (
+                f"add set inet egress {name} {{ type ipv4_addr; flags dynamic,timeout; timeout {_keep[0]}s; "
+                "size 65535; }\n"
+            )
+            renew = f"update @{name} {{ ip daddr }}"
+            out += f"add rule inet egress {chain} ct state established,related {match} {renew} accept\n"
+        out += f"add rule inet egress {chain} ct state new {match} jump pass\n"
     _span_sets.clear()
     _span_sets.update(want)
     return out
@@ -338,8 +356,9 @@ def resolve(msg: bytes) -> bytes | None:
                 return reply(msg, qend, 5)
             for ip in ips:
                 _ips.setdefault(ip, {})[name] = t
+            _latest[name] = t
             if len(_ips) > IPS_KEPT:  # 地址换得勤的名字日积月累：放行早就过期的那些，名字也不必记着了
-                for ip in [ip for ip, by in _ips.items() if max(by.values()) < t - KEEP_S * 1000]:
+                for ip in [ip for ip, by in _ips.items() if max(by.values()) < t - _keep[0] * 1000]:
                     del _ips[ip]
             triples = {(ip, lo, hi) for ip in ips for lo, hi in _names[name]}
             nft(
@@ -407,6 +426,8 @@ def apply(req: dict[str, Any]) -> dict[str, Any]:
             _ips[ip] = {n: t for n, t in _ips[ip].items() if n in names}
             if not _ips[ip]:
                 del _ips[ip]
+        for n in [n for n in _latest if n not in names]:
+            del _latest[n]
         kept = {(ip, lo, hi, n in local) for ip, by in _ips.items() for n in by for lo, hi in names[n]}
         script = "".join(f"flush set inet egress {x}\n" for x in ("hard4", "reserved", "local4", "static4", "allowed4"))
         script += span_rules(names, local, static)
@@ -429,13 +450,19 @@ _ELEM = re.compile(r"(\d+\.\d+\.\d+\.\d+) \. (\d+)[^,}]*?expires (\w+)")
 _UNIT = {"d": 86_400_000, "h": 3_600_000, "m": 60_000, "s": 1000, "ms": 1}
 
 
+def list_set(set_name: str) -> str:
+    """`nft list set` 的输出（读不到时是空的）。单独一个函数：不在网关里跑的测试换成替身。"""
+    p = subprocess.run(["nft", "list", "set", "inet", "egress", set_name], capture_output=True)
+    return p.stdout.decode("utf-8", "replace")
+
+
 def last_seen(set_name: str) -> list[tuple[str, int, int]]:
     """集合里每个「地址 . 端口」最近一次被碰到的时刻（毫秒）。集合的元素每碰一次就把寿命续满，
     所以 最近一次 = 读的那一刻 −（满寿命 − 还剩的寿命）。不带 -n：那样剩余寿命才写到毫秒。
     “读的那一刻”取列完之后的钟点，算出来的只会比实际晚，不会早：宁可多记，不漏记。"""
-    p = subprocess.run(["nft", "list", "set", "inet", "egress", set_name], capture_output=True)
+    text = list_set(set_name)
     now, out = now_ms(), []
-    for ip, port, left in _ELEM.findall(p.stdout.decode("utf-8", "replace")):
+    for ip, port, left in _ELEM.findall(text):
         left_ms = sum(int(n) * _UNIT[u] for n, u in _SPAN.findall(left))
         out.append((ip, int(port), now - (SEEN_S * 1000 - left_ms)))
     return out
@@ -448,8 +475,9 @@ def name_of(ip: str, port: int) -> str:
 
 
 def known(ip: str) -> str:
-    """被拒的连接报给人看时：这个地址是某个放行的名字解析出来的，就写名字（放行的是它的别的端口）。"""
-    by = [(t, n) for n, t in _ips.get(ip, {}).items()]
+    """被拒的连接报给人看时：这个地址是某个放行的名字现在解析出来的，就写名字（放行的是它的别的端口）。
+    名字后来换了地址、最近一次解析里已经没有它的，写地址本身：旧地址到期被拒时写名字，读的人会以为名字不通。"""
+    by = [(t, n) for n, t in _ips.get(ip, {}).items() if t >= _latest.get(n, 0)]
     return max(by)[1] if by else ip
 
 
@@ -527,7 +555,8 @@ def serve_ctl(path: str) -> None:
 
 def main(argv: list[str]) -> int:
     cfg = json.loads(argv[2]) if len(argv) > 2 else {}
-    if not nft(RULES):
+    _keep[0] = int(cfg.get("keep_s") or KEEP_S)
+    if not nft(rules(_keep[0])):
         return 1
     _resolvers[:] = [str(x) for x in cfg["resolvers"]] if cfg.get("resolvers") is not None else ext_resolvers()
     dns = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
