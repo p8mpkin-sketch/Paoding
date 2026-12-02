@@ -9,7 +9,9 @@
 # 库装在系统 python 里：任务级环境在工作区里建的虚拟环境带 --system-site-packages，看得见它们；
 # 智能体 pip 装的落在虚拟环境里（工作区），不动这里装的。
 # BASE 要是 Debian 系、带 python3 与 pip 的（执行层的虚拟环境用镜像里的 pip，见 executor/SPEC.md）。
-ARG BASE=python:3.12-slim-bookworm
+# 缺省是 trixie：z3-solver 近来的版本在 ARM64 上只有要 glibc 2.38 的轮子，bookworm 的 glibc 是 2.36，pip 会退回
+# 从源码编译而编不出来（cz 在 ARM64 的电脑上实测）。CI 在两种架构上各建一遍（.github/workflows/image-full.yml）。
+ARG BASE=python:3.12-slim-trixie
 FROM ${BASE}
 
 COPY apt.txt pip.txt manifest.sh /etc/paoding/full/

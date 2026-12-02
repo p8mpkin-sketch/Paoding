@@ -87,7 +87,9 @@ def parse_draft(doc: Any, ext: Extraction, model: str = "") -> Draft:
     for e in doc.get("entries") or []:
         if not isinstance(e, dict) or set(e) != {"span", "role"} or e["role"] not in ROLES:
             raise DraftError("entries 每项须为 {span, role}，role 取 entry、reference 或 quoted")
-        entries.append((_sid(e["span"], ext, ("addr", "url"), "entries.span"), str(e["role"])))
+        # 行内代码里只写了一个地址的，抽取时不单列地址区间：要标它是引用材料，指认的是那个代码区间
+        kinds = ("addr", "url", "code") if e["role"] == "quoted" else ("addr", "url")
+        entries.append((_sid(e["span"], ext, kinds, "entries.span"), str(e["role"])))
     if len({s for s, _ in entries}) != len(entries):
         raise DraftError("entries 有重复区间")
     deliverable = doc.get("deliverable")
@@ -129,6 +131,7 @@ _ROLE_LINE_QUOTED = (
     ' "entries": [{"span": "地址或网址区间 id",\n'
     '              "role": "entry（任务要连的入口）| reference（参考资料）| quoted（引用材料里的地址）"}],\n'
 )
+_QUOTED_CODE = "只写了一个地址的行内代码区间也可以标 quoted；代码区间不标 entry 或 reference。\n"
 _QUOTED_NOTE = "quoted 指贴进来的日志、报错或别人发来的文字里出现的地址：它们不是写给你去访问的。\n"
 _UNSURE = "拿不准的地址标 reference。"
 
@@ -139,7 +142,7 @@ def system(kinds: tuple[str, ...] | None = None, quoted: bool = False) -> str:
     （Settings.stated_ok）；不开时提示与以前逐字相同。"""
     base = SYSTEM
     if quoted:
-        base = base.replace(_ROLE_LINE, _ROLE_LINE_QUOTED).replace(_UNSURE, _QUOTED_NOTE + _UNSURE)
+        base = base.replace(_ROLE_LINE, _ROLE_LINE_QUOTED).replace(_UNSURE, _QUOTED_NOTE + _QUOTED_CODE + _UNSURE)
     if kinds is None or "external" not in kinds:
         return base
     from .catalog import WORD

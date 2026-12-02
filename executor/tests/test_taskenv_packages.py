@@ -174,6 +174,11 @@ def test_only_what_changed_during_the_command_is_given_back(te, ws):
     """命令开始之前就在、管理员属主的文件（这里绕过执行层直接写一个）不改：只认这条命令期间改过的。"""
     sid = te.sid_of("p1")
     subprocess.run(["docker", "exec", "-u", "0", sid, "sh", "-c", "echo old > /workspace/old"], check=True)
+    flat = owner_of(ws / "old")
+    if flat != (0, 0):
+        # 桌面版的容器引擎（cz 的电脑上读到 501:20）把绑定挂载的属主拉平成挂载目录的属主：容器里管理员建的文件，
+        # 这边看就不是管理员的，“老文件仍是管理员的”这个前提摆不出来。Linux 上的引擎不拉平，这条照真测（CI 上不许跳过）
+        pytest.skip(f"容器引擎把绑定挂载的属主拉平了：管理员建的文件这边读到 {flat[0]}:{flat[1]}，前提摆不出来")
     time.sleep(2.2)  # 往前留的那一秒之外
     run(te, "echo new > new")
     assert owner_of(ws / "old") == (0, 0)

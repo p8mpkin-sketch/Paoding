@@ -117,7 +117,7 @@ def _requested_rules(body: Obj, cfg: Config, wide: Reject | None) -> list[ScopeR
         shape = RESOURCE_REQUESTABLE.get(resource)
         if shape is None:
             raise BadBody(f"资源 {resource} 不能经申请扩权")
-        if not span_like(resource, pattern) and not re.match(shape[0], pattern):
+        if not span_like(resource, pattern) and not re.fullmatch(shape[0], pattern):  # 整串：末尾的换行也不收
             raise BadBody(f"{resource} 的 pattern 形状不对：{pattern!r}")
         if not actions or not set(actions) <= shape[1]:
             raise BadBody(f"{resource} 的 actions 只取 {sorted(shape[1])}")
