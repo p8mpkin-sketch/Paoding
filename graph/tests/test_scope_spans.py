@@ -137,6 +137,31 @@ def test_a_badly_written_span_is_refused_at_open(bad):
     assert code == "schema_error" and bad in reason_  # 没有“所有主机”这一档；低小于高，都在 1 到 65535
 
 
+@pytest.mark.parametrize(
+    "bad",
+    ["not an address", "*.example.com:80", "h.example:99999", "h.example:443\n", "h.example", "h.example:0", ":443"],
+)
+def test_an_address_that_is_none_of_the_three_shapes_is_refused_at_open(bad):
+    """原来这些开题时照收，第一次起环境时才报“net 规则的 pattern 必须是 host:port”，人看到的是一道起不来的题。
+    哪种题、开关开没开都一样拒，理由里写明三种写法与原文。"""
+    for cfg in (CONT, SHIFT, OFF):
+        for accept in ("open", "judge"):
+            k = Kernel(cfg)
+            code, reason_ = why(k, HUMAN, "open_problem", open_body(k, bad, accept=accept))
+            assert code == "schema_error" and "主机:端口、主机:低-高 或 主机:*" in reason_ and repr(bad) in reason_
+    k = Kernel(SHIFT)
+    assert k.submit(HUMAN, "p1", "open_problem", open_body(k, "h.example:443", "10.1.2.3:5432", "my-host:1")) == "ok"
+
+
+def test_a_session_request_must_match_the_whole_string():
+    k = opened(CONT)
+    lid = lease_solve(k)
+    for bad in (ONE + "\n", ONE + " ", "not an address", "q7.lab:99999"):  # 行尾的换行原来能过（re.match 的 $）
+        code, _ = why(k, solver(lid), "request_scope", {"rules": [net(bad)], "why": "题面里的服务"})
+        assert code == "schema_error", bad
+    assert ask(k, ONE, solver(lid)).startswith("r_")
+
+
 # ---------------------------------------------------------------- 会话不能写
 
 
