@@ -120,7 +120,7 @@
 | 1b | 加 1065 行、减 22 行（`executor/src/` 4 个文件：新文件 `taskenv.py` 924 行；`runtime.py` 加 26 减 20；`capture.py` 加 74 减 1；`contract.py` 加 41 减 1）。组装层 `scripts/stack.py` 加 54 减 4（不在体质路径上，列在这里是因为清扫钩子在它里面） | `taskenv.py` 整个文件只有任务级环境走到，按租约的沙箱不经过它。`runtime.py` 的改动是四样：`ExecResult` 多三个带缺省值的字段；闸门的启动允许不带租约标签、不带时限；孤儿清扫与退出时的清理跳过带题号的；空的租约号什么也不销毁。`capture.py` 的 `Follow` 是新加的类，原有的 `pump` 没动 |
 | 1c（出口网关） | 加 730 行、减 67 行（`executor/src/` 4 个文件：新文件 `egress.py` 442 行；新文件 `gateway.Dockerfile` 13 行；`taskenv.py` 加 258 减 66；`compile.py` 加 17 减 1）。组装层 `scripts/stack.py` 加 21 减 1（不在体质路径上） | `egress.py` 是网关程序，跑在网关容器里，不在执行层进程里；`gateway.Dockerfile` 是它的镜像的构建文件（通用镜像加一个系统包）。`taskenv.py` 的改动是把“每台授权主机一个闸门”换成“每个环境一个网关”，只有任务级环境走到。`compile.py` 是 `ExecSpec` 多两个带缺省值的字段（档位、包源表）；不给这两个参数时编出来的规格与原来逐字段相同。`runtime.py`、`gate.py` 没有改：按租约的沙箱照旧用闸门 |
 | 1c（端口段与整台主机） | 加 378 行、减 64 行。`graph/src/` 9 个文件加 190 减 19：`resources.py`（两种形状与解析）、`contract.py`（一行：把解析函数给执行层的测试对形状用）、`reducer/common.py`（形状开关、收不收的判定）、`reducer/grants.py`（人的申请、卡上改宽、已盖着的不再出卡）、`reducer/problem.py`、`reducer/intent.py`、`state.py`、`views.py`、`wire_schema.py`（后三个是卡上多出的两个可选字段）。`executor/src/` 3 个文件加 188 减 45：`egress.py`、`compile.py`、`taskenv.py` | 内核的改动只在规则写成这两种形状时走到；不写时事件体与状态逐字节不变（有测试）。`compile.py` 加的是 `split_target` 与 `spans` 参数，`split_address` 与缺省的编译结果没有动。`egress.py` 的改动里，记账与放行分成各自的规则这一处对写明端口的规则也生效（行为不变，只是记账的集合满了时不再误拒） |
-| 1c（题面地址与批了就开） | 加 369 行、减 44 行。`graph/src/` 4 个文件加 48 减 5：`reducer/common.py`（来源字段的解析）、`reducer/problem.py`（一行：开题时收）、`state.py`、`wire_schema.py`（后两个是类型）。`qicao/src/` 6 个文件加 321 减 39：新文件 `stated.py` 107 行（那张表）、`vet.py`、`service.py`、`draft.py`、`extract.py`、`policy.py`。批了就开在适配层（`adapter/src/` 的 `tools.py`、`session.py`，加 32 减 13），不在体质路径上；设置项的校验与组装根的那一道放行在组装层（`scripts/settings_hub.py`、`scripts/kaiti_hub.py`） | 内核的改动只在开题体里带了 `from` 时走到；不带时事件体与状态逐字节不变（有测试）。`vet.py` 的改动整段在 `Settings.stated_ok` 为真时才走到，为假时输出与原来逐字相同（有测试，三种关法各一轮）。`draft.py` 的起草提示在不生效的部署上逐字不变；`ROLES` 多收一个 `quoted`，不生效时按 `reference` 处理。`extract.py` 加的是一个新函数，原有的抽取没有动 |
+| 1c（题面地址与批了就开） | 加 386 行、减 48 行（含审读后的改动：`stated.py` 加 12 减 2，`draft.py` 加 5 减 2，见 11.11）。`graph/src/` 4 个文件加 48 减 5：`reducer/common.py`（来源字段的解析）、`reducer/problem.py`（一行：开题时收）、`state.py`、`wire_schema.py`（后两个是类型）。`qicao/src/` 6 个文件加 338 减 43：新文件 `stated.py` 107 行（那张表）、`vet.py`、`service.py`、`draft.py`、`extract.py`、`policy.py`。批了就开在适配层（`adapter/src/` 的 `tools.py`、`session.py`，加 32 减 13），不在体质路径上；设置项的校验与组装根的那一道放行在组装层（`scripts/settings_hub.py`、`scripts/kaiti_hub.py`） | 内核的改动只在开题体里带了 `from` 时走到；不带时事件体与状态逐字节不变（有测试）。`vet.py` 的改动整段在 `Settings.stated_ok` 为真时才走到，为假时输出与原来逐字相同（有测试，三种关法各一轮）。`draft.py` 的起草提示在不生效的部署上逐字不变；`ROLES` 多收一个 `quoted`，不生效时按 `reference` 处理。`extract.py` 加的是一个新函数，原有的抽取没有动 |
 
 ## 五、否决的做法
 
@@ -589,13 +589,13 @@ W1（01 §7 第 2 条的原文）、W5（人批过的规则一律编入，修订
 | 地址在代码块里 | `code` | 抽取时整段代码是一个区间，里面的地址另认一遍 |
 | 地址与别的内容写在同一段行内代码里 | `code` | 例如一整条命令 |
 
-两种写法不算引用材料：**引号里只有这一个地址的**（那是在强调它，不是在引用别人的话），**行内代码里只有这一个地址的**（反引号只是排版）。
+两种写法不算引用材料：**引号里只有这一个地址的**（那是在强调它，不是在引用别人的话），**行内代码里只有这一个地址的**（反引号只是排版）。后一种当普通地址，所以也过上面两道：它在引用行里、在一对还有别的话的引号里，算 `quote`（判“引号里只有它”时连反引号一起看，“`` `主机:端口` ``”仍是强调）；起草把这个行内代码区间指认为引用材料的，算 `quoted`（审读后补的，见 11.11）。
 
 同一个地址在题面里出现几次只上表一次：有默认进的那一次就取它，否则取最先的一次。
 
 **为什么按“引号里的一段”而不是按“句子”。** 裁决的字面是“地址所在的句子在引号里”。抽取切出来的句子以句读为界，一句话里常常是正文带着一段引语（“同事发来的报错：‘连接某地址超时’，另外去某地址看看”）。按整句算，要么把正文里的地址也算成引用，要么把引语里的算成正文。所以取更小的单位：地址是不是落在一对引号之内。
 
-**证据。** `test_in_quote`（九种写法）、`test_the_table_lists_every_literal_address_with_its_default`、`test_inline_code_with_more_than_the_address_is_quoted_material`、`test_the_same_address_twice_is_listed_once_preferring_the_plain_mention`、`test_the_mechanical_check_still_runs_when_drafting_works`。
+**证据。** `test_in_quote`（九种写法）、`test_the_table_lists_every_literal_address_with_its_default`、`test_inline_code_with_more_than_the_address_is_quoted_material`、`test_the_same_address_twice_is_listed_once_preferring_the_plain_mention`、`test_the_mechanical_check_still_runs_when_drafting_works`；行内代码里只有地址的三条：`test_inline_code_with_only_the_address_on_a_quote_line_is_still_quoted_material`、`test_inline_code_with_only_the_address_inside_quotes_is_still_quoted_material`、`test_inline_code_with_only_the_address_can_be_marked_quoted_by_the_draft`。
 
 ### 11.5 那台电脑上的地址：上表，这一版不能进（006-7）
 
@@ -623,7 +623,7 @@ W1（01 §7 第 2 条的原文）、W5（人批过的规则一律编入，修订
 
 **问题。** 让起草标引用材料，要在起草提示里加一个角色。起草提示在体质路径上，改了它，所有部署的起草都跟着变，包括这项功能根本不生效的。
 
-**做法。** 提示里的 `quoted` 角色与那一句说明，只在当前设置下这项功能生效时才有（每次起草时问一次设置，设置改了下一次起草就跟上）。不生效时提示与以前逐字相同。草案的解析一直收这个角色；功能不生效而草案里给了它，按参考资料处理。
+**做法。** 提示里的 `quoted` 角色与那一句说明，只在当前设置下这项功能生效时才有（每次起草时问一次设置，设置改了下一次起草就跟上）。不生效时提示与以前逐字相同。草案的解析一直收这个角色；功能不生效而草案里给了它，按参考资料处理。行内代码里只写了一个地址的，抽取时不单列地址区间，所以 `quoted` 这个角色也可以指向代码区间（只这一个角色可以；代码区间标 `entry`、`reference` 照旧是不合格的草案），提示里多一句说明，同样只在生效时有（审读后补的，11.11）。
 
 **不这样会怎样。** 不生效的部署上，模型多了一个可选的标法，原来会标成入口的地址有一部分会被标成引用材料，开题零出站下它们从“高亮并注明执行时可申请”变成“只当文字”。影响不大，但那是一个没有人要的行为变化。
 
@@ -662,3 +662,11 @@ W1（01 §7 第 2 条的原文）、W5（人批过的规则一律编入，修订
 - **真容器里“连得通”的端到端。** 这一份的全栈测试用的是执行层的进程内替身，看的是编给执行环境的规格。出口网关按规格放行有真容器测试（第九、十节）。两头接起来要等适配层接上任务级环境（1e），T2 试炼的做完模型一套也在那里。
 - **保留端口、回环地址**：见 11.5。
 - **从平台导入确认处的那一行**：见 11.2。
+- **这台电脑在局域网里的地址**（cz 审读时记下，这一份不改）。题面里写的是这台电脑在局域网里的地址（`192.168.x.x` 这类，不是回环的那几种写法）时，它上表、能勾、默认进，但出口网关到宿主一律不通（9.3：宿主在这个命名空间里的各个地址硬拒），任务页却写着“新建时即可访问”。起草服务认不出一个私网地址是不是宿主本身。等整台电脑那一种资源（`host`）进来、出口承接之后一并处理：那时这台电脑的地址登记成 `host` 规则，表上标法与回环的相同。
+
+### 11.11 审读后的改动（cz 2026-12-02）
+
+11.2、11.3、11.5–11.9 照写的定下；11.4 同意，补了一处漏掉的：
+
+- **行内代码里只有这一个地址的，也过引用行与引号那一道、也看起草的指认**（体质，`qicao/…/stated.py` 与 `draft.py`）。原来代码区间那段循环里，行内代码里只有这一个地址的直接当普通地址，两道都没过：引用行里、引号里的地址包一层反引号，默认就从“不进”变成了“进”。现在它当普通地址，照样过两道。起草要标它，指认的是那个代码区间，草案解析为此让 `quoted` 角色可以指向代码区间，起草提示在生效时多一句。证据见 11.4 的三条，改之前三条都红（核过）。
+- **11.10 记下局域网地址那一条**，不改代码。
