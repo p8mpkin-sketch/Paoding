@@ -19,6 +19,7 @@ sys.path.insert(0, str(ROOT / "scripts" / "e2e"))
 
 from drive import call  # noqa: E402
 from kaiti_hub import KaitiConfigError, kaiti_config  # noqa: E402
+from settings_hub import PACKAGE_SOURCES  # noqa: E402
 from stack import Stack, StackConfig  # noqa: E402
 
 TEXT = "目标在 q1:8080，登录后页面会显示一个答案串，交出来。半小时内搞定。答案：PD-7Q2M9XKD"
@@ -285,11 +286,15 @@ def test_settings_sources_are_read_only_and_follow_caps(stack):
 
 def test_settings_sources_say_what_the_assembly_root_has_opened(stack):
     """设置页据此决定出不出对应的开关：题面地址开题即批没由组装根放行时（产品里现在的样子），
-    grants.statement 改了也不起作用，设置页就不摆它。"""
+    grants.statement 改了也不起作用，设置页就不摆它。包源表同理：适配层按“包源”档位编规格之后才有人读。
+    内置的那张包源表也从这里带出：设置里没写 net 一节时用的就是它，设置页拿它做起点。"""
     s, url = stack
-    assert call(url, "/v1/settings/sources")["live"] == {"statement": False}
+    out = call(url, "/v1/settings/sources")
+    assert out["live"] == {"statement": False, "packages": False}
+    assert out["packages"] == {"builtin": list(PACKAGE_SOURCES)}
     s.kaiti.stated = True
-    assert call(url, "/v1/settings/sources")["live"] == {"statement": True}
+    s.packages_live = True
+    assert call(url, "/v1/settings/sources")["live"] == {"statement": True, "packages": True}
 
 
 def test_one_sentence_opens_with_zero_egress(stack):

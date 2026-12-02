@@ -23,6 +23,7 @@ import copy
 import dataclasses
 import hashlib
 import http.client
+import ipaddress
 import json
 import re
 import threading
@@ -106,9 +107,9 @@ def _no_secrets(obj: object, where: str = "settings") -> None:
 
 def validate(raw: object) -> dict[str, Any]:
     # grants 节可缺：这一节加进来之前写下的快照照旧有效、摘要不变，缺省即"运行时扩权关"
-    allowed = {"caps", "risk", "models", "grants", "budget", "lanes"}
+    allowed = {"caps", "risk", "models", "grants", "budget", "lanes", "net"}
     if not isinstance(raw, dict) or not {"caps", "risk", "models"} <= set(raw) <= allowed:
-        raise BadBody("settings 是 {caps, risk, models} 三项，可选 grants、budget、lanes")
+        raise BadBody("settings 是 {caps, risk, models} 三项，可选 grants、budget、lanes、net")
     _no_secrets(raw)
     caps = raw["caps"]
     if not isinstance(caps, dict) or set(caps) != set(CAP_KEYS):
@@ -208,6 +209,12 @@ def validate(raw: object) -> dict[str, Any]:
             # shifts 是班次模型（旧行为）。新开的题照它抄入，在跑的题不受影响。可缺：一期的各份没有全部合入之前
             # 缺省仍是 shifts，全部合入的那一份把缺省翻成 continuous
             out["lanes"]["exec_model"] = ln["exec_model"]
+    if "net" in raw:
+        # 包源表（docs/design/fenjue/17-exec-model.md §7.1、§7.2）：可缺，缺即内置的那一张（packages_of）
+        nt = raw["net"]
+        if not isinstance(nt, dict) or set(nt) != {"packages"}:
+            raise BadBody("net 是 {packages: [主机:端口, …]}")
+        out["net"] = {"packages": _packages(nt["packages"])}
     if "budget" in raw:
         # 时限与花费分开的开关（docs/design/external-verdict/ §5.6）：缺省 elapsed 即旧行为
         bd = raw["budget"]
@@ -215,6 +222,58 @@ def validate(raw: object) -> dict[str, Any]:
             raise BadBody(f"budget 是 {{wall_mode: {'|'.join(WALL_MODES)}, life_s: 正整数}}")
         out["budget"] = {"wall_mode": bd["wall_mode"], "life_s": _pos_int(bd["life_s"], "budget.life_s")}
     return out
+
+
+# 包源表（docs/design/fenjue/17-exec-model.md §7.1、§7.2；体质修炼 006-10 的设置层一侧）：出站档位是“包源”的任务，
+# 执行环境除了授权范围里的地址，还连得上这张表里的。表是数据：公共包索引与系统包源，可以整张换成内网镜像。
+# 设置里没有 net 这一节时用内置的这一张（旧快照照旧有效、摘要不变）；写了就以写的为准，写成空表即一个也不放。
+PACKAGE_SOURCES = ("deb.debian.org:80", "deb.debian.org:443", "pypi.org:443", "files.pythonhosted.org:443")
+PACKAGES_MAX = 64
+# 一行是 主机:端口。主机是一个写明的名字或地址，不带通配；端口必须写明（执行层编规格时同一条，compile.split_address）
+_PACKAGE_ROW = re.compile(
+    r"^(?P<host>[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?)"
+    r":(?:6553[0-5]|655[0-2]\d|65[0-4]\d{2}|6[0-4]\d{3}|[1-5]\d{4}|[1-9]\d{0,3})$"
+)
+# 出口网关一律不放行的（executor 的 egress.HARD、HOST_NAMES）：这台电脑自己、链路本地、组播与保留段。
+# 写进表里也连不上，所以在这里就说清楚。宿主在局域网里的地址这里看不出来，由网关启动时现查
+NEVER_NETS = tuple(ipaddress.ip_network(n) for n in ("0.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16", "224.0.0.0/3"))
+NEVER_NAMES = ("localhost", "host.docker.internal", "gateway.docker.internal")
+
+
+def _never(host: str) -> bool:
+    if host in NEVER_NAMES or host.endswith(".localhost"):
+        return True
+    try:
+        ip = ipaddress.IPv4Address(host)
+    except ValueError:
+        return False
+    return any(ip in n for n in NEVER_NETS)
+
+
+def _packages(v: object) -> list[str]:
+    if not isinstance(v, list) or len(v) > PACKAGES_MAX:
+        raise BadBody(f"net.packages 是至多 {PACKAGES_MAX} 行的列表")
+    out: list[str] = []
+    for i, row in enumerate(v):
+        m = _PACKAGE_ROW.fullmatch(row) if isinstance(row, str) else None
+        if m is None:
+            raise BadBody(f"net.packages[{i}] 要写成 主机:端口，主机是一个写明的名字或地址、不带通配：{row!r}")
+        host = m["host"].lower()
+        if _never(host):
+            raise BadBody(
+                f"net.packages[{i}] 是这台电脑自己或网关一律不放行的地址：{row!r}。内网镜像请写它在内网里的名字或地址"
+            )
+        row = f"{host}:{row.rpartition(':')[2]}"  # 主机名不分大小写：存小写的，查重也按它
+        if row in out:
+            raise BadBody(f"net.packages[{i}] 重复：{row}")
+        out.append(row)
+    return out
+
+
+def packages_of(settings: dict[str, Any]) -> tuple[str, ...]:
+    """此刻生效的包源表：设置里写了就是写的那一张（可以是空的），没写即内置的。"""
+    net = settings.get("net")
+    return tuple(net["packages"]) if net is not None else PACKAGE_SOURCES
 
 
 # 只读白名单的一行：net 的 host:port，主机名可用 fnmatch 通配（*、?），端口必须写明

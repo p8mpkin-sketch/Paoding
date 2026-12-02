@@ -267,7 +267,15 @@ table.bank.profile td.note { grid-column: 1 / -1; color: var(--ink-2); }
 .num-in.bad { border-color: var(--zhu); }
 .routes { display: flex; flex-wrap: wrap; gap: 12px 22px; margin-top: 16px; }
 .risk-fallback td { color: var(--ink-3); }
+/* 包源表：一行一个 主机:端口；内置的表只读列出，自己的表每行一个输入框 */
+.packages-rows { list-style: none; margin: 10px 0 12px; padding: 0; display: grid; gap: 6px; }
+.packages-rows li { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.packages-rows input { width: min(32ch, 100%); }
+.packages-rows input.bad { border-color: var(--zhu); }
+.packages-rows .issues { flex-basis: 100%; margin: 0; padding: 4px 10px; }
+.packages .row { display: flex; gap: 10px; flex-wrap: wrap; }
 .settings-foot { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 26px; padding-top: 18px; border-top: 1px solid var(--rule); }
 .settings-foot .issues { flex-basis: 100%; margin: 0 0 6px; }
-.settings-foot .t2.inv { display: inline; margin: 0 0 0 8px; opacity: .7; font-size: var(--fs-xs); }
+/* 保存键里的“改了 n 项”：不降透明度，深底上照样够对比度（axe color-contrast） */
+.settings-foot .t2.inv { display: inline; margin: 0 0 0 8px; color: inherit; font-size: var(--fs-xs); }
 @media (max-width: 760px) { .cap-row { grid-template-columns: 1fr 1fr; } .cap-ruler { grid-column: 1 / -1; } }

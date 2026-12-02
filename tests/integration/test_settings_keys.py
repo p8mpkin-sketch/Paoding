@@ -27,7 +27,17 @@ sys.path.insert(0, str(ROOT / "scripts" / "e2e"))
 
 import oplog  # noqa: E402
 from drive import open_problem  # noqa: E402
-from settings_hub import KEY_NOTE, BadBody, defaults, digest_of, exec_model_of, grants_of, readonly_of  # noqa: E402
+from settings_hub import (  # noqa: E402
+    KEY_NOTE,
+    PACKAGE_SOURCES,
+    BadBody,
+    defaults,
+    digest_of,
+    exec_model_of,
+    grants_of,
+    packages_of,
+    readonly_of,
+)
 from settings_hub import validate as validate_settings  # noqa: E402
 from stack import Stack, StackConfig  # noqa: E402
 
@@ -460,3 +470,96 @@ def test_pd_turns_stated_addresses_off_and_the_draft_service_follows(stack, monk
     assert pd(["--url", stack.url, "settings", "set", "grants.statement", "yes please"]) == 1
     assert pd(["--url", stack.url, "settings", "set", "grants.statement", "true"]) == 0
     assert "stated" in draft()
+
+
+def test_package_sources_are_optional_and_default_to_the_builtin_table():
+    """包源表（17-exec-model §7.1、§7.2）：net 一节可缺（旧快照摘要不变），缺即内置的那一张；
+    写了就以写的为准，写成空表即一个也不放。"""
+    d = defaults()
+    assert "net" not in d and digest_of(validate_settings(d)) == digest_of(d)
+    assert packages_of(d) == PACKAGE_SOURCES
+    mirror = {**d, "net": {"packages": ["mirror.corp:8443", "10.0.0.5:3142"]}}
+    assert packages_of(validate_settings(mirror)) == ("mirror.corp:8443", "10.0.0.5:3142")
+    empty = validate_settings({**d, "net": {"packages": []}})
+    assert empty["net"] == {"packages": []} and packages_of(empty) == ()
+
+
+def test_every_accepted_package_row_compiles_for_the_task_environment():
+    """接受的每一行，执行层编规格时都收（compile.split_address 的同一条）；主机名存小写。"""
+    from paoding_executor.contract import compile_spec
+
+    rows = ["Mirror.Corp:8443", "pypi.org:443", "10.0.0.5:3142", "a:1", "x-1.y.example:65535"]
+    got = validate_settings({**defaults(), "net": {"packages": rows}})["net"]["packages"]
+    assert got == ["mirror.corp:8443", "pypi.org:443", "10.0.0.5:3142", "a:1", "x-1.y.example:65535"]
+    env = {"base": "python:3.12-slim", "baseline_ref": "python:3.12-slim@test"}
+    spec = compile_spec("t", [], env, "r0", False, "/w", tier="packages", packages=got)
+    assert spec.packages == tuple(sorted(got))
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "pypi.org:443",  # 不是列表
+        ["pypi.org"],  # 端口必须写明
+        ["pypi.org:0"],
+        ["pypi.org:65536"],
+        ["pypi.org:443-444"],  # 包源不写端口段
+        ["pypi.org:*"],
+        ["*.pypi.org:443"],  # 不带通配
+        ["pypi.org:443\n"],
+        ["https://pypi.org:443"],
+        ["pypi.org:443/simple"],
+        ["[::1]:443"],
+        ["-pypi.org:443"],
+        [443],
+        ["localhost:3142"],  # 这台电脑自己：网关一律不放行
+        ["mirror.localhost:3142"],
+        ["127.0.0.1:3142"],
+        ["127.8.0.1:3142"],
+        ["0.0.0.0:3142"],
+        ["169.254.169.254:80"],
+        ["224.0.0.1:80"],
+        ["host.docker.internal:3142"],
+        ["Gateway.Docker.Internal:3142"],
+        ["pypi.org:443", "PyPI.org:443"],  # 重复（主机名不分大小写）
+        [f"m{i}.corp:80" for i in range(65)],  # 至多 64 行
+    ],
+)
+def test_bad_package_rows_are_refused(bad):
+    with pytest.raises(BadBody):
+        validate_settings({**defaults(), "net": {"packages": bad}})
+
+
+@pytest.mark.parametrize("bad", [[], {}, {"packages": [], "extra": 1}, {"mirrors": []}])
+def test_the_net_section_has_exactly_the_package_table(bad):
+    with pytest.raises(BadBody):
+        validate_settings({**defaults(), "net": bad})
+
+
+def test_the_refused_addresses_are_what_the_gateway_refuses():
+    """设置层拒的就是出口网关一律不放行的（egress.HARD、HOST_NAMES）：两处同一张，改一处要改另一处。"""
+    import ipaddress
+
+    from settings_hub import NEVER_NAMES, NEVER_NETS
+
+    from paoding_executor import egress
+
+    assert NEVER_NETS == tuple(ipaddress.ip_network(n.strip()) for n in egress.HARD.split(","))
+    assert set(egress.HOST_NAMES) <= set(NEVER_NAMES)
+
+
+def test_pd_writes_the_package_table_and_the_sources_say_what_is_builtin(stack, monkeypatch):
+    """pd settings set net.packages：快照里还没有 net 一节时连同这一节一起建；写坏了不落；
+    设置页读 /v1/settings/sources 里内置的那一张。"""
+    monkeypatch.setenv("PD_TOKEN", stack.human_token)
+    assert "net" not in stack.settings.store.settings
+    assert pd(["--url", stack.url, "settings", "set", "net.packages", "[mirror.corp:8443]"], out=io.StringIO()) == 0
+    assert packages_of(stack.settings.store.settings) == ("mirror.corp:8443",)
+    out = io.StringIO()
+    assert pd(["--url", stack.url, "settings", "set", "net.packages", "[127.0.0.1:3142]"], out=out) == 1
+    assert "网关一律不放行" in out.getvalue()
+    assert packages_of(stack.settings.store.settings) == ("mirror.corp:8443",)
+    assert pd(["--url", stack.url, "settings", "set", "net.nope", "1"], out=io.StringIO()) == 2
+    code, src = req(stack.url, "GET", "/v1/settings/sources")
+    assert code == 200 and src["packages"] == {"builtin": list(PACKAGE_SOURCES)}
+    assert src["live"]["packages"] is False  # 组装根还没打开（适配层接上任务级环境的那一份打开）

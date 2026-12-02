@@ -52,6 +52,46 @@ export function settingsIssues(s: Settings): string[] {
   s.risk.forEach((r, i) => {
     if (!r.resource.trim() || !r.pattern.trim() || r.actions.length === 0) out.push(`风险表第 ${i + 1} 行要写资源、模式和动作`);
   });
+  if (s.net) out.push(...packageIssues(s.net.packages));
+  return out;
+}
+
+// ---------- 包源表（scripts/settings_hub.py 的 _packages：同样的规则，服务端写入时再查一遍） ----------
+
+export const PACKAGES_MAX = 64;
+const PACKAGE_ROW = /^([A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?):(\d{1,5})$/;
+const NEVER_NAMES = ["localhost", "host.docker.internal", "gateway.docker.internal"];
+const IPV4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
+
+/** 出口网关一律不放行的（executor 的 egress.HARD、HOST_NAMES）：这台电脑自己、0/8、127/8、169.254/16、224/3。 */
+function never(host: string): boolean {
+  if (NEVER_NAMES.includes(host) || host.endsWith(".localhost")) return true;
+  const m = IPV4.exec(host);
+  if (!m || m.slice(1).some((x) => Number(x) > 255)) return false;
+  const [a, b] = [Number(m[1]), Number(m[2])];
+  return a === 0 || a === 127 || (a === 169 && b === 254) || a >= 224;
+}
+
+/** 一行包源的问题；没问题返回 null。主机名不分大小写（服务端存小写）。 */
+export function packageRowIssue(row: string): string | null {
+  const m = PACKAGE_ROW.exec(row);
+  const port = m ? Number(m[2]) : 0;
+  if (!m || !(port >= 1 && port <= 65535) || m[2].startsWith("0")) return "要写成 主机:端口，主机是一个写明的名字或地址、不带通配，端口在 1 到 65535 之间";
+  if (never(m[1].toLowerCase())) return "指向这台电脑自己或出口网关一律不放行的地址；内网镜像请写它在内网里的名字或地址";
+  return null;
+}
+
+/** 整张表的问题：每行的形状、重复（不分大小写）、行数上限。 */
+export function packageIssues(rows: string[]): string[] {
+  const out: string[] = [];
+  if (rows.length > PACKAGES_MAX) out.push(`包源表至多 ${PACKAGES_MAX} 行`);
+  const seen = new Set<string>();
+  rows.forEach((r, i) => {
+    const bad = packageRowIssue(r);
+    if (bad) out.push(`包源第 ${i + 1} 行${bad}`);
+    else if (seen.has(r.toLowerCase())) out.push(`包源第 ${i + 1} 行与前面的重复`);
+    seen.add(r.toLowerCase());
+  });
   return out;
 }
 

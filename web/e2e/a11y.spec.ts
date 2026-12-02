@@ -343,6 +343,27 @@ for (const theme of THEMES) {
   });
 }
 
+// 设置页的包源一节：自己的表、就地标出的问题行，各扫一遍（内置的那张在上面 /settings 里已扫过）。
+for (const theme of THEMES) {
+  test(`axe：设置页包源表（${theme}）`, async ({ page }) => {
+    await page.addInitScript((t) => localStorage.setItem("paoding.theme", t), theme);
+    const scan = async (what: string) => {
+      await page.waitForTimeout(200);
+      const r = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"]).analyze();
+      expect(r.violations.map((v) => `${what} ${v.id}（${v.impact}）× ${v.nodes.length}：${v.nodes.slice(0, 3).map((n) => n.target.join(" ")).join(" | ")}`)).toEqual([]);
+    };
+    await page.goto("/settings");
+    const sec = page.locator("[data-settings-packages]");
+    await sec.locator('[data-action="own-packages"]').click();
+    await expect(sec.locator('[data-field="net.packages.0"]')).toBeVisible();
+    await scan("自己的表");
+    await sec.locator('[data-action="add-package"]').click();
+    await sec.locator('[data-field="net.packages.4"]').fill("127.0.0.1:3142");
+    await expect(sec.locator("[data-package-issue]")).toBeVisible();
+    await scan("有问题的行");
+  });
+}
+
 // 过程列表改成一条一行之后（长会话 demo-9）：收着的行、会话活动面板、全部展开后的全文与输出、点开的组，各扫一遍。
 for (const theme of THEMES) {
   test(`axe：过程列表一条一行、展开、连续同类的组（${theme}）`, async ({ page }) => {

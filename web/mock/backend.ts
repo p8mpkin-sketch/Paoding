@@ -866,8 +866,10 @@ export function createMock(opts: { autoplayMs?: number } = {}) {
             hard: { usd_milli: 6000, wall_s: 3600, bootstrap_share: null, note: "" },
           },
         },
-        // 假服务录了“原文里写明的地址一新建就能访问”的那一段，按放行了算
-        live: { statement: true },
+        // 内置的包源表（scripts/settings_hub.py 的 PACKAGE_SOURCES）
+        packages: { builtin: ["deb.debian.org:80", "deb.debian.org:443", "pypi.org:443", "files.pythonhosted.org:443"] },
+        // 假服务录了“原文里写明的地址一新建就能访问”的那一段，按放行了算；包源表同样按有人读算
+        live: { statement: true, packages: true },
       });
     }
     if (!auth.startsWith("Bearer ") || !auth.slice(7).trim()) return err(401, "forbidden_op", "写操作须带 Authorization: Bearer <令牌>");
@@ -880,6 +882,23 @@ export function createMock(opts: { autoplayMs?: number } = {}) {
       const c = b.settings.caps;
       if (c.open_usd_milli > c.global_usd_milli) return err(400, "schema_error", "单任务硬顶超过全局硬顶");
       if (c.practice_usd_milli > c.open_usd_milli) return err(400, "schema_error", "练习上限超过单任务硬顶");
+      // 包源表：与 settings_hub._packages 同样的几条（形状、这台电脑自己、重复、至多 64 行）
+      const net = b.settings.net;
+      if (net !== undefined) {
+        const rows: unknown = net?.packages;
+        if (!Array.isArray(rows) || Object.keys(net).length !== 1 || rows.length > 64) return err(400, "schema_error", "net 是 {packages: [主机:端口, …]}，至多 64 行");
+        const seen = new Set<string>();
+        for (const [i, row] of rows.entries()) {
+          const m = typeof row === "string" ? /^([A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?):([1-9]\d{0,4})$/.exec(row) : null;
+          if (!m || Number(m[2]) > 65535) return err(400, "schema_error", `net.packages[${i}] 要写成 主机:端口：${JSON.stringify(row)}`);
+          const host = m[1].toLowerCase();
+          if (/^(localhost|host\.docker\.internal|gateway\.docker\.internal|0\.\S*|127\.\S*|169\.254\.\S*)$/.test(host) || host.endsWith(".localhost"))
+            return err(400, "schema_error", `net.packages[${i}] 是这台电脑自己或网关一律不放行的地址：${JSON.stringify(row)}`);
+          if (seen.has(`${host}:${m[2]}`)) return err(400, "schema_error", `net.packages[${i}] 重复：${host}:${m[2]}`);
+          seen.add(`${host}:${m[2]}`);
+        }
+        b.settings.net = { packages: [...seen] };
+      }
       settings = b.settings;
       settingsVersion += 1;
       settingsLog.push({ version: settingsVersion, from: cur, to: sha256(canonical(settings)), keys: ["*"], by: "human", ts: 1_763_500_000_000 + settingsVersion * 7_000 });
