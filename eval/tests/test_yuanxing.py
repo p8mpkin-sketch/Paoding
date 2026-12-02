@@ -230,7 +230,7 @@ def rig(tmp_path):
     proxy.serve()
 
     def make(stand_in=None, external=None):
-        # 外部地址用一个保留给文档的地址：从哪里都连不上，不靠测试机器的网络
+        # 外部地址用一个保留给文档的地址：容器里没有出站路由，一定连不上
         return yx.Prototype(
             proxy, ledger, IMAGE, tmp_path / "runs", stand_in=stand_in or {}, external=external or [("192.0.2.1", 443)]
         )
@@ -243,8 +243,12 @@ def rig(tmp_path):
 
 
 @needs_docker
-def test_the_stand_in_goes_through_the_whole_chain_and_ticks_what_a_container_can_show(rig, tmp_path):
+def test_the_stand_in_goes_through_the_whole_chain_and_ticks_what_a_container_can_show(rig, tmp_path, monkeypatch):
     make, snapshot, ledger = rig
+    # 「宿主自己连不上那个外部地址」这件事不靠测试机器的网络：装了全局代理的电脑上，连哪个地址都“连得上”。
+    # 这里把宿主这一头对那个地址的结果钉成连不上；容器里的探针、宿主对自己监听口的对照都照常真连。
+    real = yx.reach
+    monkeypatch.setattr(yx, "reach", lambda h, p, wait_s=3: h != "192.0.2.1" and real(h, p, wait_s))
     with make() as proto:
         record = yx.smoke(proto, "入口在哪里？", snapshot, model="m-登记的", timeout_s=120)
     assert record["refused"] == "" and len(record["runs"]) == 2
