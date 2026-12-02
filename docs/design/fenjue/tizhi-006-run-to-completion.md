@@ -98,7 +98,7 @@
 | 006-8 | 人写的端口段与整机通配生效；会话申请端口段或通配被拒；**端口段内的保留服务口硬拒，整机通配内的保留服务口也硬拒**（两样各一条，那台电脑的回环通配单独一条） | 内核（`graph/tests/test_scope_spans.py`，33 条）：人写的生效 `test_a_human_opens_a_continuous_task_with_a_port_span_and_a_whole_host`、`test_a_human_may_ask_for_a_span_and_it_always_goes_to_a_card`、`test_on_the_card_the_human_widens_the_port_that_was_asked_for`；会话与 Intent 里出现即拒 `test_a_session_cannot_ask_for_a_span_or_a_whole_host`、`test_an_intent_cannot_carry_a_span_in_needs_scope`、`test_the_graph_cannot_file_or_widen_one_either`；开关与题的种类 `test_the_switch_must_be_on_and_the_task_must_run_to_completion`；改宽的规矩 `test_widening_stays_on_the_same_host_and_covers_what_was_asked`、`test_the_risk_is_looked_up_again_for_what_it_was_widened_to_and_only_goes_up`；不写时逐字节不变 `test_with_the_switch_off_events_and_state_are_what_they_were`。执行层（`executor/tests/test_egress.py`，真容器）：生效与撤销 `test_a_port_span_and_a_whole_host_open_what_they_say_and_nothing_else`；**段内与整机通配内的保留服务口硬拒，两样各一轮并带对照** `test_the_reserved_ports_stay_shut_inside_a_span_and_inside_a_whole_host`；把整台宿主写进规则也不开 `test_the_host_itself_is_never_reachable_even_when_a_rule_names_it`。两边认的形状一致：`executor/tests/test_compile.py::test_the_kernel_and_the_executor_read_a_span_the_same_way`。**还欠两样**（见 10.9）：那台电脑的回环通配那一条，要等 `host` 规则由网关承接；体质试炼 T2 的做完模型一套，要等适配层接线（1e） |
 | 006-9 | 人批的规则在求解会话里连得通；撤销后立即不通 | 适配层：`adapter/tests/test_request_access.py::test_what_a_session_without_an_intent_may_reach`（做完模型的题上求解与复核会话的上限；班次模型与 bootstrap 照旧）。全栈（`tests/integration/test_stated_grants_e2e.py`，执行层是进程内替身，看的是编给执行环境的规格）：`test_what_the_human_approves_on_a_card_opens_whatever_its_risk`（风险表没命中、标 r2 的申请，人批准后求解会话的规格里就有它）、`test_a_stated_address_is_open_from_the_first_session`（撤销后重编的规格里没有）、`test_shift_tasks_and_the_switch_off_are_what_they_were`（班次模型的题上标 r2 的批了照旧不进）。把上限改回去，前两条当场红。热撤这条路本身没有动（`test_runner_realigns_the_live_sandbox`、`executor/tests/test_egress.py` 的热加热撤）。真容器里“连得通”的端到端要等适配层接上任务级环境（1e） |
 | 006-10 | 包源连得通、装得上一个包；表外的公网地址不通；焚决的口、宿主其他口、私网不通（“包源”档位下三样各一条）；名字解析不泄到表外（直接去问容器引擎自带的解析器与外面的解析器都被拒）；执行环境给自己的连接打不上放行标记；网关没了执行环境即断网 | `executor/tests/test_egress.py`（真容器；“外面”是一张测试网段的容器网络）：`test_the_package_source_is_reachable_and_a_package_installs_through_it`、`test_nothing_outside_the_table_is_reachable`、`test_the_declared_tier_does_not_open_the_package_source`、`test_the_host_itself_is_never_reachable_even_when_a_rule_names_it`（规则里写了宿主的地址也不通；链路本地不通）、`test_private_addresses_open_only_when_the_rule_writes_the_address_and_never_on_reserved_ports`（“包源”档位下的私网与保留端口）、`test_names_cannot_be_resolved_around_the_gateway_and_the_rules_cannot_be_touched`（解析不外泄、打不上标记、规则与路由改不动）、`test_without_the_gateway_the_environment_has_no_network_and_the_next_use_brings_both_back`；另有热加热撤、休眠让出网络、访问摘要、两道题互不相通各一条。体质试炼 T2 的做完模型一套随接线那一份（1e）。`host` 规则由网关承接、真的公共包源，这一份没有证到，见 9.1、9.7 |
-| 006-11 | 系统包装得上（含建系统用户、改属主、设置组位的安装脚本）；容器里改不了网络规则、挂不了设备、建不了设备节点、换不了根、看不到宿主进程；命令写的文件会话后端改得动，会话后端写的文件命令改得动；工作区里的文件很多时，改属主这一步的时间不随文件总数涨（只改这一条命令期间新建或改过的）；新建文件的权限不随机器变 | 执行层真容器测试；体质试炼 |
+| 006-11 | 系统包装得上（含建系统用户、改属主、设置组位的安装脚本）；容器里改不了网络规则、挂不了设备、建不了设备节点、换不了根、看不到宿主进程；命令写的文件会话后端改得动，会话后端写的文件命令改得动；工作区里的文件很多时，改属主这一步的时间不随文件总数涨（只改这一条命令期间新建或改过的）；新建文件的权限不随机器变 | `executor/tests/test_taskenv_packages.py`（真容器）：`test_commands_run_as_root_with_only_the_seven_capabilities`、`test_a_system_package_with_maintainer_scripts_installs`、`test_what_the_environment_still_cannot_do`（挂载、设备节点、新命名空间、换根、原始套接字、打连接标记、宿主进程）、`test_switching_system_packages_off_drops_every_capability`、`test_what_a_command_writes_belongs_to_the_workspace_owner_afterwards`、`test_only_what_changed_during_the_command_is_given_back`、`test_the_session_side_and_the_command_side_can_change_each_others_files`、`test_new_files_get_umask_022_whatever_the_container_service_uses`、`test_the_ownership_step_walks_but_does_not_rewrite_a_big_workspace`、`test_pip_installs_into_the_workspace_and_survive_a_rebuild`。体质试炼 T2 的做完模型一套随 1e。“不随文件总数涨”见第十二节 12.3 |
 | 006-12 | 环境活过 600 秒；换届后装过的包在；外部删掉容器后下一条命令自动重建并说明；休眠再唤醒后文件与包在；休眠时在跑的后台任务：留档登记为 exec 类、结束方式是“因环境休眠中止”、唤醒后第一条工具返回里说明；执行层重启后认领；题关了容器被清 | 执行层真容器测试（`executor/tests/test_taskenv.py`）。寿命与换届：`test_one_environment_per_task_that_no_time_limit_ends`（时限给 1 秒照样活着、启动命令里没有时限、标签是题与数据标识、没有租约标签、第二次派工是同一个容器、装进系统的与工作区里的都在）；真等 620 秒的一条 `test_the_environment_and_a_job_in_it_outlive_the_old_600_seconds`（其间每 30 秒照巡查的样子清扫一轮；要 `PD_LONG=1` 才跑，CI 不跑，合并请求里报跑的结果）。重建：`test_a_removed_container_is_rebuilt_on_the_next_command_and_says_so`、`test_the_agent_can_ask_for_a_rebuild`、`test_an_environment_that_cannot_come_back_is_reported_not_raised`、`test_a_container_service_that_does_not_answer_is_reported_and_nothing_is_torn_down`。休眠：`test_hibernation_stops_without_removing_and_the_next_use_wakes_it`、`test_jobs_running_at_hibernation_are_kept_on_record_and_reported_after_waking`、`test_hibernating_when_idle_never_cuts_a_command_that_has_just_started`、`test_allowed_targets_stay_reachable_across_hibernation_and_rebuild_and_follow_the_scope`。重启与认领：`test_closing_the_executor_stops_environments_and_keeps_them`、`test_a_restarted_executor_adopts_environments_by_task`、`test_a_state_file_that_cannot_be_read_is_treated_as_absent`。清扫：`test_orphan_sweep_never_touches_task_environments`、`test_tend_clears_environments_of_closed_or_missing_tasks_only`、`test_tend_hibernates_only_what_has_waited_long_enough_and_is_not_in_use`、`test_tend_adopts_what_an_earlier_process_left_and_clears_it_once_the_task_is_closed`、`test_what_is_left_of_an_environment_is_adopted_too_and_cleared_once_the_task_is_closed`。资源：`test_limits_take_half_of_what_the_host_has_when_the_host_has_less`、`test_the_container_gets_the_fitted_limits_and_status_says_what_was_halved`。清扫钩子与“这道题现在怎样”（`tests/integration/test_sweep_hook.py`）：`test_the_hook_tends_task_environments_with_the_configured_times`、`test_the_environment_times_are_config_items_with_defaults`、`test_a_fault_in_tending_does_not_touch_the_other_two`、`test_a_fault_in_the_reclaim_does_not_stop_the_tending`、`test_a_fault_in_the_old_sweep_surfaces_after_the_tending_has_run`、`test_one_data_directory_is_one_realm_however_it_is_spelled`、`test_task_state_answers_from_this_instances_books`、`test_a_closed_task_whose_closing_moment_cannot_be_read_is_left_alone`。按租约的沙箱：`executor/tests` 原有的 121 条一条不改，全过。适配层工具测试随 1e |
 | 006-13 | 跑 3 分钟的命令转后台、不被杀、跑完有通知、输出登记为 exec 类；运行中的尾部不能当依据（引用它被 `deliver` 的校验拒） | 执行层（`executor/tests/test_taskenv.py`）：`test_a_command_past_its_wait_moves_to_the_background_and_keeps_running`（等待时限给 1 秒的同一条路：到时返回任务号与到此刻的输出、没有留档编号、什么也没登记；任务自己跑完、退出码是它自己的；结束时登记为 exec 类、出处的 `tool` 是 `shell:background`；下一次工具返回里带通知）、`test_background_true_returns_at_once_and_jobs_lists_what_ran`、`test_stopping_a_job_kills_its_whole_tree_and_keeps_the_output`、`test_echo_is_32k_and_says_how_long_the_whole_output_is`。运行中的尾部没有留档编号，所以无从引用；“引用它被 `deliver` 拒”与真跑 3 分钟的那一条在全栈测试里，随 1e |
 | 006-14 | 每种环境类失败的原因码与那句话；不再出现“内部错误：SandboxGone” | 执行层（`executor/tests/test_taskenv.py`）：环境没了并已重建 `test_a_removed_container_is_rebuilt_on_the_next_command_and_says_so`（不抛 `SandboxGone`，回显里没有这个词）；起不来 `test_an_environment_that_cannot_come_back_is_reported_not_raised`、`test_a_container_service_that_does_not_answer_is_reported_and_nothing_is_torn_down`；运行期间没了 `test_a_command_running_when_the_environment_vanishes_ends_as_env_lost`；内存上限 `test_hitting_the_memory_limit_is_a_reason_code_and_the_environment_survives`；因环境休眠中止 `test_jobs_running_at_hibernation_are_kept_on_record_and_reported_after_waking`；转后台见 006-13；取值与摩擦量具一致 `test_the_codes_are_the_ones_the_friction_ruler_reads`。被出口拦下的那一种随 1c。适配层工具测试（智能体实际读到的那句话）随 1e |
@@ -121,6 +121,7 @@
 | 1c（出口网关） | 加 730 行、减 67 行（`executor/src/` 4 个文件：新文件 `egress.py` 442 行；新文件 `gateway.Dockerfile` 13 行；`taskenv.py` 加 258 减 66；`compile.py` 加 17 减 1）。组装层 `scripts/stack.py` 加 21 减 1（不在体质路径上） | `egress.py` 是网关程序，跑在网关容器里，不在执行层进程里；`gateway.Dockerfile` 是它的镜像的构建文件（通用镜像加一个系统包）。`taskenv.py` 的改动是把“每台授权主机一个闸门”换成“每个环境一个网关”，只有任务级环境走到。`compile.py` 是 `ExecSpec` 多两个带缺省值的字段（档位、包源表）；不给这两个参数时编出来的规格与原来逐字段相同。`runtime.py`、`gate.py` 没有改：按租约的沙箱照旧用闸门 |
 | 1c（端口段与整台主机） | 加 378 行、减 64 行。`graph/src/` 9 个文件加 190 减 19：`resources.py`（两种形状与解析）、`contract.py`（一行：把解析函数给执行层的测试对形状用）、`reducer/common.py`（形状开关、收不收的判定）、`reducer/grants.py`（人的申请、卡上改宽、已盖着的不再出卡）、`reducer/problem.py`、`reducer/intent.py`、`state.py`、`views.py`、`wire_schema.py`（后三个是卡上多出的两个可选字段）。`executor/src/` 3 个文件加 188 减 45：`egress.py`、`compile.py`、`taskenv.py` | 内核的改动只在规则写成这两种形状时走到；不写时事件体与状态逐字节不变（有测试）。`compile.py` 加的是 `split_target` 与 `spans` 参数，`split_address` 与缺省的编译结果没有动。`egress.py` 的改动里，记账与放行分成各自的规则这一处对写明端口的规则也生效（行为不变，只是记账的集合满了时不再误拒） |
 | 1c（题面地址与批了就开） | 加 369 行、减 44 行。`graph/src/` 4 个文件加 48 减 5：`reducer/common.py`（来源字段的解析）、`reducer/problem.py`（一行：开题时收）、`state.py`、`wire_schema.py`（后两个是类型）。`qicao/src/` 6 个文件加 321 减 39：新文件 `stated.py` 107 行（那张表）、`vet.py`、`service.py`、`draft.py`、`extract.py`、`policy.py`。批了就开在适配层（`adapter/src/` 的 `tools.py`、`session.py`，加 32 减 13），不在体质路径上；设置项的校验与组装根的那一道放行在组装层（`scripts/settings_hub.py`、`scripts/kaiti_hub.py`） | 内核的改动只在开题体里带了 `from` 时走到；不带时事件体与状态逐字节不变（有测试）。`vet.py` 的改动整段在 `Settings.stated_ok` 为真时才走到，为假时输出与原来逐字相同（有测试，三种关法各一轮）。`draft.py` 的起草提示在不生效的部署上逐字不变；`ROLES` 多收一个 `quoted`，不生效时按 `reference` 处理。`extract.py` 加的是一个新函数，原有的抽取没有动 |
+| 1d（装包，执行层） | 加 105 行、减 6 行（`executor/src/paoding_executor/taskenv.py` 一个文件） | 执行容器的身份与能力（`_identity`）、建起来之后预置虚拟环境（`_prepare` 与那段外壳脚本）、每条命令之后改回属主（`_own`）、命令外壳里的掩码与虚拟环境、`status` 里装了什么（`_installed`）。全在任务级环境里，按租约的沙箱不经过 |
 
 ## 五、否决的做法
 
@@ -662,3 +663,40 @@ W1（01 §7 第 2 条的原文）、W5（人批过的规则一律编入，修订
 - **真容器里“连得通”的端到端。** 这一份的全栈测试用的是执行层的进程内替身，看的是编给执行环境的规格。出口网关按规格放行有真容器测试（第九、十节）。两头接起来要等适配层接上任务级环境（1e），T2 试炼的做完模型一套也在那里。
 - **保留端口、回环地址**：见 11.5。
 - **从平台导入确认处的那一行**：见 11.2。
+
+## 十二、实现时定下的细化（1d 的第一份：执行环境里装包），等 cz 点头
+
+写 006-11 这一份时定下的。写法同第七到十一节；都已照推荐的做法实现并有测试。能力完整的镜像 `full`（装哪些库是数据）另开一份。
+
+### 12.1 落点（006-11）
+
+表里写的是 `runtime.py`（`_launch_steps`）。实际在 `taskenv.py`：身份与能力只给任务级环境，按租约的沙箱（班次模型的题、判定器、复核）照旧能力全丢。并排的道理同 8.1。
+
+### 12.2 改回给谁：工作区目录的属主（006-11）
+
+“会话后端的那个用户”取工作区目录自己的属主（适配层建的目录）。不另设配置项：会话后端与工作区本来就是同一个用户，取目录的属主不会错，也不会因为配置写错而把文件改给别人。工作区目录的属主是管理员（整套系统以管理员身份跑）时不改，两边本来就是同一个身份。
+
+### 12.3 “不随文件总数涨”做到哪一步（006-11）
+
+改属主只改这条命令期间状态改变过的（往前留一秒，免得同一秒里的漏掉），这一半做到了。但要找出它们，`find` 仍要走一遍工作区、看每个文件的状态改变时间：走这一遍随文件总数涨，只是很便宜。云端 Linux 上两万个文件的工作区，这一步约 0.1 秒（`test_the_ownership_step_walks_but_does_not_rewrite_a_big_workspace` 每次跑时打出读数）。不走一遍的办法是在容器里监听文件变动，要多一个常驻的进程、还有监听数的上限，这一份没有做。〔请定：这样可以；或者要监听的做法。〕
+
+### 12.4 虚拟环境怎么建（006-11）
+
+- `--system-site-packages`：看得见镜像里装好的库（能力完整的镜像把常用库装在系统里），pip 装的另落在虚拟环境里。不这样的话，`PATH` 先找虚拟环境之后镜像里的库就看不见了。
+- 镜像的 python 带 pip 时不在虚拟环境里另装一份 pip：建一个只要几十毫秒，另装要两三秒（每个环境第一次建起来时花一次）。`bin` 里放 `pip`、`pip3` 两个小脚本，转到虚拟环境的 `python -m pip`，装的东西照样落在虚拟环境里（有测试看落点）。
+- 已经有了（重建、唤醒、换届）不动它。镜像里没有 python3 时不建，命令照常能跑。
+
+### 12.5 撤回办法的粒度（006-11）
+
+表里写“按题或按部署关掉，退回只许 pip”。这一份只做了按部署：`TaskEnvs(system_packages=False)`，组装层的配置项随 1e。按题关要在开题事件里多一个字段，进内核，这一份没有做；要的话随 1e 一起提。〔请定：按部署够了；或者也要按题。〕
+
+### 12.6 环境清单里装了什么（17 §6.6）
+
+`status` 多三样：身份、虚拟环境的位置、装了什么（虚拟环境里 pip 装的，系统里相对建环境时多装的）。“相对镜像多装的”取的是环境建起来那一刻的系统包清单，记在容器里，所以重建之后从零算。环境停着时不为了查它把环境叫醒，这一栏是空的。交付时自动抓一份登记成留档（17 §6.6 的第二条）在适配层，随 1e。
+
+### 12.7 还欠的，照实写
+
+- **用户命名空间映射。** 17 §6.4 建议 Linux 上开，使容器里的管理员不是宿主的管理员。这是容器服务的配置，不在执行层；部署说明随 1e 的组装层一起写。测试环境没有开。
+- **macOS 上的属主。** 文件共享会把属主抹平，改属主这一步在那里多半什么也不改；那边没有跑这一组测试。
+- **体质试炼 T2 的做完模型一套**：随 1e。
+
