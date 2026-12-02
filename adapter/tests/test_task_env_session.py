@@ -98,14 +98,22 @@ class FakeEnvs:
         if job not in self.jobs_:
             raise NoSuchJob(f"没有后台任务 {job}")
         j = self.jobs_[job]
-        return {"job": job, "state": j["state"], "output": "ok", "final": j["state"] != "running"}
+        return {
+            "job": job,
+            "state": j["state"],
+            "ended_by": j.get("ended_by", ""),
+            "output": "ok",
+            "final": j["state"] != "running",
+        }
 
     def job_wait(self, pid, job, wait_s=120):
         self.finish(job)
         return self.job_tail(pid, job)
 
     def job_stop(self, pid, job):
-        self.jobs_[job]["state"] = "stopped"
+        self.calls.append({"stop": job})
+        if self.jobs_[job]["state"] == "running":
+            self.jobs_[job].update(state="exited", ended_by="stopped")
         return self.job_tail(pid, job)
 
     def status(self, pid):
@@ -232,6 +240,45 @@ def test_a_command_past_its_wait_moves_to_the_background_and_the_finish_comes_wi
         assert missing["code"] == "unknown_ref"
         assert old["code"] == "schema_error" and "timeout_s" in old["detail"]
         assert long["code"] == "schema_error"
+    finally:
+        rig.close()
+
+
+def test_a_successful_delivery_stops_what_is_still_running_in_the_background(tmp_path, upstream):  # noqa: F811
+    """13.3（cz 2026-12-02）：环境不归会话，交付之后后台任务还在改工作区，复核拷到的就不是交付那一刻的。
+    交付成功时先把还在跑的停掉，返回里说停了几个；已经跑完的不动；交付被拒的不停。"""
+    g, rig = make(tmp_path, upstream)
+    try:
+        lid = lease_solve(g)
+        rig.script(
+            [
+                {"tool": EXEC, "input": {"cmd": "slow watcher"}},
+                {"tool": EXEC, "input": {"cmd": "slow build"}},
+                {"tool": JOBS, "input": {"action": "wait", "job": "j_2", "wait_s": 5}},
+                {"tool": DELIVER, "input": {"outcome": "answered"}},  # 没有答案：内核拒，不停
+                {"tool": DELIVER, "input": {"outcome": "answered", "answer": "42"}},
+            ]
+        )
+        rec = rig.run(lid)
+        *_, refused, delivered = results(rec)
+        assert refused["ok"] is False and "jobs_stopped" not in refused
+        assert delivered["ok"] and delivered["jobs_stopped"] == 1
+        assert "还有 1 个后台任务在跑，已经停掉" in delivered["detail"]
+        assert rig.envs.jobs_["j_1"]["ended_by"] == "stopped"  # 在跑的那一个被停
+        assert "ended_by" not in rig.envs.jobs_["j_2"]  # 跑完了的不动
+        order = [c.get("stop") or c["cmd"] for c in rig.envs.calls][-2:]
+        assert order == ["j_1", MANIFEST_CMD]  # 先停，再抓环境清单：清单里是停下之后的环境（14.7）
+    finally:
+        rig.close()
+
+
+def test_a_delivery_with_nothing_running_says_none_were_stopped(tmp_path, upstream):  # noqa: F811
+    g, rig = make(tmp_path, upstream)
+    try:
+        lid = lease_solve(g)
+        rig.script([{"tool": DELIVER, "input": {"outcome": "answered", "answer": "42"}}])
+        (delivered,) = results(rig.run(lid))
+        assert delivered["jobs_stopped"] == 0 and "后台任务" not in delivered["detail"]
     finally:
         rig.close()
 

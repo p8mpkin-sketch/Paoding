@@ -20,7 +20,8 @@ ripgrep
 sqlite3
 # 网络排查（执行环境没有管网络的能力：这些只用来连、查，改不了网络）
 netcat-openbsd
-dnsutils
+# dig、nslookup。trixie 里 dnsutils 只是过渡用的名字，真包是这个
+bind9-dnsutils
 openssl
 # 编译密码学与数论的库要的头文件
 libgmp-dev

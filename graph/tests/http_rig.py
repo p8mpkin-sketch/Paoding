@@ -126,7 +126,15 @@ class Api:
                 "max_attempts": 3,
                 "accept": "judge",
             },
-            "scope": [{"resource": resource, "pattern": "*", "actions": ["read"], "risk": r} for r in risks],
+            "scope": [
+                {
+                    "resource": resource,
+                    "pattern": "svc.test:443" if resource == "net" else "*",
+                    "actions": ["read"],
+                    "risk": r,
+                }
+                for r in risks
+            ],
             "budget": {"usd_milli": usd_milli, "wall_s": 3600, "verify_share": 0.2, "bootstrap_share": 0.3},
             "env": {"base": "basic", "baseline_ref": "base@1"},
             "judges": ["exact_match", "replay"],

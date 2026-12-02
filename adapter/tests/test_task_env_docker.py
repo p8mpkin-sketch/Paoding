@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import time
 import uuid
 
 import pytest
@@ -80,6 +81,25 @@ def test_a_slow_command_goes_to_the_background_and_its_record_is_evidence(live):
     assert after["output"].strip() == "after" and after["artifact"]
     assert delivered["ok"] and rec.release["outcome"] == "done", rec.release
     assert {"mcp__paoding__jobs", "mcp__paoding__env"} <= set(init_tools(rec))
+
+
+def test_delivering_stops_a_background_job_before_it_changes_the_workspace(live):
+    """13.3：交付成功时，还在跑的后台任务被停掉，它不会在交付之后再改工作区；到停下为止的输出照常留档。"""
+    g, rig, te = live
+    rig.script(
+        [
+            {"tool": EXEC, "input": {"cmd": "echo started; sleep 8; echo late > late.txt", "background": True}},
+            {"tool": DELIVER, "input": {"outcome": "answered", "answer": "done"}},
+        ]
+    )
+    rec = rig.run(lease_solve(g))
+    bg, delivered = results(rec)
+    assert bg["job"] == "j_1" and delivered["ok"] and delivered["jobs_stopped"] == 1, delivered
+    (job,) = te.jobs("p1")
+    assert job["state"] != "running" and job["ended_by"] == "stopped" and job["artifact"], job
+    assert g.state["artifacts"][job["artifact"]]["class"] == "exec"  # 停掉不丢证据
+    time.sleep(10)  # 原来那条命令要写的时刻已经过了
+    assert not (rig.cfg.root / "tasks" / "p1" / "workspace" / "late.txt").exists()
 
 
 def test_what_the_agent_reads_when_the_environment_was_removed(live):

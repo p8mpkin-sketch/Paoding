@@ -112,7 +112,11 @@ describe("扩权卡：把申请的端口改宽", () => {
     const r = rig();
     const rid = asked(r);
     const c = await show(r, rid);
+    expect(c.querySelector("[data-widen-own]")).toBeNull();
+    fireEvent.click(mode(c, "span"));
+    expect(c.querySelector("[data-widen-own]")).toBeNull();
     fireEvent.click(mode(c, "all"));
+    expect(c.querySelector("[data-widen-own]")!.textContent).toBe("焚决自己的服务口不在内。"); // 批的是最宽的一种：这一句要看得见
     expect(c.querySelector("[data-widen-note]")!.textContent).toContain("将批成 svc.lab:*");
     fireEvent.click(approve(c));
     await waitFor(() => expect(c.querySelector("[data-done]")).not.toBeNull());

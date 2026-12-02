@@ -352,6 +352,39 @@ def test_inline_code_with_more_than_the_address_is_quoted_material():
     ]
 
 
+def test_inline_code_with_only_the_address_on_a_quote_line_is_still_quoted_material():
+    """行内代码里只有这一个地址：反引号只是排版，但它落在引用行里照样是引用材料。"""
+    _, v = raw("> 报错：连不上 `q1.lab:7000`\n去 a.lab:1 看看。")
+    assert [(r["value"], r["aside"], r["on"]) for r in v.stated] == [
+        ("q1.lab:7000", "quote", False),
+        ("a.lab:1", "", True),
+    ]
+
+
+def test_inline_code_with_only_the_address_inside_quotes_is_still_quoted_material():
+    """引号里还有别的话：是引用。引号里只有这段行内代码（连反引号算）：是在强调它，不算。"""
+    _, v = raw("同事说：“连 `q2.lab:7000` 超时了”。就是“`q3.lab:7000`”这个口。")
+    assert [(r["value"], r["aside"], r["on"]) for r in v.stated] == [
+        ("q2.lab:7000", "quote", False),
+        ("q3.lab:7000", "", True),
+    ]
+
+
+def test_inline_code_with_only_the_address_can_be_marked_quoted_by_the_draft():
+    """起草可以把只写了一个地址的行内代码区间指认为引用材料（抽取不给它单列地址区间，指认的是代码区间）。"""
+    text = "看这段日志 `q4.lab:7000`，去 a.lab:1 修。"
+    _, v = drafted(text, [("code", "q4.lab:7000", "quoted"), ("addr", "a.lab:1", "entry")])
+    assert [(r["value"], r["aside"], r["on"]) for r in v.stated] == [
+        ("q4.lab:7000", "quoted", False),
+        ("a.lab:1", "", True),
+    ]
+    e = extract(text, INTAKE.labels)
+    for role in ("entry", "reference"):  # 代码区间只能标 quoted
+        dd = {"title": "去看看", "goal_sentence": [e.of("sentence")[0].id], "check": {"form": "none"}}
+        with pytest.raises(DraftError, match="entries.span"):
+            parse_draft({**dd, "entries": [{"span": sid(e, "code"), "role": role}]}, e, "cheap")
+
+
 def test_the_same_address_twice_is_listed_once_preferring_the_plain_mention():
     text = "日志：“dial a.lab:1 timeout”。所以去 a.lab:1 看看，A.LAB:1 也是它。"
     e, v = raw(text)

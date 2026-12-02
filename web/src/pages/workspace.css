@@ -208,3 +208,5 @@
 .scope-widen label { display: block; margin: 0; }
 .scope-widen input[inputmode="numeric"] { width: 6.5em; margin: 0 2px; }
 .scope-widen p { margin: 2px 0 0; font-size: var(--fs-xs); }
+/* 选了整台主机：人批的是最宽的一种，这一句要看得见 */
+.scope-widen p.widen-own { margin: 0 0 2px 1.6em; font-size: var(--fs-sm); font-weight: 600; color: var(--ink); }

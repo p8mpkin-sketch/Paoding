@@ -20,7 +20,13 @@ on:
 
 jobs:
   image-full:
-    runs-on: ubuntu-latest
+    # 两种架构各建一遍、各验一遍：清单里的库在某一种架构上没有现成的轮子（要从源码编译）时，这里就红
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04-arm]
+    name: image-full (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
@@ -31,8 +37,8 @@ jobs:
         run: docker build -t paoding-gateway:1 - < executor/src/paoding_executor/gateway.Dockerfile
       - name: 建能力完整的镜像
         run: docker build -t paoding-full:1 scripts/images/full
-      - name: 镜像多大
-        run: docker image inspect -f '{{.Size}}' paoding-full:1 | awk '{printf "paoding-full:1 %.0f MB\n", $1/1048576}'
+      - name: 镜像多大、什么架构
+        run: docker image inspect -f '{{.Size}} {{.Architecture}}' paoding-full:1 | awk '{printf "paoding-full:1 %.0f MB %s\n", $1/1048576, $2}'
       - name: 在任务级环境里验它（镜像不在即失败）
         env:
           PD_IMAGE_FULL: required
