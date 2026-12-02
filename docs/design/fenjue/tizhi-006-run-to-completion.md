@@ -97,7 +97,7 @@
 | 006-7 | 原文里有的地址开题即在范围里、来源指到区间；原文里没有的不收；保留端口不开；起草不可用时按形状识别的结果相同。引用材料里的地址不进范围：两条识别路径各一条（起草标为引用的区间；引号里、代码块里的句子），人勾上的才进。按原话直开、经接口开题、从平台导入的题，开题后任务视图都带出“开题时即可访问”的地址与题面第几句，并与开题事件里的规则逐条一致 | `qicao` 单测；内核单测（视图）；全栈集成测试（开题即通）；网页测试（新建页一行与任务页一栏读同一份数据） |
 | 006-8 | 人写的端口段与整机通配生效；会话申请端口段或通配被拒；**端口段内的保留服务口硬拒，整机通配内的保留服务口也硬拒**（两样各一条，那台电脑的回环通配单独一条） | 内核单测；执行层真容器测试；体质试炼 T2 的做完模型一套 |
 | 006-9 | 人批的规则在求解会话里连得通；撤销后立即不通 | 全栈集成测试 |
-| 006-10 | 包源连得通、装得上一个包；表外的公网地址不通；焚决的口、宿主其他口、私网不通（“包源”档位下三样各一条）；名字解析不泄到表外（直接去问容器引擎自带的解析器与外面的解析器都被拒）；执行环境给自己的连接打不上放行标记；网关没了执行环境即断网 | 执行层真容器测试；体质试炼 T2 的做完模型一套 |
+| 006-10 | 包源连得通、装得上一个包；表外的公网地址不通；焚决的口、宿主其他口、私网不通（“包源”档位下三样各一条）；名字解析不泄到表外（直接去问容器引擎自带的解析器与外面的解析器都被拒）；执行环境给自己的连接打不上放行标记；网关没了执行环境即断网 | `executor/tests/test_egress.py`（真容器；“外面”是一张测试网段的容器网络）：`test_the_package_source_is_reachable_and_a_package_installs_through_it`、`test_nothing_outside_the_table_is_reachable`、`test_the_declared_tier_does_not_open_the_package_source`、`test_the_host_itself_is_never_reachable_even_when_a_rule_names_it`（规则里写了宿主的地址也不通；链路本地不通）、`test_private_addresses_open_only_when_the_rule_writes_the_address_and_never_on_reserved_ports`（“包源”档位下的私网与保留端口）、`test_names_cannot_be_resolved_around_the_gateway_and_the_rules_cannot_be_touched`（解析不外泄、打不上标记、规则与路由改不动）、`test_without_the_gateway_the_environment_has_no_network_and_the_next_use_brings_both_back`；另有热加热撤、休眠让出网络、访问摘要、两道题互不相通各一条。体质试炼 T2 的做完模型一套随接线那一份（1e）。`host` 规则由网关承接、真的公共包源，这一份没有证到，见 9.1、9.7 |
 | 006-11 | 系统包装得上（含建系统用户、改属主、设置组位的安装脚本）；容器里改不了网络规则、挂不了设备、建不了设备节点、换不了根、看不到宿主进程；命令写的文件会话后端改得动，会话后端写的文件命令改得动；工作区里的文件很多时，改属主这一步的时间不随文件总数涨（只改这一条命令期间新建或改过的）；新建文件的权限不随机器变 | 执行层真容器测试；体质试炼 |
 | 006-12 | 环境活过 600 秒；换届后装过的包在；外部删掉容器后下一条命令自动重建并说明；休眠再唤醒后文件与包在；休眠时在跑的后台任务：留档登记为 exec 类、结束方式是“因环境休眠中止”、唤醒后第一条工具返回里说明；执行层重启后认领；题关了容器被清 | 执行层真容器测试（`executor/tests/test_taskenv.py`）。寿命与换届：`test_one_environment_per_task_that_no_time_limit_ends`（时限给 1 秒照样活着、启动命令里没有时限、标签是题与数据标识、没有租约标签、第二次派工是同一个容器、装进系统的与工作区里的都在）；真等 620 秒的一条 `test_the_environment_and_a_job_in_it_outlive_the_old_600_seconds`（其间每 30 秒照巡查的样子清扫一轮；要 `PD_LONG=1` 才跑，CI 不跑，合并请求里报跑的结果）。重建：`test_a_removed_container_is_rebuilt_on_the_next_command_and_says_so`、`test_the_agent_can_ask_for_a_rebuild`、`test_an_environment_that_cannot_come_back_is_reported_not_raised`、`test_a_container_service_that_does_not_answer_is_reported_and_nothing_is_torn_down`。休眠：`test_hibernation_stops_without_removing_and_the_next_use_wakes_it`、`test_jobs_running_at_hibernation_are_kept_on_record_and_reported_after_waking`、`test_hibernating_when_idle_never_cuts_a_command_that_has_just_started`、`test_allowed_targets_stay_reachable_across_hibernation_and_rebuild_and_follow_the_scope`。重启与认领：`test_closing_the_executor_stops_environments_and_keeps_them`、`test_a_restarted_executor_adopts_environments_by_task`、`test_a_state_file_that_cannot_be_read_is_treated_as_absent`。清扫：`test_orphan_sweep_never_touches_task_environments`、`test_tend_clears_environments_of_closed_or_missing_tasks_only`、`test_tend_hibernates_only_what_has_waited_long_enough_and_is_not_in_use`、`test_tend_adopts_what_an_earlier_process_left_and_clears_it_once_the_task_is_closed`、`test_what_is_left_of_an_environment_is_adopted_too_and_cleared_once_the_task_is_closed`。资源：`test_limits_take_half_of_what_the_host_has_when_the_host_has_less`、`test_the_container_gets_the_fitted_limits_and_status_says_what_was_halved`。清扫钩子与“这道题现在怎样”（`tests/integration/test_sweep_hook.py`）：`test_the_hook_tends_task_environments_with_the_configured_times`、`test_the_environment_times_are_config_items_with_defaults`、`test_a_fault_in_tending_does_not_touch_the_other_two`、`test_a_fault_in_the_reclaim_does_not_stop_the_tending`、`test_a_fault_in_the_old_sweep_surfaces_after_the_tending_has_run`、`test_one_data_directory_is_one_realm_however_it_is_spelled`、`test_task_state_answers_from_this_instances_books`、`test_a_closed_task_whose_closing_moment_cannot_be_read_is_left_alone`。按租约的沙箱：`executor/tests` 原有的 121 条一条不改，全过。适配层工具测试随 1e |
 | 006-13 | 跑 3 分钟的命令转后台、不被杀、跑完有通知、输出登记为 exec 类；运行中的尾部不能当依据（引用它被 `deliver` 的校验拒） | 执行层（`executor/tests/test_taskenv.py`）：`test_a_command_past_its_wait_moves_to_the_background_and_keeps_running`（等待时限给 1 秒的同一条路：到时返回任务号与到此刻的输出、没有留档编号、什么也没登记；任务自己跑完、退出码是它自己的；结束时登记为 exec 类、出处的 `tool` 是 `shell:background`；下一次工具返回里带通知）、`test_background_true_returns_at_once_and_jobs_lists_what_ran`、`test_stopping_a_job_kills_its_whole_tree_and_keeps_the_output`、`test_echo_is_32k_and_says_how_long_the_whole_output_is`。运行中的尾部没有留档编号，所以无从引用；“引用它被 `deliver` 拒”与真跑 3 分钟的那一条在全栈测试里，随 1e |
@@ -118,6 +118,7 @@
 | --- | --- | --- |
 | 1a | 加 611 行、减 29 行（`graph/src/` 15 个文件里的 14 个，`watchdog/src/` 1 个）。其中审读之后为 token 一轨的追问加了 58 行、减 3 行（`reducer/deliver.py` 加 38 减 2，`wire_schema.py` 加 20 减 1，后者是线格式的类型） | `work.py` 约 200 行是做完模型的派生量（状态、余量、墙钟、等人的起点），整段只在带字段的题上走到；`wire_schema.py` 约 60 行是线格式的类型；新文件 `reducer/ask.py` 66 行；哮天犬 43 行 |
 | 1b | 加 1065 行、减 22 行（`executor/src/` 4 个文件：新文件 `taskenv.py` 924 行；`runtime.py` 加 26 减 20；`capture.py` 加 74 减 1；`contract.py` 加 41 减 1）。组装层 `scripts/stack.py` 加 54 减 4（不在体质路径上，列在这里是因为清扫钩子在它里面） | `taskenv.py` 整个文件只有任务级环境走到，按租约的沙箱不经过它。`runtime.py` 的改动是四样：`ExecResult` 多三个带缺省值的字段；闸门的启动允许不带租约标签、不带时限；孤儿清扫与退出时的清理跳过带题号的；空的租约号什么也不销毁。`capture.py` 的 `Follow` 是新加的类，原有的 `pump` 没动 |
+| 1c（出口网关） | 加 730 行、减 67 行（`executor/src/` 4 个文件：新文件 `egress.py` 442 行；新文件 `gateway.Dockerfile` 13 行；`taskenv.py` 加 258 减 66；`compile.py` 加 17 减 1）。组装层 `scripts/stack.py` 加 21 减 1（不在体质路径上） | `egress.py` 是网关程序，跑在网关容器里，不在执行层进程里；`gateway.Dockerfile` 是它的镜像的构建文件（通用镜像加一个系统包）。`taskenv.py` 的改动是把“每台授权主机一个闸门”换成“每个环境一个网关”，只有任务级环境走到。`compile.py` 是 `ExecSpec` 多两个带缺省值的字段（档位、包源表）；不给这两个参数时编出来的规格与原来逐字段相同。`runtime.py`、`gate.py` 没有改：按租约的沙箱照旧用闸门 |
 
 ## 五、否决的做法
 
@@ -326,3 +327,92 @@ W1（01 §7 第 2 条的原文）、W5（人批过的规则一律编入，修订
 - 休眠着的环境仍然占着它的网络。容器服务缺省的地址池只够约 30 张网络，开着没关的题多了会建不出新的。1c 重做网络时改成休眠让出、唤醒重建；在那之前没有一处在用任务级环境。
 - 容器里的身份、能力集、权限掩码、改属主都没有动，随 1d。
 - 起不来时“系统在重试”目前是每来一条命令试一次；会话层面的退避随 1e。
+
+## 九、实现时定下的细化（1c 的第一份：出口网关），等 cz 点头
+
+写出口网关这一份时定下的。写法同第七、八节；都已照推荐的做法实现并有测试。1c 的另外几行（006-7、006-8、006-9，以及设置层的包源表）在下一份。
+
+### 9.1 落点与这一份没做的（006-10）
+
+**落点。** 表里写的是 `runtime.py`、`gate.py`、`compile.py`。实际：网关程序是新文件 `egress.py`；接它的改动在 `taskenv.py`（1b 加的任务级环境）；`compile.py` 只加档位与包源表两个字段。`runtime.py` 与 `gate.py` 没有改：按租约的沙箱（班次模型的题、判官、复核）照旧是每台授权主机一个闸门。并排的道理同 8.1。
+
+**没做的三样，照实写：**
+
+- **`host` 规则由网关承接。** 17 §7.2 写的是“`host` 规则由同一个网关承接，通路照宿主回环的设计”。宿主回环的通路那一份还没有合入 `main`，这一份里宿主在网关眼里一律不放行（规则里写了也不放行）。等那一份合入后单接。
+- **设置层的包源表。** 执行层这一头做完了：`compile_spec(…, tier=, packages=)`，档位是 `declared` 时包源表不进规格。表放在设置里、设置页看得到改得了，在下一份。
+- **适配层用它。** 同 1b：产品里还没有一处在用任务级环境，接线在 1e。
+
+### 9.2 写名字的规则，名字解析到了私网地址：不放行（006-10）
+
+**问题。** 授权范围里的规则写的是名字（`example.org:443`）。名字指到哪里由名字的主人定。它要是指到私网里（宿主在局域网里的地址、路由器、内网的别的机器），放不放？
+
+**选项。**
+
+- a. **不放行。** 网关答“拒绝”，记一笔“某名字（解析到私网地址）”，被拦的那句话里写得出来。要访问私网里的服务，规则里直接写地址（`192.168.1.20:8080`），人批的就是那个地址。包源表里的名字不受这一条管：表是部署的人维护的，可以指向内网镜像。本机题目容器的名字也不受管（它们是点名的容器）。
+- b. 放行。人批了这个名字，它指到哪里都算。
+
+**推荐 a。**
+
+**不选 a 会怎样。** 选 b：一个公网上的名字，批的时候指着公网，之后改指 `192.168.x.x`，执行环境就连进了那台电脑所在的局域网。人批的时候看到的是名字，看不到它日后指向哪里。
+
+**代价。** 内网里用名字的服务（公司内网的 `git.corp:443`）要写地址才开。二期公网缺省放行时这条照旧（私网仍然缺省拒）。
+
+**证据。** `test_private_addresses_open_only_when_the_rule_writes_the_address_and_never_on_reserved_ports`。
+
+**改回去的代价。** 小：网关里一处判断。
+
+### 9.3 放行表里写了也不开的几样（006-10）
+
+表里写的是“焚决的口、宿主的其他口、私网与链路本地地址缺省拒”。实现时“缺省拒”分成了两层，第二层是我加的：
+
+- **缺省拒**（放行表里没有就不通）：一切。私网地址在规则里写明了就开（9.2）。
+- **写了也不开**：宿主本身（它在网关接着的每张网络上的地址、缺省路由的下一跳、容器服务给宿主起的名字解析出的地址）；链路本地（云上的元数据服务在这一段）；到私网地址的保留端口（焚决自己的服务口：图服务、端点代理、工具端点，由组装层在服务起来之后告诉执行层）。
+
+**为什么要第二层。** 第一层只挡得住“没批的”。授权范围里的规则可以来自会话的申请（人批），申请里写一个 `172.17.0.1:8000` 或宿主的局域网地址加焚决的口，卡上看着只是一个地址。宿主回环的设计里“保留端口硬拒”是同一个意思；这里把它落到网关的规则上，并且排在放行之前。
+
+**不这样会怎样。** 批错一张卡，执行环境就够得到焚决自己的服务口（图服务、端点代理、工具端点）。这些口各有令牌把着，但执行环境本来就不该连得到它们。在桌面版容器服务上这一层尤其要紧：那里容器经 `host.docker.internal` 够得到宿主只监听回环的服务。
+
+**证据。** `test_the_host_itself_is_never_reachable_even_when_a_rule_names_it`（宿主上监听全部接口的服务一个连接也没收到）、上一条的测试（保留端口）。
+
+**局限。** 保留端口只对私网地址硬拒。宿主要是有一个公网地址，并且焚决监听在全部接口上，经那个公网地址的保留端口挡不住（焚决缺省只监听回环）。
+
+### 9.4 只放 TCP；IPv6 全拒（006-10）
+
+**选项。** a. 只放 TCP，UDP 与 ICMP 不通，IPv6 的出站全拒，问 IPv6 地址的答“没有”；b. 放行的“地址 . 端口”TCP 与 UDP 都开。
+
+**推荐 a。** 包管理器、git、普通的网页访问都是 TCP。b 多开的是基于 UDP 的新式网页协议与各种隧道，名字解析也多一条绕开转发器的路。被拦的 UDP 照实告诉智能体：那句话里目的地带 `/udp`，并写明“这里只放行 TCP，申请也开不了”。
+
+**证据。** `test_nothing_outside_the_table_is_reachable` 的 UDP 那一段。
+
+**改回去的代价。** 小：规则里加一行，放行集合不用动。
+
+### 9.5 访问摘要与“被出口拦下”的口径（006-10、006-14）
+
+- **访问摘要 `touched`**：这条命令起步之后新建过的放行连接，记成 `net:<名字>:<端口>`。时刻由内核在连接新建的那一刻记下，“连一下就退出”的不会漏（1b 记下的闸门的那处老毛病，任务级环境这里没有了）。读出的时刻只会偏晚，偏的幅度是列一次集合的工夫，所以紧挨着的两条命令之间可能多记、不会漏记。
+- **`egress_denied`**：命令退出码非零，并且它运行期间出口拦过连接或名字。两样都要：被拦了但命令自己处理掉了（退出码为零）不算环境的事；命令失败了但出口没拦过任何东西，不往出口上赖。回显末尾的那句话列出被拦的地址，至多六处。那句话只在回显里，不进留档。
+- **记不到的**：命令运行期间网关没了，这一条的访问摘要取不到，记为空（出处的字段集合是内核定死的，没有地方写“不知道”）。那一条的结束方式本身是“环境没了”。
+
+**证据。** `test_what_a_command_touched_is_what_the_gateway_saw_not_what_the_command_says`、`test_nothing_outside_the_table_is_reachable`。
+
+### 9.6 网关的镜像（006-10）
+
+网关要 python3 与 `nft` 两样。闸门用的通用镜像里没有 `nft`，所以网关有自己的镜像：`executor/src/paoding_executor/gateway.Dockerfile`（通用镜像加一个系统包；与网关程序放在一起，算体质路径上的文件），标签 `paoding-gateway:1`，部署机上先建一次：`docker build -t paoding-gateway:1 - < executor/src/paoding_executor/gateway.Dockerfile`。CI 里每次建。网关程序本身不烤进镜像，仍由执行层经 `python3 -c` 传入（与闸门同一个做法），改程序不用重建镜像。
+
+**照实说的一处。** 云端这台机器够不到系统包源，建不了这个镜像。我本地跑测试用的是一个现成的、带这两样东西的镜像，打上了同一个标签；按构建文件建出来的那一个，是 CI 第一次跑的。
+
+### 9.7 没有在这里核到的
+
+- **真的公网。** 测试里的“外面”是一张容器网络，上面有我起的解析器、包源、表外站点。从真的公共包源装包、内容分发网络换地址，用的是与 `tests/verify16/` 核过的原型相同的机制，但这个实现本身没有对着公网跑过。要在够得到公网的机器上再核一次（接线之后的全栈测试里自然会走到）。
+- **那台电脑（桌面版容器服务）。** 只在 Linux 的容器服务上跑过。那边宿主是一台虚拟机，`host.docker.internal` 解析得出地址，这个地址是否如预期进了“写了也不开”的名单，要在那边看一眼：`test_the_host_itself_is_never_reachable_even_when_a_rule_names_it`。
+
+### 9.8 01 §3 的 T2 原文，这一份没有改
+
+17 §18 写的是：T2 的那一句在出口网关落地的这一份里改，“契约的原文要与 `main` 上实际执行的一致”。这一份合入后，`main` 上实际执行的仍然是零出站：出口网关在仓库里了，但没有一处在用（接线在 1e），新的那一句里“每条连接留账”要到二期的访问账才成立。照“与实际执行的一致”这个理由，我没有在这一份里改，建议挪到接线的那一份。你要它现在改，我补一个提交。
+
+### 9.9 不改规则、只是记下来的几处
+
+- 8.6 记的两条在这一份里解决了：休眠着的环境不再占网络（休眠时让出、唤醒时重建）；休眠与唤醒的先后固定为先停执行容器再停网关、先起网关再起执行容器。
+- 在跑的环境一个占一张网络，有本机容器之外的放行目标时再占一张。容器服务缺省的地址池约 30 张，同时在跑（不是休眠着）的环境因此有上限；部署给一张公用的出口网络（`TaskEnvs(wan=…)`）可以省掉第二张。组装层现在没有给。
+- 每条命令结束时多问网关一次（约一百毫秒），取访问摘要与被拦的记录。
+- 网关的记账留一小时：跑了一小时以上的命令，一小时前碰过、之后没再碰的地址不在它的访问摘要里。完整的访问账是二期（17 §7.5）。
+- 本机题目容器现在是真的直连（网关把它接进环境的网络，只放行规则写明的端口），不再经闸门转发。“目标没在听，连接却成功”的那处老毛病（执行层已知缺口 3）在任务级环境里没有了。

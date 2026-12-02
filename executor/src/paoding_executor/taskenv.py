@@ -12,8 +12,12 @@
   结束时登记为 exec 类，出处的 `tool` 记 `shell:background`。运行中读到的尾部不登记，不能当依据。
 - **环境类的失败给原因码与一句人话**（`ExecResult.ended_by`、`reason`、回显末尾的那一行），不再抛成内部错误。
 
+- **出站经出口网关**（17 §7.2；体质变更 006-10）：每个环境一个网关容器（`egress.py`）。执行容器不带自己的网络，
+  加入网关容器的网络命名空间；规则由网关装，执行容器没有改网络的能力。网关先于执行容器起；休眠先停执行容器
+  再停网关，唤醒反过来。网关没了执行容器就断网，下一次用到时连同执行容器一起重启。
+  休眠时把网络让出来（容器服务的地址池有限），唤醒时重建。
+
 本模块只管容器与采集。题现在怎样（关了没有、等人多久了）由组装层经 `tend` 的参数告诉它；执行层不读事件账。
-出站仍用现有的闸门（每台授权主机一个），寿命跟着环境；休眠时拆掉、唤醒时重起。
 """
 
 from __future__ import annotations
@@ -24,6 +28,8 @@ import logging
 import os
 import re
 import shlex
+import subprocess
+import tempfile
 import threading
 import time
 import uuid
@@ -33,7 +39,7 @@ from pathlib import Path
 from typing import Any
 
 from .capture import Capture, Follow
-from .compile import ExecSpec, Limits, ScopeError
+from .compile import CONNECT_ACTIONS, ExecSpec, Limits, ScopeError, split_address
 from .runtime import (
     CLEAN_S,
     LABEL,
@@ -44,8 +50,8 @@ from .runtime import (
     DockerExecutor,
     ExecResult,
     SandboxGone,
-    _by_host,
     _docker,
+    _drop_net,
     _oom_between,
     _teardown,
     _try,
@@ -63,6 +69,23 @@ ADOPT_EVERY_S = 30.0  # 清扫每轮都来，认领不必每轮都问容器服�
 STOP_S = 10  # 停容器的宽限；带初始进程的容器一般立刻就停
 JOBS_KEPT = 200  # 结束了的后台任务在表里留这么多条
 RUN_MARK = "PD_RUN"  # 每条命令带一个记号（环境变量），停后台任务时按它找进程
+GATEWAY_IMAGE = "paoding-gateway:1"  # 出口网关的镜像：要有 python3 与 nft（gateway.Dockerfile）
+GATEWAY_READY_S = 20.0
+RESOLV = "nameserver 127.0.0.1\noptions ndots:0\n"  # 执行容器的解析配置：只问网关里的转发器
+EGRESS_SOURCE = Path(__file__).with_name("egress.py").read_text(encoding="utf-8")
+# 经 docker exec 在网关容器里跑的小客户端：把一行请求交给网关的控制口，打印它的应答
+_CTL = (
+    "import socket,sys\n"
+    "s=socket.socket(socket.AF_UNIX);s.settimeout(10);s.connect('/run/pdgw.sock')\n"
+    "s.sendall(sys.argv[1].encode()+b'\\n')\n"
+    "b=b''\n"
+    "while not b.endswith(b'\\n'):\n"
+    "    c=s.recv(65536)\n"
+    "    if not c: break\n"
+    "    b+=c\n"
+    "sys.stdout.write(b.decode())\n"
+)
+_IPV4 = re.compile(r"\d{1,3}(?:\.\d{1,3}){3}")
 TASK_LIMITS = Limits(cpu=4.0, mem_mb=8192, pids=1024, wall_s=0)  # 设置层没给值时的缺省；wall_s 在任务级环境里不用
 LOG = logging.getLogger("executor.taskenv")
 
@@ -154,7 +177,13 @@ class TaskEnvs:
         realm: str,
         state_dir: str | Path | None = None,
         host: Callable[[], tuple[int, int]] | None = None,
+        gateway_image: str = GATEWAY_IMAGE,
+        wan: str | None = None,
+        resolvers: list[str] | None = None,
     ):
+        """gateway_image：出口网关的镜像。wan：网关够到外面用的那张网络；不给就每个环境自己建一张（`<sid>-out`，
+        只在有本机容器之外的目标时才建）。resolvers：网关向上游解析时问谁；不给就用容器服务配给它的。
+        后两项是给已经有专用出口网络的部署与测试用的。"""
         self.ex = ex
         self.realm = re.sub(r"[^A-Za-z0-9]", "", realm)[:16]
         if not self.realm:
@@ -163,6 +192,12 @@ class TaskEnvs:
         if self.state_dir:
             self.state_dir.mkdir(parents=True, exist_ok=True)
         self._host = host or _host_resources
+        self.gateway_image, self.wan, self.resolvers = gateway_image, wan, resolvers
+        self.reserved: tuple[int, ...] = ()  # 焚决自己的服务口（组装层起完服务之后填）：到私网地址的这些口硬拒
+        etc = self.state_dir or Path(tempfile.mkdtemp(prefix="pd-te-"))
+        self._resolv = etc / "resolv.conf"  # 所有环境共用一份，只读挂进执行容器
+        self._resolv.write_text(RESOLV, encoding="utf-8")
+        os.chmod(self._resolv, 0o644)
         self._envs: dict[str, _Env] = {}
         self._table = threading.Lock()
         self._clock = time.monotonic
@@ -194,14 +229,16 @@ class TaskEnvs:
         return env
 
     @staticmethod
-    def _state(sid: str) -> str:
-        """running | stopped | missing | unknown（容器服务没答）。"""
-        p = _try("inspect", "--type", "container", "--format", "{{.State.Status}}", sid, timeout=LIST_S)
+    def _states(*names: str) -> list[str]:
+        """各个容器的状态，一次问完：running | stopped | missing | unknown（容器服务没答）。"""
+        p = _try("inspect", "--type", "container", "--format", "{{.Name}} {{.State.Status}}", *names, timeout=LIST_S)
         if p is None:
-            return "unknown"
-        if p.returncode != 0:
-            return "missing"
-        return "running" if p.stdout.decode().strip() == "running" else "stopped"
+            return ["unknown"] * len(names)
+        got = dict(line.lstrip("/").split(" ", 1) for line in p.stdout.decode().splitlines() if " " in line)
+        return ["missing" if n not in got else "running" if got[n] == "running" else "stopped" for n in names]
+
+    def _state(self, sid: str) -> str:
+        return self._states(sid)[0]
 
     # ---------- 状态文件 ----------
 
@@ -289,17 +326,15 @@ class TaskEnvs:
     def _bring_up(self, env: _Env) -> str:
         """调用方拿着 env.lock，env.spec 已有。容器服务没答、建不起来都照常抛出。"""
         assert env.spec is not None
-        state = self._state(env.sid)
-        if state == "unknown":
+        sid = env.sid
+        state, gate = self._both(env)
+        if "unknown" in (state, gate):
             raise RuntimeError("容器服务没有应答")
-        if state == "running":
-            if env.sid in self.ex._live:
-                self.ex.reconcile(env.sid, env.spec)
-                return "running"
-            self._wire(env)
-            return "adopted"
-        if state == "stopped" and _docker("start", env.sid, check=False).returncode == 0:
-            self._wire(env)
+        if state == "running" and gate == "running":
+            known = sid in self.ex._live
+            self._sync(env)
+            return "running" if known else "adopted"
+        if state != "missing" and gate != "missing" and self._wake(env, state == "running"):
             return "woke"
         first = env.created_at == 0
         self._create(env)
@@ -310,16 +345,58 @@ class TaskEnvs:
             self._save(env)
         return "rebuilt"
 
+    def _both(self, env: _Env) -> tuple[str, str]:
+        """(执行容器的状态, 网关的状态)，一次问完。"""
+        a, b = self._states(env.sid, f"{env.sid}-gw")
+        return a, b
+
     def _create(self, env: _Env) -> None:
-        """从镜像起一个新的。先把这个名字名下的残留（半成品、停着的旧容器、网络）拆干净；失败时同样拆干净再抛。"""
+        """从镜像起一个新的：先网关，后执行容器。先把这个名字名下的残留（半成品、停着的旧容器、网络）拆干净；
+        失败时同样拆干净再抛。"""
         spec = env.spec
         assert spec is not None
-        sid, lim = env.sid, spec.limits
+        sid, gw, lim = env.sid, f"{env.sid}-gw", spec.limits
         self.ex._live.pop(sid, None)
         _teardown(sid)
         labels = self._labels(env)
         try:
             self.ex._network(f"{sid}-net", labels)
+            cfg = {} if self.resolvers is None else {"resolvers": self.resolvers}
+            _docker(
+                "run",
+                "-d",
+                "--name",
+                gw,
+                *labels,
+                "--label",
+                f"{ROLE}=gate",
+                "--network",
+                f"{sid}-net",
+                "--cap-drop",
+                "ALL",
+                "--cap-add",
+                "NET_ADMIN",  # 装规则、给自己的连接打标记要它；只有网关有
+                "--security-opt",
+                "no-new-privileges",
+                "--read-only",
+                "--tmpfs",
+                "/run",
+                "--pids-limit",
+                "256",
+                "--memory",
+                "128m",
+                "--stop-timeout",
+                "1",
+                self.gateway_image,
+                "python3",
+                "-u",
+                "-c",
+                EGRESS_SOURCE,
+                "serve",
+                json.dumps(cfg, sort_keys=True),
+            )
+            self._gateway_ready(gw)
+            self._sync(env)
             _docker(
                 "run",
                 "-d",
@@ -330,7 +407,7 @@ class TaskEnvs:
                 "--label",
                 f"{ROLE}=sandbox",
                 "--network",
-                f"{sid}-net",
+                f"container:{gw}",  # 没有自己的网络：用网关的，出站全经网关的规则
                 "--cap-drop",
                 "ALL",
                 "--security-opt",
@@ -346,11 +423,11 @@ class TaskEnvs:
                 "-w",
                 "/workspace",
                 *bind_args(spec.workspace, "/workspace"),
+                *bind_args(self._resolv, "/etc/resolv.conf", readonly=True),
                 spec.image,
                 "sleep",
                 "infinity",  # 寿命不由任何时限定：活到被停、被删
             )
-            self._wire(env)
         except BaseException:
             self.ex._live.pop(sid, None)
             _teardown(sid)
@@ -360,50 +437,148 @@ class TaskEnvs:
             with env.book:
                 self._save(env)
 
-    def _wire(self, env: _Env) -> None:
-        """容器在跑了：把出站闸门重起一遍（容器停过之后地址可能变，闸门只认它的源地址），登记进执行器的在册表。"""
+    def _wake(self, env: _Env, sandbox_up: bool) -> bool:
+        """两个容器都还在、但不都在跑：休眠着（都停了），或者网关没了而执行容器还在跑。先起网关，再起执行容器。
+        起不来返回 False，调用方就重建。sandbox_up：执行容器还在跑（它已经断网了），先把它停下。"""
+        sid, gw = env.sid, f"{env.sid}-gw"
+        if sandbox_up:
+            runs = self._halt_runs(env, "env_lost")
+            _try("stop", "-t", str(STOP_S), sid, timeout=STOP_S + CLEAN_S)
+            self._settle_runs(runs)
+        try:
+            _try("stop", "-t", "1", gw, timeout=CLEAN_S)
+            self._drop_nets(env)
+            self.ex._network(f"{sid}-net", self._labels(env))
+            _docker("network", "connect", f"{sid}-net", gw)
+            _docker("start", gw)
+            self._gateway_ready(gw)
+            self._sync(env)
+            _docker("start", sid)
+        except (subprocess.SubprocessError, RuntimeError, OSError) as e:
+            LOG.warning("任务级环境 %s 启动不回来（%s），改为重建", sid, type(e).__name__)
+            return False
+        return True
+
+    def _gateway_ready(self, gw: str) -> None:
+        end = time.monotonic() + GATEWAY_READY_S
+        while not (self._ctl(gw, {"op": "ping"}) or {}).get("ok"):
+            if time.monotonic() > end or self._state(gw) != "running":
+                tail = _try("logs", "--tail", "5", gw, timeout=LIST_S)
+                said = (tail.stdout + tail.stderr).decode("utf-8", "replace")[-300:] if tail is not None else ""
+                raise RuntimeError(f"出口网关没有起来：{said.strip() or '没有输出'}")
+            time.sleep(0.2)
+
+    @staticmethod
+    def _ctl(gw: str, req: dict[str, Any]) -> dict[str, Any] | None:
+        """问网关的控制口。没问到（容器不在、超时、应答不成形）返回 None。"""
+        p = _try("exec", gw, "python3", "-c", _CTL, json.dumps(req, ensure_ascii=False), timeout=15)
+        if p is None or p.returncode != 0:
+            return None
+        try:
+            out = json.loads(p.stdout)
+        except ValueError:
+            return None
+        return out if isinstance(out, dict) else None
+
+    def _plan(self, spec: ExecSpec) -> dict[str, Any]:
+        """这份授权编出来的放行表：名字 → 端口、其中哪些是本机题目容器、写明地址的、要不要够到外面的那张网络。"""
+        hosts: dict[str, set[int]] = {}
+        rules = spec.egress_rules or tuple((addr, ("connect",)) for addr in spec.egress_allow)
+        for addr, actions in rules:
+            if CONNECT_ACTIONS & set(actions):  # 只写了别的动作的规则不开通路
+                host, port = split_address(addr)
+                hosts.setdefault(host.lower(), set()).add(port)
+        local = sorted(
+            h
+            for h in hosts
+            if not _IPV4.fullmatch(h) and _docker("inspect", "--type", "container", h, check=False).returncode == 0
+        )
+        packages = set()
+        for addr in spec.packages:  # 包源：一律按外面的名字解析，不当本机容器
+            host, port = split_address(addr)
+            hosts.setdefault(host.lower(), set()).add(port)
+            packages.add(host.lower())
+        static = sorted([h, p] for h, ports in hosts.items() if _IPV4.fullmatch(h) for p in ports)
+        names = {h: sorted(ports) for h, ports in sorted(hosts.items()) if not _IPV4.fullmatch(h)}
+        return {
+            "names": names,
+            "local": sorted(set(local) - packages),
+            "static": static,
+            "packages": sorted(h for h in packages if not _IPV4.fullmatch(h)),
+            "routed": bool(static or set(names) - (set(local) - packages)),
+        }
+
+    def _sync(self, env: _Env) -> None:
+        """网关在跑：把网络与放行表对齐到 env.spec，登记进执行器的在册表。范围加了、撤了都走这里，不动执行容器。"""
         spec = env.spec
         assert spec is not None
-        sid, labels = env.sid, self._labels(env)
-        net, up, hosts = f"{sid}-net", f"{sid}-up-net", _by_host(spec)
-        self._drop_gates(sid)
-        if hosts:
-            if _docker("network", "inspect", up, check=False).returncode != 0:
-                self.ex._network(up, labels)
-            for host in hosts:
-                if _docker("inspect", "--type", "container", host, check=False).returncode != 0:
-                    raise ScopeError(f"M0 只支持本机题目容器作为出站目标：{host!r} 不是容器")
-                _docker("network", "connect", "--alias", host, up, host, check=False)  # 已经接着的不算错
-        gate_of = self.ex._start_gates(sid, net, up, hosts, labels, "", None, fresh=True)
+        sid, gw, net = env.sid, f"{env.sid}-gw", f"{env.sid}-net"
+        plan = self._plan(spec)
+        was = self.ex._live.get(sid, {})
+        for host in plan["local"]:
+            _docker("network", "connect", "--alias", host, net, host, check=False)  # 已经接着的不算错
+        for host in set(was.get("local", [])) - set(plan["local"]):
+            _try("network", "disconnect", "-f", net, host, timeout=CLEAN_S)
+        out = self.wan or f"{sid}-out"
+        attached = self._attached(gw)
+        if plan["routed"] and out not in attached:
+            if self.wan is None and _docker("network", "inspect", out, check=False).returncode != 0:
+                _docker("network", "create", *self._labels(env), out)
+            _docker("network", "connect", out, gw)
+        elif not plan["routed"] and out in attached:
+            _try("network", "disconnect", "-f", out, gw, timeout=CLEAN_S)
+            if self.wan is None:
+                _drop_net(out, CLEAN_S)
+        req = {
+            "op": "set",
+            "private_ok": plan["packages"],
+            "reserved": list(self.reserved),
+            "hosts": self._host_side(gw),
+        }
+        ans = self._ctl(gw, {**req, **{k: plan[k] for k in ("names", "local", "static")}})
+        if not (ans or {}).get("ok"):
+            raise RuntimeError(f"出口网关没有收下放行表：{ans}")
         self.ex._live[sid] = {
             "spec": spec,
             "net": net,
-            "up": up if hosts else None,
-            "targets": sorted(hosts),
-            "gate_of": gate_of,
-            "gates": [gate_of[h] for h in sorted(gate_of)],
+            "up": None,
+            "targets": sorted(f"{h}:{p}" for h, ports in plan["names"].items() for p in ports)
+            + sorted(f"{h}:{p}" for h, p in plan["static"]),
+            "local": plan["local"],
+            "gate_of": {},
+            "gates": [],
+            "gateway": gw,
             "lease": "",
             "mounted": True,
-            "labels": labels,
+            "labels": self._labels(env),
             "deadline": None,
             "task": env.pid,
         }
 
     @staticmethod
-    def _drop_gates(sid: str) -> None:
-        p = _try(
-            "ps",
-            "-a",
-            "--filter",
-            f"label={LABEL}={sid}",
-            "--filter",
-            f"label={ROLE}=gate",
-            "--format",
-            "{{.Names}}",
-            timeout=LIST_S,
-        )
-        for gate in p.stdout.decode().split() if p is not None and p.returncode == 0 else []:
-            _try("rm", "-f", "-v", gate, timeout=CLEAN_S)
+    def _attached(name: str) -> set[str]:
+        fmt = "{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}"
+        p = _docker("inspect", "--type", "container", "--format", fmt, name, check=False)
+        return set(p.stdout.decode().split()) if p.returncode == 0 else set()
+
+    def _host_side(self, gw: str) -> list[str]:
+        """网关接着的每张网络在宿主那一头的地址。缺省路由上的那一个网关自己认得出，其余的认不出，
+        所以由这里告诉它：这些地址一律不放行，规则里写了也不放行。"""
+        nets = sorted(self._attached(gw))
+        if not nets:
+            return []
+        p = _docker("network", "inspect", "--format", "{{range .IPAM.Config}}{{.Gateway}} {{end}}", *nets, check=False)
+        return sorted({x for x in p.stdout.decode().split() if _IPV4.fullmatch(x)})
+
+    def _drop_nets(self, env: _Env) -> None:
+        """把这个环境自己的网络让出来（网关已经停了）：先把网关从上面摘下来，再删。目标容器只摘网，不删。
+        容器服务的地址池只够建几十张网络：休眠着的环境不该占着。"""
+        gw = f"{env.sid}-gw"
+        for net in sorted(self._attached(gw)):
+            _try("network", "disconnect", "-f", net, gw, timeout=CLEAN_S)
+        for net in (f"{env.sid}-net", f"{env.sid}-out"):
+            if _docker("network", "inspect", net, check=False).returncode == 0:
+                _drop_net(net, CLEAN_S)
 
     def _halt_runs(self, env: _Env, why: str) -> list[_Run]:
         """环境要停、要重建、要销毁之前：给在跑的命令记下是因为什么停的。返回它们，调用方停了容器之后再等它们收尾。"""
@@ -436,10 +611,11 @@ class TaskEnvs:
             if (if_idle and env.waiters) or self._state(env.sid) != "running":
                 return None
             runs = self._halt_runs(env, "hibernated")
-            _try("stop", "-t", str(STOP_S), env.sid, timeout=STOP_S + CLEAN_S)  # 先停执行环境，再拆出口
-            self._drop_gates(env.sid)
+            _try("stop", "-t", str(STOP_S), env.sid, timeout=STOP_S + CLEAN_S)  # 先停执行环境，再停网关
+            self._settle_runs(runs)  # 命令收尾时还要问网关这一段访问过哪里：网关在它之后停
+            _try("stop", "-t", "1", f"{env.sid}-gw", timeout=CLEAN_S)
+            self._drop_nets(env)
             self.ex._live.pop(env.sid, None)
-            self._settle_runs(runs)
             jobs = sorted((r.job for r in runs if r.job), key=_job_no)
             with env.book:
                 env.hibernations += 1
@@ -464,9 +640,10 @@ class TaskEnvs:
         env = self._env(pid)
         with env.lock:
             runs = self._halt_runs(env, "rebuilt")
+            _try("stop", "-t", str(STOP_S), env.sid, timeout=STOP_S + CLEAN_S)
+            self._settle_runs(runs)
             self.ex._live.pop(env.sid, None)
             _teardown(env.sid)
-            self._settle_runs(runs)
             self._create(env)
             env.rebuilds += 1
             env.failures = 0
@@ -482,9 +659,11 @@ class TaskEnvs:
             env = _Env(pid, self.sid_of(pid), self._clock())
         with env.lock:
             runs = self._halt_runs(env, "stopped")
+            if runs:
+                _try("stop", "-t", str(STOP_S), env.sid, timeout=STOP_S + CLEAN_S)
+                self._settle_runs(runs)
             self.ex._live.pop(env.sid, None)
             _teardown(env.sid)
-            self._settle_runs(runs)
             f = self._file(env)
             if f is not None:
                 f.unlink(missing_ok=True)
@@ -638,8 +817,7 @@ class TaskEnvs:
 
     def _ready(self, env: _Env) -> ExecResult | None:
         """调用方拿着 env.lock。环境能用返回 None（停着的会启动回来）；不在了就重建，返回“这条没执行”的结果。"""
-        state = self._state(env.sid)
-        if state == "running" and env.sid in self.ex._live:
+        if self._both(env) == ("running", "running") and env.sid in self.ex._live:
             return None
         try:
             how = self._bring_up(env)
@@ -706,7 +884,20 @@ class TaskEnvs:
                 text += "\n[执行层：执行环境在这条命令运行期间没了，命令没有跑完]"
             elif ended_by == "hibernated":
                 text += "\n[执行层：因环境休眠中止]"
-            info = self.ex._live.get(env.sid)
+            net = self._ctl(f"{env.sid}-gw", {"op": "seen", "since": run.started_ms}) or {}
+            blocked = [*net.get("denied_names", []), *net.get("denied", [])]
+            if ended_by == "exit" and code != 0 and blocked:  # 命令没成，而这段时间里出口拦过连接
+                reason = "egress_denied"
+                more = f" 等 {len(blocked)} 处" if len(blocked) > 6 else ""
+                udp = (
+                    "带 /udp 的是 UDP：这里只放行 TCP，申请也开不了，换成 TCP 的办法。"
+                    if "/udp" in "".join(blocked[:6])
+                    else ""
+                )
+                text += (
+                    f"\n[执行层：这条命令运行期间有连接被出口拦下：{'、'.join(blocked[:6])}{more}。"
+                    f"它们不在可以访问的范围里；要用，先申请访问，写明地址与端口。{udp}]"
+                )
             tool = ":".join(
                 ["shell", *(["background"] if job else []), *(["hibernated"] if end_as == "hibernated" else [])]
             )
@@ -718,7 +909,7 @@ class TaskEnvs:
                 "command": run.cmd,
                 "cwd": run.cwd,
                 "exit_code": code,
-                "touched": self.ex._touched(info, run.started_ms, int(time.time() * 1000)) if info else [],
+                "touched": [f"net:{x}" for x in net.get("allowed", [])],
                 "started_at": run.started_ms,
                 "ended_at": int(ended_s * 1000),
                 "truncated": cut,
@@ -866,7 +1057,8 @@ class TaskEnvs:
             "rebuilds": env.rebuilds,
             "jobs": self.jobs(pid),
             "limits": {"cpu": lim.cpu, "mem_mb": lim.mem_mb, "pids": lim.pids, "halved": list(env.halved)},
-            "targets": sorted(_by_host(spec)),
+            "tier": spec.tier,
+            "targets": list(self.ex._live.get(env.sid, {}).get("targets", [])),
         }
 
 

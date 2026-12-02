@@ -182,3 +182,16 @@ def test_a_closed_task_whose_closing_moment_cannot_be_read_is_left_alone(rig, gr
     assert graph.submit("tok-human", "p1", "close", [{"op": "close_problem", "body": {}}])["ok"]
     me = SimpleNamespace(graph=SimpleNamespace(state=graph.state, events=lambda *a, **k: []), _close_ts={})
     assert Stack._task_state(me, "p1") is None  # 不知道关了多久：这一轮不碰
+
+
+def test_the_stacks_own_ports_reach_the_task_environments_and_the_gateway_image_is_a_config_item(tmp_path):
+    """出口网关对“到私网地址的、焚决自己的服务口”硬拒：这几个口由组装层在服务起来之后告诉任务级环境那一层。"""
+    envs = SimpleNamespace(reserved=())
+    me = SimpleNamespace(taskenvs=envs)
+    Stack._own_ports(me, 40123, 40124)  # 端点代理与工具端点先起
+    Stack._own_ports(me, 8000, 40123)  # 图服务后起；重复的只记一次
+    assert envs.reserved == (8000, 40123, 40124)
+    Stack._own_ports(SimpleNamespace(taskenvs=None), 1)  # 没有执行层：什么也不做
+    assert StackConfig.load(tmp_path).gateway_image == ""  # 缺省：执行层自己的那个
+    (tmp_path / "config.yaml").write_text("executor:\n  kind: docker\n  gateway_image: mirror.local/gw:2\n")
+    assert StackConfig.load(tmp_path).gateway_image == "mirror.local/gw:2"

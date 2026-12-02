@@ -18,6 +18,7 @@ class ScopeError(ValueError):
 
 
 RISK_RANK = {"r0": 0, "r1": 1, "r2": 2}
+TIERS = ("declared", "packages")
 
 
 @dataclass(frozen=True)
@@ -87,6 +88,10 @@ class ExecSpec:
     credentials: tuple[Any, ...] = ()
     limits: Limits = field(default_factory=Limits)
     egress_rules: tuple[Any, ...] = ()  # ((host:port, (动作…)), …)：闸门据此逐端口执行；同一地址的动作取并集
+    # 出站的档位（执行模型重做 17 §7.1），只有任务级环境的出口网关读它：declared 只放授权范围里写明的地址；
+    # packages 另放包源。包源是设置层的一张表（host:port），随档位抄进来；档位是 declared 时这里是空的
+    tier: str = "declared"
+    packages: tuple[str, ...] = ()
 
 
 def compile_spec(
@@ -99,13 +104,22 @@ def compile_spec(
     limits: Limits = Limits(),
     kinds: dict[str, ResourceKind] = RESOURCE_KINDS,
     only: Collection[int] | None = None,
+    tier: str = "declared",
+    packages: Sequence[str] = (),
 ) -> ExecSpec:
     """ceiling：所服务 Intent 的 risk（Bootstrap 取 r0；判官容器取被判对象的风险但不超过 r1）。
 
     only：Intent 的 `touches` 里的规则下标（v1.5 增量 11）。这份集合已在图服务 add_intent 的同一处
-    校验过（只许收窄，规格第 52 条），这里只消费、不另查；给了就只编译这些规则，None 表示未声明。"""
+    校验过（只许收窄，规格第 52 条），这里只消费、不另查；给了就只编译这些规则，None 表示未声明。
+
+    tier、packages：出站的档位与包源表（17 §7.1）。档位是 declared 时包源不编入，给了也不编。
+    包源不是授权范围里的规则，不经风险上限这一道：它是设置层的人维护的表，档位由开题时的配置定。"""
     if ceiling not in RISK_RANK:
         raise ScopeError(f"上限非法：{ceiling}")
+    if tier not in TIERS:
+        raise ScopeError(f"出站档位非法：{tier!r}")
+    for addr in packages:
+        split_address(addr)
     egress: list[str] = []
     creds: list[str] = []
     rules: dict[str, set[str]] = {}
@@ -135,4 +149,6 @@ def compile_spec(
         credentials=tuple(sorted(set(creds))),
         limits=limits,
         egress_rules=tuple((p, tuple(sorted(a))) for p, a in sorted(rules.items())),
+        tier=tier,
+        packages=tuple(sorted({str(a) for a in packages})) if tier == "packages" else (),
     )
