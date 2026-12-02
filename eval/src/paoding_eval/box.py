@@ -22,12 +22,11 @@ import os
 import shutil
 import subprocess
 import sys
-import tempfile
 import uuid
 from pathlib import Path
 from typing import Any
 
-from paoding_adapter.contract import PROXY_PORT, RELAY_ALIAS, RELAY_SCRIPT, UnixBridge
+from paoding_adapter.contract import PROXY_PORT, RELAY_ALIAS, RELAY_SCRIPT, UnixBridge, short_dir
 from paoding_executor.contract import DockerExecutor, Limits, compile_spec, gate_log
 
 LABEL, OWNER, ROLE = "paoding.sandbox", "paoding.owner", "paoding.role"
@@ -46,13 +45,6 @@ def _docker(*args: str, check: bool = True, timeout: float = 120) -> subprocess.
 
 def default_transport() -> str:
     return "tcp" if sys.platform == "darwin" else "unix"
-
-
-def short_dir(prefix: str) -> Path:
-    """给 Unix 套接字用的临时目录，建在 /tmp 下。套接字的路径有长度上限（macOS 上一百字节出头），而系统临时目录
-    在 macOS 上本身就有五十来个字节，再加目录名与文件名就在上限边上。/tmp 用不了时才退回系统临时目录。"""
-    base = "/tmp" if os.path.isdir("/tmp") and os.access("/tmp", os.W_OK | os.X_OK) else None
-    return Path(tempfile.mkdtemp(prefix=prefix, dir=base))
 
 
 class BaselineBox:
