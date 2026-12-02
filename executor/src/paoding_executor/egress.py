@@ -129,7 +129,7 @@ _local: set[str] = set()  # 其中是本机题目容器的（问容器引擎自�
 _private_ok: set[str] = set()  # 其中可以解析到私网地址的（包源表里的名字）
 _static: set[tuple[str, int, int]] = set()  # 写明地址的规则：地址、低、高
 _ips: dict[str, dict[str, int]] = {}  # 地址 → {名字: 最近一次解析出它的时刻}
-_latest: dict[str, int] = {}  # 名字 → 最近一次解析出地址的时刻（那一次给的地址是它现在的地址）
+_latest: dict[str, frozenset[str]] = {}  # 名字 → 最近一次解析给的地址（它现在的地址）
 _denied_names: deque[tuple[int, str]] = deque(maxlen=EVENTS)
 _resolvers: list[str] = []
 _span_sets: set[str] = set()  # 现在装着的区间集合的名字
@@ -356,7 +356,7 @@ def resolve(msg: bytes) -> bytes | None:
                 return reply(msg, qend, 5)
             for ip in ips:
                 _ips.setdefault(ip, {})[name] = t
-            _latest[name] = t
+            _latest[name] = frozenset(ips)  # 按地址记，不按时刻：同一毫秒里解析两次也分得清
             if len(_ips) > IPS_KEPT:  # 地址换得勤的名字日积月累：放行早就过期的那些，名字也不必记着了
                 for ip in [ip for ip, by in _ips.items() if max(by.values()) < t - _keep[0] * 1000]:
                     del _ips[ip]
@@ -477,7 +477,7 @@ def name_of(ip: str, port: int) -> str:
 def known(ip: str) -> str:
     """被拒的连接报给人看时：这个地址是某个放行的名字现在解析出来的，就写名字（放行的是它的别的端口）。
     名字后来换了地址、最近一次解析里已经没有它的，写地址本身：旧地址到期被拒时写名字，读的人会以为名字不通。"""
-    by = [(t, n) for n, t in _ips.get(ip, {}).items() if t >= _latest.get(n, 0)]
+    by = [(t, n) for n, t in _ips.get(ip, {}).items() if ip in _latest.get(n, frozenset())]
     return max(by)[1] if by else ip
 
 
