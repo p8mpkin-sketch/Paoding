@@ -22,6 +22,7 @@ from .common import (
     _reason,
     _ref,
     _rule,
+    shape_fault,
     spans_fault,
     spans_refusal,
 )
@@ -223,9 +224,8 @@ def _v_open_problem(state: State, actor: Actor, pid: str, body: Obj, cfg: Config
     scope = [_rule(r, stated=True) for r in body.children("scope")]
     if not scope:
         return Reject("schema_error", "scope 必填且非空")
-    # 体质修炼 006-8：盖一段端口的规则（主机:低-高、主机:*）。开题是人的令牌提交的，所以这里收；但只在将要
-    # 抄入 exec_model 的题上收（只有任务级环境执行得了），并且形状开关开着。别的形状照旧不在这里查
-    no = spans_fault(scope, spans_refusal(cfg, accept == "open" and cfg.exec_model is not None))
+    # 006-8：端口段与整机通配只在将抄入 exec_model 的题上、开关开着时收；三种形状都不是的 net 地址拒
+    no = spans_fault(scope, spans_refusal(cfg, accept == "open" and cfg.exec_model is not None)) or shape_fault(scope)
     if no is not None:
         return no
     b = body.child("budget")
