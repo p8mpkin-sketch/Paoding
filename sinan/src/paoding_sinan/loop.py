@@ -259,8 +259,8 @@ class Sinan:
     # ---------- 故障退避（h2.sinan@3） ----------
 
     def _tally(self, pid: str, r: dict) -> None:
-        """一个会话收回之后记账：求解会话一次工具调用都没有就以故障结束，接连的次数加一、往后推下次可派的时刻；
-        别的结局（做了事、交付了、求助了）清零。只在开题时钉住的编排带 backoff、做完模型的题上算。"""
+        """一个会话收回之后记账：求解会话一次工具调用都没有就以故障或“什么都没做”结束，接连的次数加一、往后推
+        下次可派的时刻；别的结局（做了事、交付了、求助了）清零。只在开题时钉住的编排带 backoff、做完模型的题上算。"""
         if r["did"]["kind"] != "solve":
             return
         p = self.reader.state["problems"].get(pid)
@@ -268,7 +268,9 @@ class Sinan:
         if not rule or self.cfg.clock is None:
             return
         idle = r.get("tool_calls", 0) == 0  # 收不回记录（线程里抛了异常）的当作一次都没调
-        failed = r["status"] == "crashed" or r["outcome"] in ("failed", "expired")
+        # 以“什么都没做”正常结束（nothing）而一次工具都没调的同样算（17 §4.3 第 4 条末句）：内核把它看成“正在安排”，
+        # 不退避的话会一个接一个地起空会话
+        failed = r["status"] == "crashed" or r["outcome"] in ("failed", "expired", "nothing")
         with self._lock:
             if not (idle and failed):
                 self._backoff.pop(pid, None)

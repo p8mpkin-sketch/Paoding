@@ -446,7 +446,8 @@ def test_pd_writes_the_readonly_allowlist_and_the_graph_takes_it(stack, monkeypa
 def test_pd_turns_stated_addresses_off_and_the_draft_service_follows(stack, monkeypatch):
     """体质修炼 006-7 的撤回办法：pd settings set grants.statement false 之后，题面里的地址照旧只当材料。
     起草服务与内核读的是同一份设置：做完模型（lanes.exec_model）开着时才有那张表。
-    组装根另有一道放行（KaitiHub.stated），缺省关：没放行时设置怎么写都没有那张表。"""
+    组装根另有一道放行（KaitiHub.stated）：本部署接上了任务级环境才开。这里的部署没有执行层（executor: none），
+    放行关着，设置怎么写都没有那张表。"""
     monkeypatch.setenv("PD_TOKEN", stack.human_token)
     text = {"text": "看看 svc.lab:8443 返回什么，写一份说明。"}
 
@@ -457,10 +458,10 @@ def test_pd_turns_stated_addresses_off_and_the_draft_service_follows(stack, monk
 
     assert "stated" not in draft()  # 缺省是班次模型
     assert pd(["--url", stack.url, "settings", "set", "lanes.exec_model", "continuous"]) == 0
-    # 产品里现在的样子：组装根还没有放行（适配层没接上任务级环境），做完模型开着也没有那张表
+    # 没有执行层的部署：组装根没有放行（没有任务级环境），做完模型开着也没有那张表
     assert stack.kaiti.stated is False and "stated" not in draft()
     assert [r["resource"] for r in draft()["ops"][-1]["body"]["scope"]] == ["workspace"]
-    stack.kaiti.stated = True  # 接上任务级环境的那一份由组装根打开；这里替它打开，看设置项这一层
+    stack.kaiti.stated = True  # 接上了任务级环境的部署由组装根打开；这里替它打开，看设置项这一层
     on = draft()
     assert [(r["value"], r["on"]) for r in on["stated"]] == [("svc.lab:8443", True)]
     assert [r["pattern"] for r in on["ops"][-1]["body"]["scope"]] == ["svc.lab:8443", ""]

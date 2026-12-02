@@ -26,7 +26,7 @@ const clone = <T,>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
 /** 旧快照没有 grants 节：按“关”呈现（与服务端 grants_of 的缺省一致）；勾选即写入这一节。 */
 const GRANTS_OFF: Grants = { runtime: false, auto: { practice: true } };
 
-function GrantsSec({ draft, set, writable, statementLive }: { draft: Settings; set: (p: (s: Settings) => void) => void; writable: boolean; statementLive: boolean }) {
+function GrantsSec({ draft, set, writable, statementLive, spansLive }: { draft: Settings; set: (p: (s: Settings) => void) => void; writable: boolean; statementLive: boolean; spansLive: boolean }) {
   const g = draft.grants ?? GRANTS_OFF;
   // statementLive：这个部署放行了“原文里写明的地址一新建就能访问”没有。没放行时下面那个开关改了也不起作用，不摆出来
   return (
@@ -46,6 +46,12 @@ function GrantsSec({ draft, set, writable, statementLive }: { draft: Settings; s
         <input type="checkbox" checked={g.statement ?? true} disabled={!writable || !g.runtime} data-field="grants.statement"
           onChange={(e) => set((s) => { s.grants = { ...(s.grants ?? GRANTS_OFF), statement: e.target.checked }; })} />
         {" "}原文里写明的地址一新建就能访问：新建页在回车前逐条列出、可以勾掉，新建后在任务页可以撤销。只对“做到做完为止”的任务生效（设置项 lanes.exec_model 为 continuous）；去掉勾选后这些地址也等智能体申请、你批
+      </label>}
+      {spansLive && <label>
+        {/* 同上：没写即开；只在连续执行的部署上起作用。spansLive：这个部署接上了执行环境的出口网关，执行得了一段端口 */}
+        <input type="checkbox" checked={g.spans ?? true} disabled={!writable} data-field="grants.spans"
+          onChange={(e) => set((s) => { s.grants = { ...(s.grants ?? GRANTS_OFF), spans: e.target.checked }; })} />
+        {" "}访问范围里可以写一段端口（主机:低-高）或整台主机（主机:*）：只有你写的算，新建时、你自己申请时、批申请时把端口改宽；智能体申请不了。只对“做到做完为止”的任务生效；去掉勾选后只收 主机:端口
       </label>}
     </div>
   );
@@ -132,7 +138,7 @@ export function SettingsPage() {
 
       <section className="settings-sec" aria-labelledby="sec-grants">
         <SectionHead id="sec-grants" title="运行时扩权" note="新建的任务起生效；关掉即回到新建时预测授权的旧做法" />
-        <GrantsSec draft={draft} set={set} writable={writable} statementLive={src?.live?.statement === true} />
+        <GrantsSec draft={draft} set={set} writable={writable} statementLive={src?.live?.statement === true} spansLive={src?.live?.spans === true} />
       </section>
 
       {/* 包源表只在适配层按“包源”档位编执行环境的部署上有人读；没放行时不摆，改了也不起作用 */}

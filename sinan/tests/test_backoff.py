@@ -1,10 +1,8 @@
 """司南的故障退避（h2.sinan@3，执行模型重做 17 §4.3 第 4 条）：做完模型的题上，求解会话接连一次工具调用都没有
-就以故障结束（模型端点连不上、执行环境起不来），再派之前按 2 的幂次等，封顶 300 秒；人可以立即重试；
+就以故障结束（模型端点连不上、执行环境起不来）或以“什么都没做”结束，再派之前按 2 的幂次等，封顶 300 秒；人可以立即重试；
 退避到第几次、还要等多久由 backoff() 读出，不进事件账。"""
 
 import dataclasses
-
-import pytest
 
 from paoding_adapter.contract import SessionRecord
 from paoding_fenjue.contract import gongfa
@@ -157,18 +155,30 @@ def test_backoff_is_per_problem(tmp_path):
     assert w.sinan.backoff("p2") is None
 
 
-@pytest.mark.parametrize(
-    "outcome",
-    [
-        "done",
-        # 以“什么都没做”正常结束、一次工具调用都没有的：这一份还不退避，接线那一份加（17 §4.3 第 4 条末句）
-        "nothing",
-    ],
-)
-def test_other_endings_do_not_back_off(tmp_path, outcome):
+def test_a_session_that_ends_with_nothing_and_no_tool_call_backs_off_too(tmp_path):
+    """以“什么都没做”正常结束、一次工具调用都没有的（17 §4.3 第 4 条末句）：内核看成“正在安排”，司南照样退避，
+    不然会一个接一个地起空会话。调过工具的 nothing 不退避。"""
     w = World(tmp_path)
     w.open()
-    w.plan.append((outcome, 0, None))
+    w.plan.append(("nothing", 0, None))
+    w.one()
+    bo = w.sinan.backoff("p1")
+    assert bo["wait_s"] == 2 and bo["why"] == "会话以 nothing 结束，一次工具调用都没有"
+    assert w.sinan.pick("p1")["wait"] == "backoff"
+    w.clock.t += 2
+    w.plan.append(("nothing", 0, None))
+    w.one()
+    assert w.sinan.backoff("p1")["wait_s"] == 4
+    w.clock.t += 4
+    w.plan.append(("nothing", 5, None))
+    w.one()
+    assert w.sinan.backoff("p1") is None
+
+
+def test_a_delivery_does_not_back_off(tmp_path):
+    w = World(tmp_path)
+    w.open()
+    w.plan.append(("done", 0, None))
     w.one()
     assert w.sinan.backoff("p1") is None
 

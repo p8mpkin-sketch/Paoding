@@ -14,7 +14,6 @@
 
 from __future__ import annotations
 
-import dataclasses
 import json
 import os
 import sys
@@ -74,9 +73,8 @@ def cmd_kaiti(local: Any, a: Any, w: Any, read: Any, model: ModelPort | None = N
     if a.answer_file:
         answer = Path(a.answer_file).read_text(encoding="utf-8")
     intake = Intake.load()
-    # 题面里写明的地址开题即批（体质修炼 006-7）在本机这条路上先关着，与全栈组装根同一个理由：
-    # 执行环境接上任务级环境之前，规则进了授权范围也连不上，按租约的沙箱还会起不来。那一份里一并打开
-    settings = dataclasses.replace(Settings.from_doc(_doc(a.settings)), statement_grants=False)
+    # 题面里写明的地址开题即批（体质修炼 006-7）：执行层接上任务级环境之后打开，由设置项 grants.statement 说话
+    settings = Settings.from_doc(_doc(a.settings))
     priors = TablePriors.load(a.priors) if a.priors else placeholder_priors()
     ext = intake.extract(raw)
     catalog = installed_catalog()  # 判据形态目录：注册表与连接器档案驱动（external-verdict §5.8）
