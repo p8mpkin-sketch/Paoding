@@ -123,7 +123,7 @@
 | 1c（题面地址与批了就开） | 加 369 行、减 44 行。`graph/src/` 4 个文件加 48 减 5：`reducer/common.py`（来源字段的解析）、`reducer/problem.py`（一行：开题时收）、`state.py`、`wire_schema.py`（后两个是类型）。`qicao/src/` 6 个文件加 321 减 39：新文件 `stated.py` 107 行（那张表）、`vet.py`、`service.py`、`draft.py`、`extract.py`、`policy.py`。批了就开在适配层（`adapter/src/` 的 `tools.py`、`session.py`，加 32 减 13），不在体质路径上；设置项的校验与组装根的那一道放行在组装层（`scripts/settings_hub.py`、`scripts/kaiti_hub.py`） | 内核的改动只在开题体里带了 `from` 时走到；不带时事件体与状态逐字节不变（有测试）。`vet.py` 的改动整段在 `Settings.stated_ok` 为真时才走到，为假时输出与原来逐字相同（有测试，三种关法各一轮）。`draft.py` 的起草提示在不生效的部署上逐字不变；`ROLES` 多收一个 `quoted`，不生效时按 `reference` 处理。`extract.py` 加的是一个新函数，原有的抽取没有动 |
 | 1d（装包，执行层） | 加 105 行、减 6 行（`executor/src/paoding_executor/taskenv.py` 一个文件） | 执行容器的身份与能力（`_identity`）、建起来之后预置虚拟环境（`_prepare` 与那段外壳脚本）、每条命令之后改回属主（`_own`）、命令外壳里的掩码与虚拟环境、`status` 里装了什么（`_installed`）。全在任务级环境里，按租约的沙箱不经过 |
 
-| 1e（第一份：求解会话接上任务级环境） | 不碰体质路径。改动在适配层（`adapter/src/` 的 `session.py`、`tools.py`、`mcp.py`）与功法（`fenjue/src/`：`h3.base@3`、`TOOL_EVENTS` 三行、存档） | 见第十三节 |
+| 1e（第一份：求解会话接上任务级环境） | 不碰体质路径。改动在适配层（`adapter/src/` 的 `session.py`、`tools.py`、`mcp.py`）与功法（`fenjue/src/`：`h3.base@3` 与存档） | 见第十三节 |
 
 ## 五、否决的做法
 
@@ -721,7 +721,7 @@ W1（01 §7 第 2 条的原文）、W5（人批过的规则一律编入，修订
 - 适配层 `AdapterConfig` 多三项：`task_envs`（任务级环境，缺省不给）、`packages`（读设置层包源表的函数）、`env_limits`（缺省执行层的 `TASK_LIMITS`）。
 - 会话运行器：哪些会话用它（13.2）、工作区按题（13.3）、派工时 `ensure`（13.4）、热对齐走 `ensure`、会话结束与叫停不拆环境。
 - 工具宿主：`exec` 转到这道题的环境，`jobs`、`env`、`ask_human` 三个新工具，执行层的通知随任意工具的返回带出。
-- 功法：`h3.base@3`（本火修订，不升品阶）：工具面的顺序加三样，参数多一项 `continuous`（任务级环境上的会话多给哪几样工具）；`TOOL_EVENTS` 登记三样工具各用什么事件（`ask_human` 用 `ask`，另两样不经会话令牌）。功法存档照规矩补了。
+- 功法：`h3.base@3`（本火修订，不升品阶）：工具面的顺序加三样，参数多一项 `continuous`（任务级环境上的会话多给哪几样工具）。功法存档照规矩补了。静态验体那张“工具用什么事件”的表（`shapes.TOOL_EVENTS`）还没有这三样：它是量具，不能与被量的改动同一份，单独一份补（`ask_human` 用 `ask`，另两样不经会话令牌）；这一份里三样工具由代码按 `continuous` 加上，不写进会话形态，静态验体用不到它，第二份的形态要写进去之前先合那一份。
 
 ### 13.2 哪些会话用它：三样同时成立
 
