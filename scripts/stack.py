@@ -37,6 +37,7 @@ import shutil
 import subprocess
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -422,6 +423,8 @@ class Stack:
         self._docker_probe = (0.0, True)
         self.workers: dict[str, threading.Thread] = {}
         self.sinans: dict[str, Sinan] = {}  # 每道在调度的题的司南：故障退避的读与“立即重试”找它
+        # 司南的钟（故障退避，单调秒数）：每道题的司南起来时取；测试换成可拨的，退避的等待不用真等
+        self.sinan_clock: Callable[[], float] = time.monotonic
         self.crashed: list[dict] = []  # 因缺陷退出的组件线程（_thread_died 记下）
         self._prev_hook = threading.excepthook
         self._stopped = False
@@ -1100,7 +1103,10 @@ class Stack:
         L = log("sinan")
         sinan = Sinan(
             SinanConfig(
-                token=self.tok["sinan"], ttl_s=self.cfg.ttl_s, max_sessions=self.cfg.max_sessions, clock=time.monotonic
+                token=self.tok["sinan"],
+                ttl_s=self.cfg.ttl_s,
+                max_sessions=self.cfg.max_sessions,
+                clock=self.sinan_clock,
             ),
             self.graph,
             self.graph,

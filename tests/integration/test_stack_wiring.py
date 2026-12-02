@@ -147,3 +147,92 @@ def test_a_three_minute_command_on_a_run_to_completion_task_through_the_whole_st
         s.stop()
         if pid is not None:
             s.taskenvs.destroy(pid)
+
+
+class Dial:
+    """可拨的钟：司南的故障退避读它，测试拨过去，不真等。"""
+
+    def __init__(self) -> None:
+        self.t = 1000.0
+
+    def __call__(self) -> float:
+        return self.t
+
+
+def backing_off(url: str, pid: str, retry: int, timeout_s: float = 120) -> dict:
+    """等到司南记下第 retry 次退避（一次工具都没调的那个会话收回之后），返回读端点给的退避。"""
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        bo = call(url, f"/v1/problems/{pid}/retry")["backoff"]
+        if bo is not None and bo["retry"] == retry:
+            return bo
+        time.sleep(0.5)
+    raise AssertionError(f"等不到第 {retry} 次退避：{call(url, f'/v1/problems/{pid}/retry')}")
+
+
+def test_an_environment_that_cannot_start_backs_off_two_steps_then_recovers_and_delivers(tmp_path):
+    """cz 2026-12-02 核对清单：真的走完“退避 → 恢复”。执行环境起不来（这道题的基础规格指向一个写法不对的镜像），
+    求解会话一次工具都没调就失败，司南退避两档（2 秒、4 秒，钟是可拨的）；等着的时候不起新会话；
+    环境修好（基础规格指回能用的镜像）之后，下一个会话正常起来、交付，退避清零。"""
+    script = tmp_path / "solve.json"
+    steps = [
+        {"tool": EXEC, "input": {"cmd": "echo recovered", "wait_s": 30}},
+        {
+            "tool": DELIVER,
+            "input": {
+                "outcome": "answered",
+                "answer": "recovered",
+                "claims": [{"text": "环境起来了，命令输出 recovered", "refs": ["$r0.artifact"]}],
+            },
+        },
+    ]
+    script.write_text(json.dumps({"steps": steps, "resume_steps": []}), encoding="utf-8")
+    bases = {"basic": IMAGE, "broken": "Paoding-Missing:0"}  # 镜像名不许大写：容器服务当场拒，不去拉
+    s = Stack(config(tmp_path / "home", scripts={"solve": str(script)}, bases=bases))
+    continuous(s)
+    dial = Dial()
+    s.sinan_clock = dial
+    url = s.start()
+    pid = None
+    try:
+        tok = s.human_token
+        out = call(url, "/v1/drafts", {"text": TEXT}, token=tok)
+        for b in out["blobs"]:
+            call(url, "/v1/blobs", token=tok, raw=b["text"].encode())
+        pid = out["pid"]
+        ops = [
+            {**o, "body": {**o["body"], "env": {**o["body"]["env"], "base": "broken"}}}
+            if o["op"] == "open_problem"
+            else o
+            for o in out["ops"]
+        ]
+        assert call(url, "/v1/problems", {"id": pid, "idem_key": "w1", "ops": ops}, token=tok)["ok"]
+
+        def solves() -> list[dict]:
+            return [l for l in s.graph.state["leases"].values() if l["problem_id"] == pid and l["kind"] == "solve"]
+
+        first = backing_off(url, pid, 1)
+        assert first["wait_s"] == 2 and "执行环境" in first["why"], first
+        time.sleep(3)  # 钟没拨：等着的时候不起新会话
+        assert len(solves()) == 1 and call(url, f"/v1/problems/{pid}/retry")["backoff"]["retry"] == 1
+        dial.t += 2
+        second = backing_off(url, pid, 2)
+        assert second["wait_s"] == 4 and len(solves()) == 2
+
+        s.adapter_cfg.bases["broken"] = IMAGE  # 环境修好了
+        dial.t += 4
+        deadline = time.monotonic() + 180
+        while time.monotonic() < deadline:  # 起不来就失败的两个会话没有会话记录：只等最后那个收完尾
+            rs = call(url, f"/v1/problems/{pid}/status").get("run") or {}
+            if rs.get("state") == "delivered" and len(solves()) == 3 and solves()[-1].get("transcript_ref"):
+                break
+            time.sleep(1)
+        assert rs.get("state") == "delivered", rs
+        assert len(solves()) == 3 and call(url, f"/v1/problems/{pid}/retry")["backoff"] is None
+        tr = transcript(s, solves()[-1]["id"])
+        ran, delivered = (c["result"] for c in tr["tool_calls"])
+        assert ran["exit_code"] == 0 and "recovered" in ran["output"] and delivered["ok"] and tr["delivered"]
+    finally:
+        s.stop()
+        if pid is not None:
+            s.taskenvs.destroy(pid)

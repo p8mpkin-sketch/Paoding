@@ -106,6 +106,12 @@ class Sinan:
             tasks = [w for w in tasks if w["kind"] != "explore"]
         if self._verify_room(st, pid) <= 0:  # 验证份额花完了：交付照常等人看，只是不复核
             tasks = [w for w in tasks if w["kind"] != "verify"]
+        # 故障退避只挡求解会话（cz 2026-12-02）：solve 在退避时把它从候选里拿掉、照常挑别的，都不剩才等
+        bo = self.backoff(pid) if any(w["kind"] == "solve" for w in tasks) else None
+        if bo is not None and bo["in_s"] > 0:
+            tasks = [w for w in tasks if w["kind"] != "solve"]
+            if not tasks:
+                return {"wait": "backoff", **bo}
         if not tasks:
             if judging:
                 return {"wait": "judge"}
@@ -115,11 +121,7 @@ class Sinan:
                 return {"wait": "in_flight"}
             humans = [w for w in work if w["kind"] == "human"]
             return {"stop": "needs_human", "items": humans} if humans else {"stop": "idle"}
-        do = min(tasks, key=lambda w: self._rank(st, w, tasks, order))
-        bo = self.backoff(pid) if do["kind"] == "solve" else None
-        if bo is not None and bo["in_s"] > 0:
-            return {"wait": "backoff", **bo}
-        return {"do": do}
+        return {"do": min(tasks, key=lambda w: self._rank(st, w, tasks, order))}
 
     def _rank(self, st: dict, w: dict, tasks: list, order: list) -> tuple:
         gain = 0.0
