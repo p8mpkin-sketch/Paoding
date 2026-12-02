@@ -185,6 +185,7 @@ class SessionRecord:
     release: dict[str, Any] | None = None
     model: str = ""  # 这个会话实际用的模型 id（按任务的模型档案解析，AC6.1）
     model_profile: str | None = None
+    tool_calls: int | None = None  # 这个会话调了几次工具（司南的故障退避看它是不是一次都没调）；没起来的是 0
 
 
 def local_launcher(argv: list[str], env: dict[str, Any], cwd: Path) -> subprocess.Popen[Any]:
@@ -509,9 +510,11 @@ class SessionRunner:
             out = self.graph.submit(token, pid, f"release:{lease_id}", [{"op": "release", "body": body}])
             rec.release = {"outcome": outcome, "ok": out["ok"], "results": out["results"]}
             rec.status = final_status
+            rec.tool_calls = len(s.calls)
             return rec
         except Exception as e:  # noqa: BLE001  会话边界：本组件或下游的缺陷不能让租约悬着、进程留着
             LOG.exception("会话 %s 因缺陷中止", lease_id)
+            rec.tool_calls = len(s.calls)
             proc = lv.get("proc")
             if proc is not None and proc.poll() is None:
                 _terminate(proc)
@@ -754,6 +757,8 @@ class SessionRunner:
         )
         rec.release = {"outcome": "failed", "ok": out["ok"], "results": out["results"], "why": why}
         rec.status = "failed(error)"
+        if rec.tool_calls is None:  # 会话还没起来就失败的：一次工具都没调
+            rec.tool_calls = 0
         return rec
 
     def _launch_sandbox(self, pid: str, lease: Mapping[str, Any], ws: Path) -> str:

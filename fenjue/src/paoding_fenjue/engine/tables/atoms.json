@@ -159,6 +159,18 @@
     }
    }
   },
+  "orch.backoff": {
+   "home": "H2",
+   "meaning": "会话接连没做事就失败时的重试间隔（2 的幂次，封顶）",
+   "ports": [
+    "M4"
+   ],
+   "families": {
+    "pow2": {
+     "backoff": "obj"
+    }
+   }
+  },
   "tool.order": {
    "home": "H3",
    "meaning": "工具面的次序",
@@ -515,6 +527,11 @@
    "slot": "H2",
    "key": "keep_verify_share",
    "atom": "orch.reserve"
+  },
+  {
+   "slot": "H2",
+   "key": "backoff",
+   "atom": "orch.backoff"
   },
   {
    "slot": "H3",

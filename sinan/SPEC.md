@@ -30,6 +30,15 @@
 - 预留：bootstrap 与 reason 取配置值（bootstrap 不超过 `bootstrap_share × cap`）；explore 取 Intent 的预算，不超过 `explore_cap`。
 - 题面从 Origin 的 `statement_ref` 读出，交给会话。
 
+### 故障退避（h2.sinan@3，执行模型重做 17 §4.3 第 4 条）
+
+做完模型的题上，求解会话一次工具调用都没有就以故障结束（释放的结局 `failed` 或 `expired`，或会话线程里抛了异常）时，接连的次数加一，再派之前等 `min(cap_s, base_s × 2^(n−1))` 秒（功法参数 `backoff`，`h2.sinan@3` 取 2 与 300）；等着的时候 `pick` 回 `{"wait": "backoff", "retry", "in_s", "wait_s", "why"}`。别的结局（包括调过工具之后才失败的）清零。只看开题时钉住的编排：钉在 `h2.sinan@2` 的题不退避。
+
+- `backoff(pid)`：此刻是否在退避，不进事件账（17 §4.6）。组装根经 `GET /v1/problems/{pid}/retry` 给任务页。
+- `retry_now(pid)`：人点“立即重试”（`POST` 同一路径，只认人的令牌），这一次不用等，次数不清。
+- 钟由组装根给（`SinanConfig.clock`，单调秒数）；本模块不读时钟，不给钟就不退避。读的是 `SessionRecord.tool_calls`。
+- 以 `nothing` 结束、一次工具都没调的也退避：随接线那一份（变更表 006 的 14.11、15.8）。
+
 司南提交的只有 `lease`（I8）；judge 项不归它领。M0 的循环在进程内经 `GraphPort`、`GraphReader` 读写，与 HTTP 的 `/work`、`/leases` 是同一个投影与同一条提议通道。
 
 部署形态：`scripts/run.py`（组装根 `scripts/stack.py`）在一个进程里起图服务、判官运行器、司南、哮天犬，各自一个循环并行；司南每道未关的题一个实例与一个调度循环，`collect` → `pick` → `dispatch`，会话在该实例的线程池里并行（配置 `max_sessions`，默认 3）；会话的开始与结束各记一行日志，等待与停机原因只在变化时记一行。关题时还在途的会话由该循环叫停。判官与司南并行，所以 `wait_for_judges` 也看在途的判官租约。
