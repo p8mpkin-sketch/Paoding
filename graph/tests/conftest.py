@@ -93,7 +93,15 @@ class Kernel:
                 "title": "t",
                 "origin": {"statement_ref": st, "materials": []},
                 "goal": {"statement": "g", "check": {"judge_id": goal_judge}, "max_attempts": 3, "accept": "judge"},
-                "scope": [{"resource": resource, "pattern": "*", "actions": ["read"], "risk": r} for r in scope_risks],
+                "scope": [
+                    {
+                        "resource": resource,
+                        "pattern": "svc.test:443" if resource == "net" else "*",
+                        "actions": ["read"],
+                        "risk": r,
+                    }
+                    for r in scope_risks
+                ],
                 "budget": {"usd_milli": 5000, "wall_s": 3600, "verify_share": 0.2, "bootstrap_share": 0.3},
                 "env": {"base": "basic", "baseline_ref": "base@1"},
                 "judges": ["replay", "exact_match", "soft", "costly", "advice"],

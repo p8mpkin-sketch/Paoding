@@ -181,10 +181,12 @@ class TaskEnvs:
         gateway_image: str = GATEWAY_IMAGE,
         wan: str | None = None,
         resolvers: list[str] | None = None,
+        keep_s: int | None = None,
     ):
         """gateway_image：出口网关的镜像。wan：网关够到外面用的那张网络；不给就每个环境自己建一张（`<sid>-out`，
         只在有本机容器之外的目标时才建）。resolvers：网关向上游解析时问谁；不给就用容器服务配给它的。
-        后两项是给已经有专用出口网络的部署与测试用的。"""
+        后两项是给已经有专用出口网络的部署与测试用的。keep_s：名字解析出的地址放行多久（秒），不给是网关的
+        缺省（6 小时）；测试“地址换了，旧地址到期不通”时给短的。"""
         self.ex = ex
         self.realm = re.sub(r"[^A-Za-z0-9]", "", realm)[:16]
         if not self.realm:
@@ -194,6 +196,7 @@ class TaskEnvs:
             self.state_dir.mkdir(parents=True, exist_ok=True)
         self._host = host or _host_resources
         self.gateway_image, self.wan, self.resolvers = gateway_image, wan, resolvers
+        self.keep_s = keep_s
         self.reserved: tuple[int, ...] = ()  # 焚决自己的服务口（组装层起完服务之后填）：到私网地址的这些口硬拒
         etc = self.state_dir or Path(tempfile.mkdtemp(prefix="pd-te-"))
         self._resolv = etc / "resolv.conf"  # 所有环境共用一份，只读挂进执行容器
@@ -362,7 +365,9 @@ class TaskEnvs:
         labels = self._labels(env)
         try:
             self.ex._network(f"{sid}-net", labels)
-            cfg = {} if self.resolvers is None else {"resolvers": self.resolvers}
+            cfg: dict[str, Any] = {} if self.resolvers is None else {"resolvers": self.resolvers}
+            if self.keep_s is not None:
+                cfg["keep_s"] = self.keep_s
             _docker(
                 "run",
                 "-d",
