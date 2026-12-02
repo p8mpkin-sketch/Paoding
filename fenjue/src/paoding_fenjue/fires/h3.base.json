@@ -1,9 +1,10 @@
 {
  "id": "h3.base",
- "ver": 2,
+ "ver": 3,
  "slot": "H3",
  "ports": [
   "M1:add_fact",
+  "M1:ask",
   "M1:deliver",
   "M1:request_scope",
   "M1:review",
@@ -13,13 +14,21 @@
  "params": {
   "order": [
    "exec",
+   "jobs",
+   "env",
    "submit",
    "show",
    "request_access",
+   "ask_human",
    "deliver",
    "review"
   ],
-  "grant_tool": "request_access"
+  "grant_tool": "request_access",
+  "continuous": [
+   "jobs",
+   "env",
+   "ask_human"
+  ]
  },
  "assets": [],
  "organ": {

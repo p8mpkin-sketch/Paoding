@@ -11,7 +11,7 @@
    "h2.sinan@2"
   ],
   "H3": [
-   "h3.base@2",
+   "h3.base@3",
    "h3.kb@1"
   ],
   "H4": [
@@ -75,6 +75,11 @@
    "fire": "h3.base@2",
    "from": "h3.base@1",
    "change": "本火修订，不升品阶：工具面加 review（复核会话交回读数，地图 Q34）"
+  },
+  {
+   "fire": "h3.base@3",
+   "from": "h3.base@2",
+   "change": "本火修订，不升品阶：做完模型的会话在任务级环境上多 jobs、env、ask_human，exec 到时转后台（执行模型重做 17 §6.5、§6.6、§4.5，1e）"
   }
  ]
 }

@@ -13,6 +13,9 @@ Op 到内核操作的翻译：
 - 同一操作连续被拒 3 次后不再转发（3.4.4），直接返回上次的拒绝码。
 - `deliver`（开放道的求解会话，docs/design/open-lane/ §3.4）：答案是文字或工作区文件，登记为 authored，
   再提交内核的 deliver；主张与自检的依据只填执行留档或材料的编号，内核逐个查真伪。
+- 任务级环境上的做完模型会话（执行模型重做 17 §6，功法 h3.base@3）：`exec` 转到这道题的环境，多 `wait_s`
+  与 `background`，到时不杀、转后台；`jobs` 看、等、停后台任务；`env` 看环境现状或叫一次重建；`ask_human`
+  提交内核的 ask。执行层攒着的通知（后台任务跑完了、环境休眠时停了哪些任务）随任意一个工具的返回带出去。
 
 工具入参是模型写的、未经校验的 JSON：只经解析层的 `Obj` 读，形状不对抛 `BadBody`，`call` 与 `_one`
 只接这一种异常并转成 `schema_error`。其余异常（KeyError、TypeError 等）是本组件或下游的缺陷，原样抛出，
@@ -29,7 +32,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 
-from paoding_executor.contract import ExecPort
+from paoding_executor.contract import WAIT_MAX_S, WAIT_S, ExecPort, NoSuchJob, TaskEnvPort
 from paoding_fenjue.contract import View, current
 from paoding_graph.contract import (
     BadBody,
@@ -49,6 +52,7 @@ KB_SEARCH_MAX = 40  # 每个会话至多检索 40 次、读 200 段（资料库�
 KB_READ_MAX = 200
 KB_K_MAX = 20
 SHOW_RANGE_MAX = 8 * 1024
+SHOW_RANGE_TASK = 64 * 1024  # 任务级环境上的会话：回显 32 KB，按区间读放宽到 64 KB（17 §6.5）
 LATER_OPS = {"escalate_intent": "M1", "add_support": "完整版", "add_contradiction": "完整版"}
 FINAL_OUTCOMES = ("found", "nothing", "failed", "unsolved")
 
@@ -73,6 +77,13 @@ class Session:
     secrets: tuple[str, ...] = ()  # 原话里认出的凭据（creds.found）：扩权申请与交付写出去之前逐字遮盖
     kb_cite: str = "grounds"  # 会话形态（功法 H1）：资料段落能进交付的 refs（refs），还是只能拿来找方向（grounds）
     tool_order: tuple[str, ...] | None = None  # 工具面的顺序（功法 H3），取自这道题开题时的那一版功法（FJ6）
+    task_env: bool = False  # 用的是这道题的任务级环境（做完模型）：exec 的形状不同，另有 jobs、env、ask_human
+
+
+class EnvPort(TaskEnvPort, Protocol):
+    """任务级环境在适配层这一侧要用到的样子：执行层的契约（TaskEnvPort）加取通知（TaskEnvs.take_notices）。"""
+
+    def take_notices(self, pid: str) -> list[dict[str, Any]]: ...
 
 
 class KnowledgePort(Protocol):
@@ -125,14 +136,17 @@ class ToolHost:
         knowledge: KnowledgePort | None = None,
         analysis: tunshi.Analysis | None = None,
         approved_open: bool = False,
+        envs: EnvPort | None = None,
     ):
         """access：把本会话在跑的沙箱对齐到当前授权范围（会话运行器的 reconcile），request_access 批下来时调用。
         knowledge：查资料的端口；会话有 kb_search / kb_read 工具时才用。
         analysis：方案分析会话在宿主一侧的状态（tunshi.py）；别的会话没有。
-        approved_open：批了就开开没开（AdapterConfig.approved_open）；request_access 回话时据此说这条规则开没开。"""
+        approved_open：批了就开开没开（AdapterConfig.approved_open）；request_access 回话时据此说这条规则开没开。
+        envs：任务级环境（做完模型的求解会话才有）；有它时 exec、jobs、env 转到这道题的那一个环境。"""
         self.s, self.graph, self.reader, self.blobs, self.executor = s, graph, reader, blobs, executor
         self.access, self.knowledge, self.analysis = access, knowledge, analysis
         self.approved_open = approved_open
+        self.envs = envs
         self._kb = {"search": 0, "read": 0}
         self._asked: dict[str, str] = {}  # 本会话提过的扩权申请 → 上次告诉模型的状态
         self._n = 0
@@ -150,12 +164,18 @@ class ToolHost:
                 out = self._TOOLS[name](self, Obj(args if isinstance(args, dict) else {}, "args"))
             except BadBody as e:
                 out = _err("schema_error", str(e))
+        if self.envs is not None:  # 后台任务跑完了、环境休眠过：随下一次任意工具的返回告诉智能体（17 §6.5）
+            notes = self.envs.take_notices(self.s.pid)
+            if notes:
+                out = {**out, "notices": notes}
         self.s.calls.append({"n": self._n, "tool": name, "args": args, "result": out})
         return out
 
     # ---------- exec ----------
 
     def _exec(self, a: Obj) -> dict[str, Any]:
+        if self.envs is not None:
+            return self._exec_task(a)
         if self.executor is None or self.s.sandbox_id is None:
             return _err("forbidden_op", "本会话没有执行容器")
         cmd = a.string("cmd")
@@ -179,6 +199,131 @@ class ToolHost:
         if news:
             out["access"] = news
         return out
+
+    def _exec_task(self, a: Obj) -> dict[str, Any]:
+        """任务级环境里跑一条命令（17 §6.5）。到时不杀，转后台并给任务号；环境类的失败执行层已经说成人话，
+        原因码一并给出。转后台时没有留档编号：运行中读到的输出不是证据。"""
+        assert self.envs is not None
+        extra = a.keys() - {"cmd", "wait_s", "background", "cwd"}
+        if extra:
+            raise BadBody(f"exec 只收 cmd、wait_s、background、cwd，多了 {sorted(extra)}")
+        cmd = a.string("cmd")
+        if not cmd:
+            raise BadBody("cmd 须为非空字符串")
+        wait = a.integer("wait_s", WAIT_S)
+        if not 1 <= wait <= WAIT_MAX_S:
+            raise BadBody(f"wait_s 取 1 到 {WAIT_MAX_S} 秒；要跑更久的用 background，或者到时转后台后用 jobs 等")
+        background = a.get("background", False)
+        if type(background) is not bool:
+            raise BadBody("background 取 true 或 false")
+        news = self._access_news()  # 先对齐：刚批下来的地址这条命令就能用
+        r = self.envs.exec(
+            self.s.pid,
+            cmd,
+            f"exec:{self.s.lease_id}:{self._nonce}:{self._n}",
+            wait_s=wait,
+            background=background,
+            cwd=a.text("cwd", "/workspace"),
+        )
+        out: dict[str, Any] = {
+            "artifact": r.artifact,
+            "exit_code": r.exit_code,
+            "output": r.output,
+            "truncated": r.truncated,
+        }
+        if r.ended_by != "exit":
+            out["ended_by"] = r.ended_by
+        if r.reason:
+            out["reason"] = r.reason
+        if r.job:
+            out["job"] = r.job
+        if r.notices:
+            out["notices"] = r.notices
+        if news:
+            out["access"] = news
+        return out
+
+    # ---------- jobs、env（任务级环境） ----------
+
+    def _jobs(self, a: Obj) -> dict[str, Any]:
+        """后台任务：list 列出全部；tail 看一个的尾部；wait 等它至多 wait_s 秒；stop 停掉它（整棵进程树）。
+        结束了的有留档编号，能当证据；还在跑的读到的只是尾部，final 为假。"""
+        assert self.envs is not None
+        extra = a.keys() - {"action", "job", "wait_s"}
+        if extra:
+            raise BadBody(f"jobs 只收 action、job、wait_s，多了 {sorted(extra)}")
+        action = a.string("action", "list")
+        if action not in ("list", "tail", "wait", "stop"):
+            raise BadBody("action 只取 list|tail|wait|stop")
+        if action == "list":
+            if "job" in a or "wait_s" in a:
+                raise BadBody("list 不收 job 与 wait_s")
+            return {"jobs": self.envs.jobs(self.s.pid)}
+        job = a.string("job")
+        if not job:
+            raise BadBody(f"{action} 要写 job（任务号，形如 j_3）")
+        if action != "wait" and "wait_s" in a:
+            raise BadBody("只有 wait 收 wait_s")
+        wait = a.integer("wait_s", WAIT_S)
+        if not 1 <= wait <= WAIT_MAX_S:
+            raise BadBody(f"wait_s 取 1 到 {WAIT_MAX_S} 秒")
+        try:
+            if action == "tail":
+                return self.envs.job_tail(self.s.pid, job)
+            if action == "wait":
+                return self.envs.job_wait(self.s.pid, job, wait)
+            return self.envs.job_stop(self.s.pid, job)
+        except NoSuchJob as e:
+            return _err("unknown_ref", str(e))
+
+    def _env(self, a: Obj) -> dict[str, Any]:
+        """执行环境：status 看现状（镜像、活了多久、休眠与重建的次数、装过什么、后台任务、出站档位与目标、
+        资源上限）；rebuild 从镜像重建（工作区原样挂回，pip 装的在工作区的虚拟环境里还在，系统包要重装）。"""
+        assert self.envs is not None
+        extra = a.keys() - {"action"}
+        if extra:
+            raise BadBody(f"env 只收 action，多了 {sorted(extra)}")
+        action = a.string("action", "status")
+        if action not in ("status", "rebuild"):
+            raise BadBody("action 只取 status|rebuild")
+        if action == "rebuild":
+            out = self.envs.rebuild(self.s.pid)
+            return {k: v for k, v in out.items() if k != "sid"}
+        st = self.envs.status(self.s.pid)
+        return {k: v for k, v in st.items() if k != "sid"}  # 环境标识是执行层自己的，对智能体没用
+
+    # ---------- ask_human（做完模型的求助，17 §4.5） ----------
+
+    def _ask_human(self, a: Obj) -> dict[str, Any]:
+        """求助：不是交付，任务不结束。字段原样交内核查（question 必填；tried、needs 是字符串清单；wait 缺省
+        false）。凭据先遮掉：求助进事件账、给人看。"""
+        extra = a.keys() - {"question", "tried", "needs", "wait"}
+        if extra:
+            raise BadBody(f"ask_human 只收 question、tried、needs、wait，多了 {sorted(extra)}")
+        body: dict[str, Any] = {k: a.get(k) for k in ("question", "tried", "needs", "wait") if k in a}
+        body, masked = _mask_deep(body, self.s.secrets)
+        out = self.graph.submit(
+            self.s.token,
+            self.s.pid,
+            f"ask:{self.s.lease_id}:{self._nonce}:{self._n}",
+            [{"op": "ask", "body": body}],
+        )
+        r = out["results"][0]
+        if not r.get("ok"):
+            return _err(r.get("code", "schema_error"), r.get("detail", ""))
+        wait = body.get("wait") is True
+        res: dict[str, Any] = {
+            "ok": True,
+            "id": r["id"],
+            "detail": (
+                "已经告诉人了。你说没有别的可做了：这次会话可以结束，人答复之后系统会带着答复让你接着做。"
+                if wait
+                else "已经告诉人了。人答复之前接着做别的；答复会在指导里出现。"
+            ),
+        }
+        if masked:
+            res["masked"] = "求助里有原话里的凭据，已遮盖后再给人看；以后不要把凭据写进求助"
+        return res
 
     # ---------- request_access（运行时扩权，docs/design/runtime-grants/ §6） ----------
 
@@ -617,11 +762,12 @@ class ToolHost:
                 str(t).startswith("vault:") for t in art.get("exec", {}).get("touched", [])
             ):
                 return _err("forbidden_op", "读过保密库的判官输出不向会话开放")
-            rng = a.array("range", [0, SHOW_RANGE_MAX]) or [0, SHOW_RANGE_MAX]
+            cap = SHOW_RANGE_TASK if self.s.task_env else SHOW_RANGE_MAX
+            rng = a.array("range", [0, cap]) or [0, cap]
             if len(rng) != 2 or not all(isinstance(x, int) and not isinstance(x, bool) for x in rng):
                 raise BadBody("range 须为两个整数 [起, 止]")
             lo = max(0, rng[0])
-            hi = min(rng[1], lo + SHOW_RANGE_MAX)
+            hi = min(rng[1], lo + cap)
             data = self.blobs.get(art["hash"], lo, hi)
             return {
                 "artifact": aid,
@@ -673,6 +819,9 @@ class ToolHost:
         "request_access": _request_access,
         "deliver": _deliver,
         "review": _review,
+        "jobs": _jobs,
+        "env": _env,
+        "ask_human": _ask_human,
         "kb_search": _kb_search,
         "kb_read": _kb_read,
         "intake": tunshi.intake,
@@ -681,9 +830,12 @@ class ToolHost:
     }
 
 
-def tool_schemas(tools: tuple[Any, ...], order: tuple[str, ...] | None = None) -> list[dict[str, Any]]:
+def tool_schemas(
+    tools: tuple[Any, ...], order: tuple[str, ...] | None = None, task_env: bool = False
+) -> list[dict[str, Any]]:
     """MCP tools/list 的条目。参数 Schema 由工具定义强制（3.4.4）。
-    order：工具面的顺序；会话给的是它这道题锁定的那一版功法的 H3（FJ6），不给就用此刻的功法。"""
+    order：工具面的顺序；会话给的是它这道题锁定的那一版功法的 H3（FJ6），不给就用此刻的功法。
+    task_env：任务级环境上的会话（做完模型）：exec 换成到时转后台的那一种，show 的区间放宽；别的会话逐字不变。"""
     s = {
         "exec": {
             "description": "在执行容器里运行一条命令。返回 ArtifactId、退出码与回显；回显超过 8 KB 只给头尾，"
@@ -875,9 +1027,72 @@ def tool_schemas(tools: tuple[Any, ...], order: tuple[str, ...] | None = None) -
             "properties": {"name": {"type": "string"}, "path": {"type": "string"}},
         },
     }
+    if task_env:
+        s.update(_TASK_TOOLS)
     if order is None:
         order = tool_order(current())
     return [{"name": n, **s[n]} for n in order if n in tools]
+
+
+# 任务级环境上的会话的工具形状（执行模型重做 17 §6.5、§6.6、§4.5；功法 h3.base@3）
+_TASK_TOOLS: dict[str, dict[str, Any]] = {
+    "exec": {
+        "description": f"在执行环境里运行一条命令（/workspace 是你的工作区）。缺省等 {WAIT_S} 秒，wait_s 可以要到 "
+        f"{WAIT_MAX_S} 秒；到时不会被杀，转到后台接着跑，返回任务号（job）与到此刻的输出。要跑很久的直接 "
+        "background=true。跑完了的返回 artifact（形如 a_123），这是这次执行的留档编号，只有它能当证据；"
+        "转到后台时没有 artifact，读到的输出不能当证据。回显超过 32 KB 只给头尾，全文用 show 按区间读。",
+        "inputSchema": {
+            "type": "object",
+            "required": ["cmd"],
+            "additionalProperties": False,
+            "properties": {
+                "cmd": {"type": "string"},
+                "wait_s": {"type": "integer", "minimum": 1, "maximum": WAIT_MAX_S},
+                "background": {"type": "boolean"},
+                "cwd": {"type": "string"},
+            },
+        },
+    },
+    "jobs": {
+        "description": "后台任务：list 列出全部；tail 看一个任务到此刻的输出尾部；wait 等它至多 wait_s 秒再看；"
+        "stop 停掉它。跑完了的有 artifact（留档编号），能当证据；还在跑的读到的只是尾部，不能当证据。"
+        "后台任务跑完时，下一次任意工具的返回里会带 notices 告诉你。",
+        "inputSchema": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "action": {"enum": ["list", "tail", "wait", "stop"]},
+                "job": {"type": "string", "description": "任务号，形如 j_3"},
+                "wait_s": {"type": "integer", "minimum": 1, "maximum": WAIT_MAX_S},
+            },
+        },
+    },
+    "env": {
+        "description": "执行环境：status 看现状（镜像、装过什么、后台任务、能访问哪里、资源上限、休眠与重建过几次）；"
+        "rebuild 从镜像重建（环境被弄坏了时用：工作区原样挂回，pip 装的还在，系统包要重装）。",
+        "inputSchema": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {"action": {"enum": ["status", "rebuild"]}},
+        },
+    },
+    "ask_human": {
+        "description": "卡住了、缺的东西只有人能给时用：写清要人回答什么、试过什么、需要人提供什么。它不是交付，"
+        "任务不会结束。wait=false（缺省）：问了之后接着做别的；wait=true：没有别的可做了，停下等人答复"
+        "（要写 needs）。人的答复会在指导里出现。",
+        "inputSchema": {
+            "type": "object",
+            "required": ["question"],
+            "additionalProperties": False,
+            "properties": {
+                "question": {"type": "string"},
+                "tried": {"type": "array", "items": {"type": "string"}},
+                "needs": {"type": "array", "items": {"type": "string"}},
+                "wait": {"type": "boolean"},
+            },
+        },
+    },
+}
 
 
 def solve_reach(lease: Mapping[str, Any] | None, problem: Mapping[str, Any] | None = None) -> tuple[str, bool]:

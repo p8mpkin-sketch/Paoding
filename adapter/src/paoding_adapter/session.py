@@ -22,12 +22,19 @@ import signal
 import subprocess
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import IO, Any
 
-from paoding_executor.contract import ExecSpec, SandboxPort, ScopeError, compile_spec
+from paoding_executor.contract import (
+    TASK_LIMITS,
+    ExecSpec,
+    Limits,
+    SandboxPort,
+    ScopeError,
+    compile_spec,
+)
 from paoding_fenjue.contract import View, for_problem, params
 from paoding_graph.contract import Actor, BlobPort, GraphPort, GraphReader, TokenIssuer
 
@@ -37,7 +44,7 @@ from . import creds, tunshi
 from .mcp import ToolEndpoint
 from .package import MEDIA_TYPE, render
 from .proxy import EndpointProxy
-from .tools import KnowledgePort, Session, ToolHost, solve_reach, tool_order
+from .tools import EnvPort, KnowledgePort, Session, ToolHost, solve_reach, tool_order
 
 LOG = logging.getLogger("adapter")
 
@@ -147,6 +154,14 @@ class AdapterConfig:
     analysis: Callable[[str], Mapping[str, Any]] | None = None
     # 分析工作区的导出目录：每轮结束把 <工作区>/analysis 镜像到 <这里>/<题号>/，界面的读端点从那里读
     analysis_export: Path | None = None
+    # 任务级执行环境（执行模型重做 17 §6）：给了它，做完模型的题（Problem.exec_model = continuous）上的求解会话
+    # 不再按租约起执行容器，而是用这道题自己的那一个环境：一道题一个工作区（<root>/tasks/<题号>/workspace），
+    # 换会话不换环境；出站经出口网关，档位是“包源”，授权范围里人写的端口段与整台主机也编进去；工具面多
+    # jobs、env、ask_human（功法 h3.base@3）。缺省不给：组装根在打开做完模型的那一份里接上
+    task_envs: EnvPort | None = None
+    # 包源表（设置层 net.packages，缺即内置的那一张）：组装根给出读当前设置的函数。只编给任务级环境
+    packages: Callable[[], Sequence[str]] | None = None
+    env_limits: Limits = TASK_LIMITS  # 任务级环境的资源上限（17 §6.5；宿主不够时执行层取一半并照实说）
 
 
 @dataclass
@@ -240,17 +255,26 @@ class SessionRunner:
         task_token = "pdt-" + secrets.token_urlsafe(24)
         sdir = self.cfg.root / lease_id
         ws = sdir / "workspace"
-        ws.mkdir(parents=True, exist_ok=True)
+        # 功法取这道题开题时记下的那一版（FJ6）：散火、换火之后，在跑的题照旧按原版本跑完
+        gf = for_problem(self.reader.state["problems"].get(pid))
+        tenv = self._task_env(pid, role, gf)
+        if tenv:  # 做完模型：工作区按题，会话目录里的 workspace 指向它（模型容器与启动器照旧按会话目录认租约）
+            sdir.mkdir(parents=True, exist_ok=True)
+            self._task_ws(pid).mkdir(parents=True, exist_ok=True)
+            if not ws.is_symlink():
+                ws.symlink_to(self._task_ws(pid), target_is_directory=True)
+        else:
+            ws.mkdir(parents=True, exist_ok=True)
         (sdir / "home").mkdir(exist_ok=True)
         # 会话形态（功法 H1 的清单，paoding_fenjue）：带哪些工具、要不要接力、以什么收尾。
         # 独行（开放道，open-lane §3.2）一个会话做到底，交付即结束，接力时拷上一个会话的工作区；三段式写论断、交判官
-        # 功法取这道题开题时记下的那一版（FJ6）：散火、换火之后，在跑的题照旧按原版本跑完
-        gf = for_problem(self.reader.state["problems"].get(pid))
         shape = gf.form(role, pid)
         tools: tuple[str, ...] = tuple(shape["tools"])
-        if shape["relay"]:
+        if shape["relay"] and not tenv:  # 任务级环境：工作区本来就是这道题的那一个，不拷
             self._relay(pid, lease_id, ws, shape["relay"])
         face = gf.params("H3", "h3.base")
+        if tenv:  # 后台任务、环境现状、求助：只有任务级环境上的做完模型会话有（h3.base@3）
+            tools = (*tools, *(t for t in face.get("continuous", ()) if t not in tools))
         driver: str | None = shape.get("driver")  # 固定流程的驱动程序代替 CLI（方案分析，焚决 13 §3）
         fixed = bool(shape.get("fixed_tools"))  # 工具面由形态写死：不追加申请工具与资料工具
         if not fixed and self.cfg.grants_runtime and self.cfg.grants_runtime():  # 运行时扩权开着才给申请工具
@@ -261,7 +285,17 @@ class SessionRunner:
         boxed = "exec" in tools or bool(shape.get("sandbox"))  # 形态可以要沙箱而不给模型 exec（宿主工具自己用）
         owned = None  # 本会话自己起的执行容器：会话结束即销毁（3.5.5 的 3）
         no_box = ""  # 执行容器起不来的原因（执行层编不了这道题的授权，例如范围里有它连不了的外部主机）
-        if boxed and sandbox_id is None and hasattr(self.executor, "launch"):
+        if tenv:
+            try:
+                sandbox_id = self._ensure_env(pid, lease)
+            except Exception as e:  # noqa: BLE001  编不了授权或起不来：按失败释放，司南按故障退避再派（h2.sinan@3）
+                why = f"执行环境起不来：{e if isinstance(e, ScopeError) else launch_fault(e)}"
+                LOG.warning("会话 %s 的%s", lease_id, why)
+                try:
+                    return self._fail(rec, token, pid, lease_id, why)
+                finally:
+                    self.issuer.revoke(token)
+        elif boxed and sandbox_id is None and hasattr(self.executor, "launch"):
             try:
                 sandbox_id = owned = self._launch_sandbox(pid, lease, ws)
             except ScopeError as e:
@@ -281,8 +315,9 @@ class SessionRunner:
                     return self._fail(rec, token, pid, lease_id, why)
                 finally:
                     self.issuer.revoke(token)
-        s = Session(pid, lease_id, role, token, ws, tools, sandbox_id if boxed else None)
+        s = Session(pid, lease_id, role, token, ws, tools, sandbox_id if (boxed or tenv) else None)
         s.no_box = no_box
+        s.task_env = tenv
         an = tunshi.Analysis(shape["ref"], self.cfg.analysis or (lambda _pid: {})) if driver else None
         max_turns = int(shape.get("max_turns") or self.cfg.max_turns)
         s.kb_cite = shape["kb_cite"]
@@ -297,7 +332,8 @@ class SessionRunner:
             access=lambda: self.reconcile(lease_id),
             knowledge=kb if "kb_search" in tools else None,
             analysis=an,
-            approved_open=self.cfg.approved_open,
+            approved_open=self.cfg.approved_open or tenv,
+            envs=self.cfg.task_envs if tenv else None,
         )
         url = self.endpoint.mount(host)
         log = act.ActivityLog(sdir, s.secrets, lease_id)  # 实时活动（工作台轮询 activity()；原话里的凭据先遮盖）
@@ -305,7 +341,9 @@ class SessionRunner:
             "proc": None,
             "closing": False,
             "killed": None,
-            "sandbox_id": s.sandbox_id,
+            # 任务级环境不归会话：叫停、终止只结束会话，环境留到关题（17 §6.1）
+            "sandbox_id": None if tenv else s.sandbox_id,
+            "task_env": tenv,
             "ws": ws,
             "env": {**self.cfg.extra_env, **(self.cfg.env_for(lease) if self.cfg.env_for else {})},
             "activity": log,
@@ -707,6 +745,14 @@ class SessionRunner:
         """运行时扩权（docs/design/runtime-grants/ §5）：按当前的 Problem.scope 重编这个会话的授权，
         把在跑的沙箱的闸门对齐过去（热加、热撤销）。执行器不支持热对齐时返回 None，等下一个租约。"""
         lv = self.live.get(lease_id)
+        if lv is not None and lv.get("task_env") and self.cfg.grants_hot:
+            lease = self.reader.state["leases"][lease_id]
+            try:  # 任务级环境：重编规格交给 ensure，在跑的网关当场对齐放行表，执行容器不动
+                self._ensure_env(lease["problem_id"], lease)
+            except Exception as e:  # noqa: BLE001  对不齐照实告诉调用方，会话照常跑
+                LOG.warning("会话 %s 的出口网关没能对齐：%s", lease_id, e)
+                return {"added": [], "removed": [], "unsupported": str(e)}
+            return {"added": [], "removed": []}
         hot = getattr(self.executor, "reconcile", None)
         if lv is None or not lv.get("sandbox_id") or hot is None or not self.cfg.grants_hot:
             return None
@@ -719,6 +765,46 @@ class SessionRunner:
         if out.get("added") or out.get("removed"):
             LOG.info("会话 %s 的出站闸门已对齐：新增 %s，撤下 %s", lease_id, out.get("added"), out.get("removed"))
         return out
+
+    def _task_env(self, pid: str, role: str, gf: View) -> bool:
+        """这个会话用不用任务级环境：接了它、题是做完模型、席位是求解，并且这道题开题时的那一版功法的工具面
+        认得它（h3.base@3 起写了 continuous）。复核会话照旧（在副本上、自己的容器里）；开在旧功法下的做完模型的题
+        照旧按租约起容器跑完（FJ6）。"""
+        p = self.reader.state["problems"].get(pid)
+        if self.cfg.task_envs is None or role != "solve" or p is None or p.get("exec_model") != "continuous":
+            return False
+        return bool(gf.params("H3", "h3.base").get("continuous"))
+
+    def _task_ws(self, pid: str) -> Path:
+        return self.cfg.root / "tasks" / pid / "workspace"
+
+    def _ensure_env(self, pid: str, lease: Mapping[str, Any]) -> str:
+        """按这道题此刻的授权范围编规格，让它的任务级环境处在能用的状态（建、唤醒、认领、重建或对齐闸门），
+        返回环境标识。规格：批了就开（求解会话编入没撤销的全部规则），档位“包源”加设置层的包源表，端口段照编。"""
+        te = self.cfg.task_envs
+        assert te is not None
+        st = self.reader.state
+        p = st["problems"][pid]
+        ws = self._task_ws(pid)
+        if not getattr(te, "system_packages", True):  # 关了装系统包：容器里的进程没有能力，靠目录权限写工作区
+            ws.chmod(0o777)
+        ceiling, approved = solve_reach(lease, p)
+        env = {**p["env"], "base": self.cfg.bases.get(p["env"]["base"], p["env"]["base"])}
+        packages = tuple(self.cfg.packages()) if self.cfg.packages else ()
+        spec = compile_spec(
+            f"t-{pid}".replace("_", "-"),
+            p["scope"],
+            env,
+            ceiling,
+            approved,
+            str(ws),
+            limits=self.cfg.env_limits,
+            tier="packages",
+            packages=packages,
+            spans=True,
+        )
+        sid: str = te.ensure(pid, spec)["sid"]
+        return sid
 
     def _spec(self, pid: str, lease: Mapping[str, Any], ws: Path) -> ExecSpec:
         """编译授权：上限取所服务 Intent 的 risk，Bootstrap 取 r0，开放道的 solve 取 r1（只含人批过的规则）；

@@ -57,7 +57,8 @@ class ToolEndpoint:
         if method == "ping":
             return {"jsonrpc": "2.0", "id": mid, "result": {}}
         if method == "tools/list":
-            return {"jsonrpc": "2.0", "id": mid, "result": {"tools": tool_schemas(host.s.tools, host.s.tool_order)}}
+            tools = tool_schemas(host.s.tools, host.s.tool_order, host.s.task_env)
+            return {"jsonrpc": "2.0", "id": mid, "result": {"tools": tools}}
         if method == "tools/call":
             p = msg.get("params") or {}
             try:
