@@ -57,6 +57,14 @@ def default_transport() -> str:
     return "tcp" if sys.platform == "darwin" else "unix"
 
 
+def short_dir(prefix: str) -> Path:
+    """给 Unix 套接字用的临时目录，建在 /tmp 下。套接字的路径有上限（Linux 108 字节、macOS 104 字节），
+    而系统临时目录在 macOS 上本身就有五十来个字节，再加目录名与文件名就在上限边上。
+    /tmp 用不了时才退回系统临时目录。目录只有属主进得去（mkdtemp 建的是 0700）。"""
+    base = "/tmp" if os.path.isdir("/tmp") and os.access("/tmp", os.W_OK | os.X_OK) else None
+    return Path(tempfile.mkdtemp(prefix=prefix, dir=base))
+
+
 class LaunchError(RuntimeError):
     pass
 
@@ -174,9 +182,9 @@ class ContainerLauncher:
         self._own_sock_dir = False
         self._bridges: list[UnixBridge] = []
         if self.transport == "unix":
-            # 套接字路径有上限（Linux 108 字节、macOS 104 字节），所以放在短路径下，不放数据目录里
+            # 套接字路径有上限，所以放在短路径下（short_dir），不放数据目录里，也不放系统临时目录里
             self._own_sock_dir = sock_dir is None
-            self.sock_dir = Path(sock_dir or tempfile.mkdtemp(prefix="pd-ep-"))
+            self.sock_dir = Path(sock_dir) if sock_dir else short_dir("pd-ep-")
             self.sock_dir.chmod(0o700)
             self._bridges = [
                 UnixBridge(self.sock_dir / "proxy.sock", proxy_port),
