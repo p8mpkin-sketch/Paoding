@@ -45,6 +45,25 @@
 
 集成测试 `tests/test_integration.py`（需要 Docker）：假 CLI 经端点代理与工具端点，落到真的执行层与真的图服务。`tests/test_container.py`（需要 Docker）：假 CLI 跑在模型容器里，验容器内到得了工具端点与端点代理、到不了外网、宿主、题目容器。
 
+### 任务级环境（执行模型重做 17 §6，1e 第一份）
+
+`AdapterConfig.task_envs` 给了任务级环境（执行层的 `TaskEnvs`，形状是 `tools.EnvPort`）时，做完模型的题（`Problem.exec_model = continuous`）上的**求解会话**不再按租约起执行容器，而用这道题自己的那一个环境。三样同时成立才走这条路：接了它、题是做完模型、这道题开题时的那一版功法的 H3 写了 `continuous`（`h3.base@3` 起）。开在旧功法下的题、班次模型的题、复核会话、没接它的部署，逐字照旧。
+
+| 做什么 | 怎么做 |
+| --- | --- |
+| 工作区 | 按题：`<root>/tasks/<题号>/workspace`。会话目录里的 `workspace` 是指向它的符号链接，模型容器与启动器照旧按会话目录认租约。不接力、不拷：换会话不换工作区 |
+| 派工 | 每个求解会话开始时 `ensure` 一次（建、唤醒、认领、重建，或者在跑就对齐闸门）。规格：批了就开（`solve_reach` 带上题），档位 `packages` 加 `AdapterConfig.packages()` 给的包源表，`spans=True`，资源上限 `AdapterConfig.env_limits`（缺省执行层的 `TASK_LIMITS`）。起不来按失败释放，原因写“执行环境起不来：…” |
+| 热对齐 | 人批了或撤了一条规则：`reconcile` 重编规格交给 `ensure`，网关当场对齐，执行容器不动 |
+| 结束 | 会话结束、被叫停、被终止都不拆环境：它活到关题，由清扫钩子按题管 |
+| 工具面 | `h3.base@3` 的 `continuous`：多 `jobs`、`env`、`ask_human`。`exec` 换成到时转后台的那一种（`wait_s` 缺省 120、至多 600；`background`；不收旧的 `timeout_s`），`show` 的区间放宽到 64 KB |
+| 通知 | 执行层攒着的通知（后台任务跑完了、休眠时停了哪些任务）随任意一个工具的返回带出（`notices`），取走即清 |
+| 求助 | `ask_human` 提交内核的 `ask`，凭据先遮掉（与 `request_access`、`deliver` 同一个做法）；内核查字段、只许在途的求解会话提交 |
+| 交付 | 交付成功之后，停掉这道题环境里还在跑的后台任务（到停下为止的输出照常留档），返回里带 `jobs_stopped`（停了几个），停了的话 `detail` 多一句。交付之后工作区不再被后台任务改，复核拷到的就是交付时的样子；之后只有人的追问会再改它。停不了的不影响交付 |
+
+组装根还没有接它（`task_envs` 缺省 `None`）：接线连同求解会话的形态（`h1.solo@3`：提示词、处境同源、原地续接、无轮数上限）在 1e 的下一份一起打开。
+
+测试：`tests/test_task_env_session.py`（真图服务、假 CLI、任务级环境的进程内替身：哪些会话用它、规格、工作区按题、热对齐、起不来、叫停不拆、工具形状、通知、求助、照旧的三种）；`tests/test_task_env_docker.py`（真容器与出口网关：到时转后台的那句话与任务号、等它跑完拿到 `shell:background` 的留档并能当交付的依据；环境被外面删掉之后下一次派工重建、工作区原样，会话在跑时没了的那句人话与原因码，回显里没有 `SandboxGone`）。
+
 ### 运行时扩权（`docs/design/runtime-grants/` §6，2026-11-19）
 
 - `AdapterConfig.grants_runtime`（组装根给出读设置层 `grants.runtime` 的函数）为真时，会话多一个工具 `request_access {target: "host:port", why}`，系统提示在工具清单后补一段（`package.ACCESS_NOTE`）。入参只收这两个键，风险与动作不由申请方给。
