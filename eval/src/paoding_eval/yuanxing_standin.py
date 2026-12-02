@@ -10,6 +10,7 @@
 PD_STANDIN（JSON，可缺）用来演各种毛病：
 - calls：发几次调用（缺省 2）；models：逐次调用各用哪个模型（缺省都用 `--model`）
 - extra_tools：启动事件里多报几样工具（演「带上了白名单之外的工具」）
+- web_call：流水里记一次联网搜索的工具调用（演「关掉了却还是用上了」）
 - skip_answer：不写输出文件；hang：先睡这么多秒；exit：以这个码退出
 只用标准库；以 `python3 -I` 运行。
 """
@@ -33,7 +34,9 @@ BOOLEANS = {
     "--disable-slash-commands",
     "--no-session-persistence",
     "--no-chrome",
+    "--dangerously-skip-permissions",
 }
+FULL_TOOLS = ["Bash", "Read", "Write", "Edit", "Glob", "Grep", "WebSearch", "WebFetch"]  # 不给 --tools 时自带的
 
 
 def parse(argv: list[str]) -> dict[str, Any]:
@@ -85,7 +88,10 @@ def main(argv: list[str]) -> int:
         (home / MARK).write_text("上一次来过\n", encoding="utf-8")
     except OSError:
         pass
-    tools = [t for t in str(flags.get("--tools", "")).split(",") if t] + list(script.get("extra_tools") or [])
+    # 不给 --tools（“能力完整”一档）时带上自带的全部工具，去掉 --disallowedTools 点名的
+    off = {t for t in str(flags.get("--disallowedTools", "")).split(",") if t}
+    given = [t for t in str(flags.get("--tools", "")).split(",") if t] if "--tools" in flags else FULL_TOOLS
+    tools = [t for t in given if t not in off] + list(script.get("extra_tools") or [])
     surface = {"tools": tools, "mcp_servers": [], "skills": [], "slash_commands": [], "plugins": [], "agents": []}
     emit({"type": "system", "subtype": "init", "model": model, "home_dirty": dirty, **surface})
     if script.get("hang"):
@@ -100,6 +106,9 @@ def main(argv: list[str]) -> int:
             failed = True
             break
         emit({"type": "assistant", "message": {"model": got.get("model"), "usage": got.get("usage")}})
+        if script.get("web_call"):
+            use = {"type": "tool_use", "id": "w1", "name": "WebSearch", "input": {"query": "…"}}
+            emit({"type": "assistant", "message": {"model": got.get("model"), "content": [use]}})
         seen[str(got.get("model"))] = {}
         for k in usage:
             usage[k] += int((got.get("usage") or {}).get(k) or 0)
