@@ -3,6 +3,7 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test } from "@playwright/test";
 import { KAITI } from "../mock/kaiti";
+import { WIDEN_PID, widenTask } from "./widen-task";
 
 const TOKEN = "mock-human-token";
 const PAGES = ["/", "/today", "/inbox", "/problems", "/new", "/import", "/import/platform", "/readings", "/capability", "/capability/analyses", "/capability/analyses/p_fixture_delta_code", "/capability/analyses/p_fixture_alpha_code/process", "/capability/analyses/p_fixture_gamma_code", "/capability/analyses/p_fixture_beta_code", "/capability/analyses/p_fixture_delta_code.dry", "/capability/candidates", "/models", "/knowledge", "/knowledge/memory", "/settings", "/p/demo-1", "/p/demo-3", "/p/demo-4", "/p/demo-5", "/p/demo-6", "/p/demo-7", "/p/demo-8", "/p/demo-11"];
@@ -312,6 +313,33 @@ for (const theme of THEMES) {
     await page.locator('[data-action="stated-revoke-go"]').click();
     await expect(page.locator("[data-stated-reach] [data-stated-off]")).toBeVisible();
     await scan("撤销之后");
+  });
+}
+
+// 扩权卡上把申请的端口改宽：三种选法、填错时的提示，各扫一遍。
+for (const theme of THEMES) {
+  test(`axe：扩权卡上把端口改宽（${theme}）`, async ({ page, request }) => {
+    await page.addInitScript((t) => localStorage.setItem("paoding.theme", t), theme);
+    const scan = async (what: string) => {
+      await page.waitForTimeout(200);
+      const r = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"]).analyze();
+      expect(r.violations.map((v) => `${what} ${v.id}（${v.impact}）× ${v.nodes.length}：${v.nodes.slice(0, 3).map((n) => n.target.join(" ")).join(" | ")}`)).toEqual([]);
+    };
+    await widenTask(request);
+    await page.goto(`/p/${WIDEN_PID}`);
+    await expect(page.locator("[data-conn-label]")).toHaveText("实时");
+    await page.locator('[data-banner="scope"]').click();
+    const card = page.locator('[data-card="scope"]');
+    await expect(card.locator("[data-widen]")).toBeVisible();
+    await scan("只这个端口");
+    await card.locator('[data-widen-mode="span"]').check();
+    await expect(card.locator("[data-widen-error]")).toBeVisible();
+    await scan("端口段没填全");
+    await card.locator("[data-widen-hi]").fill("32767");
+    await expect(card.locator("[data-widen-note]")).toBeVisible();
+    await scan("端口段填好");
+    await card.locator('[data-widen-mode="all"]').check();
+    await scan("整台主机");
   });
 }
 

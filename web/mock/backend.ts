@@ -73,10 +73,12 @@ type Verdict = { seq: number; request: string; target: string; result: "pass" | 
 type ScopeReq = {
   id: string; seq: number; rules: ScopeRule[]; why: string; auto: boolean; blockers: string[]; by: string; session?: string; role?: string;
   intent?: string; riskRows: (number | null)[]; status: "pending" | "granted" | "denied";
-  decided?: { seq: number; by: string; via?: "auto" | "approval"; policy_version?: number; reason?: string };
+  decided?: { seq: number; by: string; via?: "auto" | "approval"; policy_version?: number; reason?: string; patterns?: string[] };
 };
 type Problem = ProblemInput & { profile: Profile; derived_profile: Profile; opened_seq: number; opened_ts: number; closed_seq?: number; closed_ts?: number; terminal?: Terminal;
-  shelf?: { state: "active" | "archived" | "trash"; seq: number; ts: number }; pinned?: boolean; renamed?: { seq: number; from: string }[] };
+  shelf?: { state: "active" | "archived" | "trash"; seq: number; ts: number }; pinned?: boolean; renamed?: { seq: number; from: string }[];
+  /** 执行模型：真图服务开题时由设置抄入事件；假服务里只有测试直接写进开题事件的任务带它。 */
+  exec_model?: "continuous" };
 // 整理（curate，v5 第三期软删）：与 graph/reducer/curate.py 同规则
 const TRASH_MS = 30 * 86_400_000;
 const trashUntil = (p: Problem) => (p.shelf?.state === "trash" ? p.shelf.ts + TRASH_MS : null);
@@ -146,7 +148,7 @@ function project(events: Event[], pid: string, asOf: number): State {
         const r = s.scopeReqs.get(b.request);
         if (!r) break;
         r.status = b.decision === "approve" ? "granted" : "denied";
-        r.decided = { seq: ev.seq, by: ev.actor.id, ...(b.via ? { via: b.via } : {}), ...(b.policy ? { policy_version: b.policy.version } : {}), ...(b.reason ? { reason: b.reason } : {}) };
+        r.decided = { seq: ev.seq, by: ev.actor.id, ...(b.via ? { via: b.via } : {}), ...(b.policy ? { policy_version: b.policy.version } : {}), ...(b.reason ? { reason: b.reason } : {}), ...(b.patterns ? { patterns: b.patterns } : {}) };
         if (b.decision === "approve" && s.problem) {
           const scope = [...s.problem.scope, ...(b.rules as ScopeRule[]).map((x) => ({ ...x, granted: { seq: ev.seq, by: ev.actor.id, request: r.id } }))];
           s.problem = { ...s.problem, scope, profile: b.derived, derived_profile: b.derived };
@@ -499,7 +501,10 @@ function card(s: State, pid: string, kind: CardKind, id: string): { card: { kind
       decision: r.decided ? {
         decision: r.status === "granted" ? "approve" : "deny", by: r.decided.by, seq: r.decided.seq,
         via: r.decided.via ?? null, policy_version: r.decided.policy_version ?? null, reason: tag("human_reason", r.decided.reason ?? ""),
+        ...(r.decided.patterns ? { patterns: r.decided.patterns } : {}),
       } : null,
+      // 做到做完为止的任务上，人可以在卡上把申请的端口改宽（真图服务另看形状开关；假服务按开着算）
+      ...(s.problem!.exec_model === "continuous" && r.status === "pending" && !r.intent && !closed(s) ? { widen: true } : {}),
     };
     fields = f; display = disp;
   } else return "not_found";
@@ -703,13 +708,27 @@ export function createMock(opts: { autoplayMs?: number } = {}) {
           if (!reason) throw new Rejected("schema_error", "拒绝须写理由");
           return { request: r.id, decision: "deny", reason, seen: b.seen };
         }
+        // 人把端口改宽（真图服务 reducer/grants.py 的 _widen）：同一台主机的 主机:低-高 或 主机:*，盖住申请的端口；
+        // 改宽后的风险按改后的写法重查，假服务的风险表里没有网络规则，所以一律是未命中的 r2，只升不降
+        const given = b.patterns as string[] | undefined;
+        if (given !== undefined && (!Array.isArray(given) || given.length !== r.rules.length)) throw new Rejected("schema_error", "patterns 是与 rules 一一对应的地址列表，只在批准时给");
+        let widenedAny = false;
         const rules = r.rules.map((x, k) => {
           const want = (b.risk as Risk[] | undefined)?.[k] ?? x.risk;
           if (RISK_RANK[want] < RISK_RANK[x.risk]) throw new Rejected("schema_error", `${x.pattern} 的风险只可上调`);
-          return { ...x, risk: want };
+          const pat = given?.[k] ?? x.pattern;
+          if (pat === x.pattern) return { ...x, risk: want };
+          if (s.problem!.exec_model !== "continuous") throw new Rejected("schema_error", "端口段与整台主机只在做到做完为止的任务上可用");
+          const cut = x.pattern.lastIndexOf(":"), host = x.pattern.slice(0, cut), port = Number(x.pattern.slice(cut + 1));
+          const m = pat.match(/^(.+):(?:\*|([0-9]{1,5})-([0-9]{1,5}))$/);
+          if (!m) throw new Rejected("schema_error", `改写只能改成同一台主机的 主机:低-高 或 主机:*：${JSON.stringify(pat)}`);
+          const [lo, hi] = m[2] ? [Number(m[2]), Number(m[3])] : [1, 65535];
+          if (m[1].toLowerCase() !== host.toLowerCase() || lo >= hi || lo < 1 || hi > 65535 || port < lo || port > hi) throw new Rejected("schema_error", `${pat} 要与申请的 ${x.pattern} 同一台主机，并且盖住申请的端口`);
+          widenedAny = true;
+          return { ...x, pattern: pat, risk: RISK_RANK[want] < RISK_RANK.r2 ? ("r2" as Risk) : want };
         });
         const derived = deriveProfile([...activeScope(s.problem.scope), ...rules], (s.problem.goal.check ?? NO_CHECK).judge_id);
-        return { request: r.id, decision: "approve", seen: b.seen, rules, derived, ...(reason ? { reason } : {}) };
+        return { request: r.id, decision: "approve", seen: b.seen, rules, derived, ...(reason ? { reason } : {}), ...(widenedAny ? { patterns: rules.map((x) => x.pattern) } : {}) };
       }
       case "revoke_scope": {
         const k = b.rule as number;

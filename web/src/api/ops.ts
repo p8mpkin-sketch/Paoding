@@ -24,9 +24,9 @@ export const ops = {
   extend: (seen: Seen): Op => ({ op: "extend", body: { seen } }),
   budgetAdd: (usd_milli: number): Op => ({ op: "budget_add", body: { usd_milli } }),
   // —— 运行时扩权（runtime-grants §7）：与 pd scope 同一组字段 ——
-  /** risk 只在人要上调时给，与申请的规则一一对应。 */
-  grantScope: (request: string, seen: Seen, risk?: string[]): Op =>
-    ({ op: "grant_scope", body: { request, decision: "approve", seen, ...(risk ? { risk } : {}) } }),
+  /** risk 只在人要上调时给，与申请的规则一一对应。patterns 只在人把端口改宽时给（执行模型重做 §7.3），同样一一对应。 */
+  grantScope: (request: string, seen: Seen, risk?: string[], patterns?: string[]): Op =>
+    ({ op: "grant_scope", body: { request, decision: "approve", seen, ...(risk ? { risk } : {}), ...(patterns ? { patterns } : {}) } }),
   denyScope: (request: string, reason: string, seen: Seen): Op => ({ op: "grant_scope", body: { request, decision: "deny", reason, seen } }),
   revokeScope: (rule: number, reason: string): Op => ({ op: "revoke_scope", body: { rule, reason } }),
   // —— 人工验收（宪章 D3、02 §3.3）：与 pd accept / pd reject 同一组字段；seen 是收尾卡 ——
