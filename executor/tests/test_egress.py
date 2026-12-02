@@ -504,9 +504,18 @@ def test_the_control_port_takes_one_line_and_answers_one_line(gw):
     d = tempfile.mkdtemp(prefix="pdgw")  # 套接字的路径有长度上限：不用测试的临时目录
     path = os.path.join(d, "ctl.sock")
     threading.Thread(target=egress.serve_ctl, args=(path,), daemon=True).start()
+    # 等到它在听：serve_ctl 先绑定、再改权限、再听，文件一出现就看权限会赶在改之前（CI 上撞到过一次 0o755）。
+    # 听之前连不上，所以那一刻的权限没有用处；要看的是开始收连接时的权限
     end = time.monotonic() + 3
-    while not os.path.exists(path) and time.monotonic() < end:
-        time.sleep(0.01)
+    while time.monotonic() < end:
+        probe = socket.socket(socket.AF_UNIX)
+        try:
+            probe.connect(path)
+            break
+        except OSError:
+            time.sleep(0.01)
+        finally:
+            probe.close()
     assert os.stat(path).st_mode & 0o777 == 0o600
     for req, want in ((b'{"op": "ping"}\n', PONG), (b"junk\n", False), (b'{"op": "ping"}\n', PONG)):
         c = socket.socket(socket.AF_UNIX)
