@@ -81,9 +81,9 @@
 
 `EnvManager` 管题目环境容器（执行容器的出站目标）：`start(name, image, env, command, ready_port)` 等端口就绪，`reset(name)` 删除后按同一参数重建，`stop(name)` 幂等且只删本层建的。启动参数（含环境变量）只留在本进程内存里，不写日志、不进 Blob、不进任何沙箱。
 
-## 任务级环境（执行模型重做 1b、1c，2026-12-01）
+## 任务级环境（执行模型重做 1b、1c、1d，2026-12-01）
 
-设计：`docs/design/fenjue/17-exec-model.md` §6、§7.2；体质变更 006-12、006-13、006-14（1b），006-10（1c，出口网关，见下面“出站：出口网关”一节）。实现在 `taskenv.py`，对外是 `TaskEnvs`（契约里的协议是 `TaskEnvPort`）。原有的按租约的沙箱（`launch`、`exec`、`destroy_lease`）一行行为没变，班次模型的题照旧用它；任务级环境是并排的另一套，做完模型的题用它（适配层的接线在 1e）。
+设计：`docs/design/fenjue/17-exec-model.md` §6、§7.2；体质变更 006-12、006-13、006-14（1b），006-10（1c，出口网关，见下面“出站：出口网关”一节），006-11（1d，见“身份、装包与工作区的属主”一节）。实现在 `taskenv.py`，对外是 `TaskEnvs`（契约里的协议是 `TaskEnvPort`）。原有的按租约的沙箱（`launch`、`exec`、`destroy_lease`）一行行为没变，班次模型的题照旧用它；任务级环境是并排的另一套，做完模型的题用它（适配层的接线在 1e）。
 
 一道题一个环境，不是一个租约一个。
 
@@ -93,7 +93,7 @@
 | 标签 | `paoding.sandbox`、`paoding.owner=<主机>:<pid>:<启动时刻>`、`paoding.lease`、`paoding.role` | `paoding.sandbox`、`paoding.owner=task:<数据标识>`、`paoding.task=<题号>`、`paoding.realm=<数据标识>`、`paoding.role`；没有租约标签 |
 | 寿命 | `sleep <wall_s>`，到点自己退出 | `--init` 加 `sleep infinity`：活到被停、被删。题的墙钟与预算仍由巡查执行，与它无关 |
 | 属主死了 | 是孤儿，`sweep_orphans` 收 | 不是孤儿。`sweep_orphans` 与 `reclaim` 都不碰带 `paoding.task` 的容器与网络；该不该清由 `tend` 按题判 |
-| 能力 | `--cap-drop ALL`、`no-new-privileges` | 一样（root 与能力集在 1d） |
+| 身份与能力 | 镜像的缺省用户，`--cap-drop ALL`、`no-new-privileges` | 管理员身份（`--user 0:0`），能力只留装系统包的七项，`no-new-privileges` 照旧；`TaskEnvs(system_packages=False)` 退回能力全丢 |
 | 网络 | 内部网络，每台授权主机一个闸门 | 没有自己的网络：加入本环境的出口网关容器（`<sid>-gw`）的网络命名空间，全部出站经网关的规则 |
 
 “这一套数据的标识”由组装层给（`scripts/stack.py` 的 `realm_of`：数据目录解析后的绝对路径的摘要）。同一个数据目录重启多少次都是它；一台机器上两套数据各管各的，认领与清扫只认自己这一套。
@@ -170,9 +170,20 @@
 
 回显上限 32 KB（原来 8 KB）：超过给头尾，中间一行写明全文多长、省掉的是第几到第几字节。
 
+### 身份、装包与工作区的属主（1d，体质变更 006-11）
+
+设计：17 §6.1（工作区的属主）、§6.4（装包）。只有任务级环境这样；按租约的沙箱一行没动。
+
+- **身份与能力。** 执行容器以管理员身份运行，`--cap-drop ALL` 之后只加回七项：`CHOWN`、`DAC_OVERRIDE`、`FOWNER`、`FSETID`、`SETUID`、`SETGID`、`KILL`（`PKG_CAPS`）。系统包管理器装得上带维护脚本的包（建系统用户、改属主、设置组位、切用户执行）；少了 `FSETID` 时置组位会被悄悄丢掉。挂载、建设备节点、新命名空间、换根、原始套接字、给连接打标记（出口网关认的那个）都做不到，宿主的进程看不到。`no-new-privileges` 保留；不挂宿主目录（工作区与只读的解析配置除外），不给容器服务的套接字。Linux 上建议部署时开用户命名空间映射，使容器里的管理员不是宿主的管理员（容器服务的配置，不在执行层）。
+- **撤回。** `TaskEnvs(..., system_packages=False)`：能力全丢、镜像的缺省用户，只许 pip（1b 的做法）。只对之后建起来的环境起作用。组装层的配置项随 1e。
+- **权限掩码。** 每条命令的外壳先 `umask 022`：`docker exec` 里的掩码跟着容器服务的进程走，各台机器不一样（核对时见过 0000）。
+- **工作区的属主。** 每条命令结束后（前台的、后台的、被停的都算），在交回结果之前，把这条命令期间新建或改过的、管理员属主的工作区文件改回工作区目录的属主（会话后端的那个用户）：`find /workspace -xdev -newerct @<命令开始的那一秒减一> -uid 0 -exec chown -h <属主> {} +`。只在工作区这一个文件系统里找，不跟符号链接（链接改它自己）。工作区目录的属主是管理员、或读不到时不改。这一步要走一遍工作区（只看状态改变时间，不改别的）：两万个文件的工作区约 0.1 秒（云端 Linux 上量的）。环境已经停了时不报错，下一条命令结束时再改。
+- **虚拟环境。** 环境建起来（第一次、重建）时，工作区里没有 `/workspace/.venv` 就建一个，`--system-site-packages`，看得见镜像里装好的库。镜像的 python 带 pip 时不另装一份（建一个只要几十毫秒，另装要两三秒），`bin` 里放 `pip`、`pip3` 两个转到 `python -m pip` 的小脚本，装的东西照样落在虚拟环境里；不带 pip 时让 venv 自己装；镜像里没有 python3 时不建。每条命令的外壳里，有这个虚拟环境就 `export VIRTUAL_ENV=/workspace/.venv PATH=/workspace/.venv/bin:$PATH`；另带 `PIP_ROOT_USER_ACTION=ignore`、`PIP_DISABLE_PIP_VERSION_CHECK=1`。pip 装的落在工作区，重建、休眠之后都在；装进系统的重建后没了（回显里照实说）。
+- **镜像里已有的系统包。** 环境建起来时把 `dpkg-query` 列出的包记在容器里（`/var/lib/paoding/base-packages`），`status` 据此列出多装的。没有 dpkg 的镜像不记，`system` 一栏为空。
+
 ### 现状
 
-`status(pid)`：镜像与摘要、状态（在跑、停着、不在）、建起来的时刻与活了多久、休眠与重建的次数、后台任务表、资源上限（收过的项照实写）、出站目标。装了哪些包那一半随镜像与装包（1d）。
+`status(pid)`：镜像与摘要、状态（在跑、停着、不在）、建起来的时刻与活了多久、休眠与重建的次数、后台任务表、资源上限（收过的项照实写）、出站目标、身份（`identity`）、虚拟环境的位置（`venv`），以及装了什么（`installed`：`pip` 是虚拟环境里 pip 装的、`名字==版本`，`system` 是相对建环境时多装的系统包）。环境停着或问不到时 `installed` 是 `None`：不为了查它把环境叫醒。
 
 ### 局限（如实）
 

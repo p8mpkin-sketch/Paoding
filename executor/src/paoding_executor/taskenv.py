@@ -17,6 +17,12 @@
   再停网关，唤醒反过来。网关没了执行容器就断网，下一次用到时连同执行容器一起重启。
   休眠时把网络让出来（容器服务的地址池有限），唤醒时重建。
 
+- **装包**（17 §6.4；体质变更 006-11）：执行容器里以管理员身份运行，能力只留装系统包要的七项（`PKG_CAPS`），
+  `no-new-privileges` 照旧；`system_packages=False` 退回能力全丢（只许 pip）。工作区里预置一个虚拟环境
+  （`/workspace/.venv`，看得见镜像里装好的库），每条命令的 `PATH` 先找它，pip 装的东西因此落在工作区、
+  重建后还在。新建文件的权限掩码由命令外壳自己定（022）。每条命令结束后，把这条命令期间新建或改过的、
+  管理员属主的工作区文件改回工作区的属主（会话后端的那个用户），两边都改得动对方的文件。
+
 本模块只管容器与采集。题现在怎样（关了没有、等人多久了）由组装层经 `tend` 的参数告诉它；执行层不读事件账。
 """
 
@@ -87,6 +93,35 @@ _CTL = (
     "sys.stdout.write(b.decode())\n"
 )
 _IPV4 = re.compile(r"\d{1,3}(?:\.\d{1,3}){3}")
+# 执行容器里的身份与能力（17 §6.4；体质变更 006-11）：管理员身份，能力只留装系统包要的这七项。
+# 少了 FSETID 时安装脚本给目录设的置组位会被悄悄丢掉（核对过）；挂载、建设备节点、新命名空间、换根、改网络都没有
+PKG_CAPS = ("CHOWN", "DAC_OVERRIDE", "FOWNER", "FSETID", "SETUID", "SETGID", "KILL")
+UMASK = "022"  # docker exec 里的掩码跟着容器服务的进程走、各台机器不一样（核对时见过 0000）：命令外壳里自己定
+VENV = "/workspace/.venv"  # 工作区里预置的虚拟环境：pip 装的落在工作区，环境重建后还在
+BASE_PACKAGES = "/var/lib/paoding/base-packages"  # 建环境时镜像里已有的系统包（env status 据此列出多装的）
+OWN_S = 60  # 把属主改回去这一步至多等这么久
+# 预置虚拟环境：看得见镜像里装好的库（--system-site-packages）。镜像里的 python 带 pip 时不另装一份
+# （省两三秒），bin 里放 pip、pip3 两个转到 `python -m pip` 的小脚本，装的东西照样落在虚拟环境里；
+# 不带 pip 时让 venv 自己装。没有 python3 的镜像不建。已经有了（重建、唤醒）不动它
+_VENV_SH = rf"""umask {UMASK}
+if command -v python3 >/dev/null 2>&1 && [ ! -x {VENV}/bin/python ]; then
+  if python3 -c 'import pip' >/dev/null 2>&1; then
+    python3 -m venv --without-pip --system-site-packages {VENV} &&
+    for n in pip pip3; do
+      printf '#!/bin/sh\nexec {VENV}/bin/python -m pip "$@"\n' > {VENV}/bin/$n && chmod 755 {VENV}/bin/$n
+    done
+  else
+    python3 -m venv --system-site-packages {VENV}
+  fi
+fi
+mkdir -p {BASE_PACKAGES.rsplit("/", 1)[0]}
+if command -v dpkg-query >/dev/null 2>&1 && [ ! -e {BASE_PACKAGES} ]; then
+  dpkg-query -W -f '${{Package}}\n' | sort > {BASE_PACKAGES}
+fi
+true
+"""
+# pip 在管理员身份下照常装（装进工作区里的虚拟环境），不提示“以管理员身份运行 pip”，也不去问有没有新版本
+_PIP_ENV = ("-e", "PIP_ROOT_USER_ACTION=ignore", "-e", "PIP_DISABLE_PIP_VERSION_CHECK=1")
 TASK_LIMITS = Limits(cpu=4.0, mem_mb=8192, pids=1024, wall_s=0)  # 设置层没给值时的缺省；wall_s 在任务级环境里不用
 LOG = logging.getLogger("executor.taskenv")
 
@@ -181,12 +216,15 @@ class TaskEnvs:
         gateway_image: str = GATEWAY_IMAGE,
         wan: str | None = None,
         resolvers: list[str] | None = None,
+        system_packages: bool = True,
         keep_s: int | None = None,
     ):
         """gateway_image：出口网关的镜像。wan：网关够到外面用的那张网络；不给就每个环境自己建一张（`<sid>-out`，
         只在有本机容器之外的目标时才建）。resolvers：网关向上游解析时问谁；不给就用容器服务配给它的。
-        后两项是给已经有专用出口网络的部署与测试用的。keep_s：名字解析出的地址放行多久（秒），不给是网关的
-        缺省（6 小时）；测试“地址换了，旧地址到期不通”时给短的。"""
+        后两项是给已经有专用出口网络的部署与测试用的。
+        system_packages：执行容器以管理员身份、带装系统包的七项能力运行（缺省）；关掉即能力全丢、只许 pip
+        （体质变更 006-11 的撤回办法）。改了只对之后建起来的环境起作用。
+        keep_s：名字解析出的地址放行多久（秒），不给是网关的缺省（6 小时）；测试“地址换了，旧地址到期不通”时给短的。"""
         self.ex = ex
         self.realm = re.sub(r"[^A-Za-z0-9]", "", realm)[:16]
         if not self.realm:
@@ -196,6 +234,7 @@ class TaskEnvs:
             self.state_dir.mkdir(parents=True, exist_ok=True)
         self._host = host or _host_resources
         self.gateway_image, self.wan, self.resolvers = gateway_image, wan, resolvers
+        self.system_packages = system_packages
         self.keep_s = keep_s
         self.reserved: tuple[int, ...] = ()  # 焚决自己的服务口（组装层起完服务之后填）：到私网地址的这些口硬拒
         etc = self.state_dir or Path(tempfile.mkdtemp(prefix="pd-te-"))
@@ -349,6 +388,41 @@ class TaskEnvs:
             self._save(env)
         return "rebuilt"
 
+    def _identity(self) -> list[str]:
+        """执行容器的身份与能力：管理员身份加装包的七项能力；关掉装系统包时能力全丢（1b 的做法）。"""
+        if not self.system_packages:
+            return ["--cap-drop", "ALL"]
+        return ["--user", "0:0", "--cap-drop", "ALL", *(x for c in PKG_CAPS for x in ("--cap-add", c))]
+
+    def _prepare(self, env: _Env) -> None:
+        """容器刚起来：预置虚拟环境、记下镜像里已有的系统包。做不成不算环境起不来（镜像里可能就没有 python3）：
+        记一笔日志，命令照常能跑，只是 pip 装的会落进容器的系统里。"""
+        started = time.time()
+        p = _try("exec", "-u", "0", env.sid, "sh", "-c", _VENV_SH, timeout=120)
+        if p is None or p.returncode != 0:
+            LOG.warning("任务级环境 %s 没能预置虚拟环境：%s", env.sid, _text(p.stderr)[-200:] if p else "超时")
+        self._own(env, started)
+
+    def _owner(self, env: _Env) -> str | None:
+        """工作区的属主（会话后端的那个用户）。是管理员、或读不到时不改：两边本来就是同一个身份。"""
+        spec = env.spec
+        try:
+            st = os.stat(spec.workspace) if spec is not None else None
+        except OSError:
+            return None
+        return None if st is None or st.st_uid == 0 else f"{st.st_uid}:{st.st_gid}"
+
+    def _own(self, env: _Env, since_s: float) -> None:
+        """把 since_s 以来新建或改过的、管理员属主的工作区文件改回工作区的属主（17 §6.1 的 Q15）。
+        只改状态改变时间不早于这一刻（往前留一秒）的；只在工作区这一个文件系统里找；不跟符号链接，
+        符号链接改它自己。环境已经停了、没有这几个命令时不报错：下一条命令结束时会再改。"""
+        owner = self._owner(env)
+        if owner is None or not self.system_packages:
+            return
+        t = max(0, int(since_s) - 1)
+        script = f"find /workspace -xdev -newerct @{t} -uid 0 -exec chown -h {owner} {{}} + 2>/dev/null; true"
+        _try("exec", "-u", "0", env.sid, "sh", "-c", script, timeout=OWN_S)
+
     def _both(self, env: _Env) -> tuple[str, str]:
         """(执行容器的状态, 网关的状态)，一次问完。"""
         a, b = self._states(env.sid, f"{env.sid}-gw")
@@ -414,8 +488,7 @@ class TaskEnvs:
                 f"{ROLE}=sandbox",
                 "--network",
                 f"container:{gw}",  # 没有自己的网络：用网关的，出站全经网关的规则
-                "--cap-drop",
-                "ALL",
+                *self._identity(),
                 "--security-opt",
                 "no-new-privileges",
                 "--pids-limit",
@@ -434,6 +507,7 @@ class TaskEnvs:
                 "sleep",
                 "infinity",  # 寿命不由任何时限定：活到被停、被删
             )
+            self._prepare(env)
         except BaseException:
             self.ex._live.pop(sid, None)
             _teardown(sid)
@@ -854,8 +928,12 @@ class TaskEnvs:
 
     def _start(self, env: _Env, cmd: str, cwd: str, idem_key: str) -> _Run:
         run = _Run(uuid.uuid4().hex, cmd, cwd, idem_key, int(time.time() * 1000))
-        inner = f"exec 2>&1; exec sh -c {shlex.quote(cmd)}"
-        argv = ["docker", "exec", "-e", f"{RUN_MARK}={run.mark}", "-w", cwd, env.sid, "sh", "-c", inner]
+        inner = (
+            f"umask {UMASK}; "
+            f"if [ -x {VENV}/bin/python ]; then export VIRTUAL_ENV={VENV} PATH={VENV}/bin:$PATH; fi; "
+            f"exec 2>&1; exec sh -c {shlex.quote(cmd)}"
+        )
+        argv = ["docker", "exec", "-e", f"{RUN_MARK}={run.mark}", *_PIP_ENV, "-w", cwd, env.sid, "sh", "-c", inner]
         cap = Capture(self.ex.max_capture, self.ex.spool_dir)
         with env.book:
             env.runs[run.mark] = run
@@ -878,6 +956,7 @@ class TaskEnvs:
             assert spec is not None
             code, ended_s = follow.code, time.time()
             started_s = run.started_ms / 1000
+            self._own(env, started_s)  # 先改属主再交回结果：会话后端拿到结果时就改得动这条命令写的文件
             ended_by, reason = "exit", ""
             if end_as:
                 (ended_by, reason), code = _ENDS[end_as], None
@@ -1055,7 +1134,8 @@ class TaskEnvs:
 
     def status(self, pid: str) -> dict[str, Any]:
         """`env status` 的执行层那一半：镜像与摘要、状态、活了多久、休眠与重建的次数、后台任务、资源上限
-        （取了一半的照实写）、出站目标。装了哪些包由镜像与装包那一份（1d）补。"""
+        （取了一半的照实写）、出站目标、身份，以及装了什么（`installed`：虚拟环境里 pip 装的、系统里相对镜像
+        多装的；环境停着或问不到时是 None，不为了查它把环境叫醒）。"""
         env = self._env(pid)
         spec = env.spec
         assert spec is not None
@@ -1073,7 +1153,26 @@ class TaskEnvs:
             "limits": {"cpu": lim.cpu, "mem_mb": lim.mem_mb, "pids": lim.pids, "halved": list(env.halved)},
             "tier": spec.tier,
             "targets": list(self.ex._live.get(env.sid, {}).get("targets", [])),
+            "identity": {"user": "root", "caps": list(PKG_CAPS)} if self.system_packages else {"caps": []},
+            "venv": VENV,
+            "installed": self._installed(env),
         }
+
+    def _installed(self, env: _Env) -> dict[str, list[str]] | None:
+        """虚拟环境里 pip 装的（`名字==版本`），与系统里相对建环境时多装的系统包。"""
+        if self._state(env.sid) != "running":
+            return None
+        script = (
+            f"if [ -x {VENV}/bin/python ]; then {VENV}/bin/python -m pip list --local --format=freeze "
+            "--disable-pip-version-check 2>/dev/null; fi; echo '--'; "
+            f"if [ -e {BASE_PACKAGES} ]; then "
+            f"dpkg-query -W -f '${{Package}}\\n' | sort | comm -13 {BASE_PACKAGES} -; fi"
+        )
+        p = _try("exec", env.sid, "sh", "-c", script, timeout=30)
+        if p is None or p.returncode != 0:
+            return None
+        pip, _, system = _text(p.stdout).partition("--\n")
+        return {"pip": pip.split(), "system": system.split()}
 
 
 def _job_no(job: str) -> int:
