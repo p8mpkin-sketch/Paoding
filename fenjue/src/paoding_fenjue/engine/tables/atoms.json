@@ -514,6 +514,11 @@
    "atom": "tool.set"
   },
   {
+   "slot": "H3",
+   "key": "continuous",
+   "atom": "tool.set"
+  },
+  {
    "slot": "H4",
    "key": "package",
    "atom": "ctx.package"
