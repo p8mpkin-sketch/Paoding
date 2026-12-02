@@ -221,7 +221,7 @@ def _v_open_problem(state: State, actor: Actor, pid: str, body: Obj, cfg: Config
         if "self_checks" in g:
             return Reject("schema_error", "self_checks 只用于开放道：判定道的完成标准是登记的判据")
         goal = {**g.raw, "check": check, **({"acceptance": acceptance} if acceptance else {})}
-    scope = [_rule(r) for r in body.children("scope")]
+    scope = [_rule(r, stated=True) for r in body.children("scope")]
     if not scope:
         return Reject("schema_error", "scope 必填且非空")
     # 006-8：端口段与整机通配只在将抄入 exec_model 的题上、开关开着时收；三种形状都不是的 net 地址拒

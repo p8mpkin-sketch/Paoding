@@ -27,7 +27,10 @@ from .catalog import Catalog, Form, defaults_catalog
 from .draft import Draft
 from .extract import Extraction, norm
 from .policy import RISK_RANK, Intake, PriorSource, Settings
+from .stated import BadPick, candidates
 
+# 题面里写明的地址默认不进授权范围的原因（stated.Stated.aside）
+_ASIDE = {"quoted": "起草认作引用材料里的", "quote": "引号或引用行里的", "code": "代码里的"}
 ANSWER_SLOT = "$answer"  # 提交前由调用方换成保密库的 VaultRef
 
 
@@ -54,6 +57,8 @@ class Vetted:
     priors_version: str = ""
     # 运行时扩权开着时：原文里起草指认的入口地址，只作展示（确认卡上的原文高亮），不生成规则、不影响道别
     mentions: list[dict[str, Any]] = field(default_factory=list)
+    # 体质修炼 006-7：题面里写明的地址那张表（stated.Stated 的各栏加 on：进没进授权范围）。新建页那一行读它
+    stated: list[dict[str, Any]] = field(default_factory=list)
     external: dict[str, Any] | None = None  # 外部裁决：{connector, judge_id, task}；批次由导入时领题生成（§5.8）
     needs_ack: str | None = None  # "command"：命令有外发的形状，人勾“只检查、不提交”之前不给批次
     notice: bytes | None = None  # 资源公告（导入时领题的说明全文）；有它时 deadline.bound_by 指向它
@@ -68,6 +73,7 @@ class Vetted:
             "input": self.input,
             "priors": self.priors_version,
             **({"mentions": self.mentions} if self.mentions else {}),
+            **({"stated": self.stated} if self.stated else {}),
             "external": self.external,
             "needs_ack": self.needs_ack,
         }
@@ -96,8 +102,14 @@ def vet(
     catalog: Catalog | None = None,
     acceptance: list[Mapping[str, Any]] | None = None,
     strict: bool = False,
+    stated: Mapping[str, bool] | None = None,
 ) -> Vetted:
-    """acceptance：人选了“人工验收”（宪章 D3、02 §3.3）后给的验收清单，
+    """stated：人在新建页对“开题后直接可以访问”那一行的勾选，{地址: 进不进}（体质修炼 006-7）。按地址认，
+    不按下标：回车之前看到的表只有机械的那一道，回车之后起草多认出引用材料，同一个地址取的出处可能换了一处。
+    没给的照默认（引用材料里的不进，其余进）；人表了态的照人的，哪怕起草把它认成了引用材料。
+    地址不在表里、勾了进不了的地址，BadPick。这道题不走开题即批（有判据、人工验收、功能没生效）时勾选不作数：
+    勾选是回车之前做的，那时还不知道这道题进哪条道；结果里没有那张表，授权范围照旧。
+    acceptance：人选了“人工验收”（宪章 D3、02 §3.3）后给的验收清单，
     每项 {span: 区间 id} 或 {text: 人写的陈述}，可带 needs。模型不写条目：草案里没有这一栏。
     strict：人选了“严格判定”。没有可判定的终点就拒绝，不进开放道。"""
     notes: list[Note] = []
@@ -133,9 +145,14 @@ def vet(
         note(
             "draft_unavailable",
             "draft",
-            f"起草不可用（{why}），按原话开题：题面与目标就是原话，题名取原话开头；原文里的地址只当材料、"
-            "金额与时长不认，用默认预算；"
-            + ("执行时要访问外部地址会按需申请" if settings.grants_runtime else "这次不开任何出站"),
+            f"起草不可用（{why}），按原话开题：题面与目标就是原话，题名取原话开头；"
+            + (
+                "原文里写明的地址开题后直接可以访问（引用材料里的除外），金额与时长不认，用默认预算；"
+                "别的外部地址执行时按需申请"
+                if settings.stated_ok("open")
+                else "原文里的地址只当材料、金额与时长不认，用默认预算；"
+                + ("执行时要访问外部地址会按需申请" if settings.grants_runtime else "这次不开任何出站")
+            ),
         )
 
     # ---------- 目标 ----------
@@ -293,6 +310,60 @@ def vet(
     scope: list[dict[str, Any]] = []
     refs: list[str] = []
     mentions: list[dict[str, Any]] = []
+    stated_on = settings.stated_ok(accept)
+    listed: list[dict[str, Any]] = []
+    claimed = {s for s, _ in d.entries}
+    opened: set[str] = set()  # 进了授权范围的地址（小写）：同一个地址在原文里写了几次，都算进了
+    if stated_on:
+        # 体质修炼 006-7：题面里字面出现的地址，开题时就在授权范围里，来源指到题面的区间。地址逐字取自原文
+        picks = {str(k).lower(): bool(x) for k, x in (stated or {}).items()}
+        table = candidates(ext, d, intake.url_ports)  # 开放道的题没有外部平台：区间表里没有要让开的平台地址
+        unknown = sorted(set(picks) - {c.value.lower() for c in table})
+        if unknown:
+            raise BadPick(f"stated 里的地址不在题面里：{unknown}")
+        for c in table:
+            said = picks.get(c.value.lower())
+            if c.blocked and said:
+                raise BadPick(f"{c.value} 是那台电脑上的地址，这一版不能开题即批")
+            on = c.default() if said is None else said and not c.blocked
+            listed.append(c.row(on))
+            where = f"题面第 {c.sentence} 句"
+            if not on:
+                why_off = (
+                    "那台电脑上的地址，这一版不能开题即批"
+                    if c.blocked
+                    else "你去掉了"
+                    if said is False
+                    else f"{_ASIDE[c.aside]}，默认不开"
+                )
+                der.append(
+                    _src("scope.stated", c.value, "human" if said is False else "span", [c.span], f"{where}：{why_off}")
+                )
+                continue
+            opened.add(c.value.lower())
+            risk, row = settings.risk_of("net", c.value, ["connect"])
+            scope.append(
+                {"resource": "net", "pattern": c.value, "actions": ["connect"], "risk": risk, "from": c.origin()}
+            )
+            k = len(scope) - 1
+            picked = f"；{_ASIDE[c.aside]}，你勾上了" if c.aside else ""
+            der.append(
+                _src(
+                    f"scope[{k}].pattern",
+                    c.value,
+                    "human" if c.aside else "span",
+                    [c.span],
+                    f"{where}：开题即可访问{picked}",
+                )
+            )
+            der.append(
+                _src(
+                    f"scope[{k}].risk",
+                    risk,
+                    "table",
+                    note=f"风险表第 {row + 1} 行" if row is not None else "未命中风险表，按规格缺省 r2（只作记录）",
+                )
+            )
     for sid, role in d.entries:
         sp = ext.span(sid)
         assert sp is not None
@@ -300,7 +371,9 @@ def vet(
             refs.append(sp.text)
             der.append(_src("materials", sp.text, "span", [sid], "平台地址：连接器经档案的固定通道访问，不进授权"))
             continue
-        if role == "reference":
+        if stated_on:
+            continue  # 上面那张表已经处理；哪些还当文字材料在下面一并算
+        if role != "entry":
             refs.append(sp.text)
             der.append(_src("materials", sp.text, "span", [sid], "参考资料，只当文字，不开通路"))
             continue
@@ -323,15 +396,27 @@ def vet(
         )
         if row is None:
             note("risk_unmatched", f"scope[{len(scope) - 1}]", f"{sp.value} 不在风险表里，按 r2：每次用到都要你批准")
-    claimed = {s for s, _ in d.entries}
+    roles = dict(d.entries)
     for sp in ext.of("addr") + ext.of("url"):
-        if sp.id not in claimed:
+        if stated_on:
+            # 没进范围的地址只当文字材料；起草指认为参考资料的，进了范围也照旧列进材料清单
+            if str(sp.value).lower() not in opened:
+                refs.append(sp.text)
+                der.append(_src("materials", sp.text, "span", [sp.id], "没有进授权范围的地址：只当文字，不开通路"))
+            elif roles.get(sp.id) == "reference":
+                refs.append(sp.text)
+                der.append(_src("materials", sp.text, "span", [sp.id], "参考资料；开题即可访问"))
+        elif sp.id not in claimed:
             refs.append(sp.text)
             der.append(_src("materials", sp.text, "span", [sp.id], "起草没有指认的地址：只当文字，不开通路"))
     if not scope:
         scope.append({"resource": "workspace", "pattern": "", "actions": ["read", "write"], "risk": "r0"})
         why = "开题零出站，执行时按需申请" if settings.grants_runtime else "原文里没有入口"
         der.append(_src("scope[0]", "workspace（不开任何出站）", "table", note=why))
+    elif stated_on:
+        # 开放道的题总有工作区；题面里的地址排在前面，下标与出处账里记的一致
+        scope.append({"resource": "workspace", "pattern": "", "actions": ["read", "write"], "risk": "r0"})
+        der.append(_src(f"scope[{len(scope) - 1}]", "workspace", "table"))
 
     # ---------- 预算 ----------
     caps = settings.caps
@@ -451,8 +536,8 @@ def vet(
         note("outside_envelope", "scope", "授权不全在练习道信封里（只读、白名单地址）")
     elif not caps_ok:
         note("over_practice_cap", "budget", "预算超过练习上限")
-    v = _done(notes, der, problem, ext, secret, refs, spec, nonce, priors, eligible, intake, zero_confirm, d)
-    v.mentions = mentions
+    v = _done(notes, der, problem, ext, secret, refs, spec, nonce, priors, eligible, intake, zero_confirm, d, stated_on)
+    v.mentions, v.stated = mentions, listed
     if v.lane != "refuse":
         v.external, v.needs_ack = external, needs_ack
     return v
@@ -553,13 +638,15 @@ def _done(
     intake: Intake,
     zero_confirm: bool | None,
     d: Draft | None = None,
+    stated: bool = False,
 ) -> Vetted:
     zc = intake.zero_confirm if zero_confirm is None else zero_confirm
     if any(n.lane == "refuse" for n in notes) or problem is None:
         lane, eligible = "refuse", False
     elif problem["goal"].get("accept") == "open":
         lane, eligible = "open", False
-        if any(r["resource"] != "workspace" for r in problem["scope"]):
+        if any(r["resource"] != "workspace" for r in problem["scope"]) and not stated:
+            # 题面里写明的地址开题即批（体质修炼 006-7）时不出确认卡：新建页回车前已经逐条列出、可以去掉。
             # 运行时扩权关着时原文里的入口会在开题时开通：这时不能零确认（open-lane §3.1 第 3 点的前提）
             lane = "confirm"
             notes.append(
@@ -690,5 +777,5 @@ def override(v: Vetted, ov: Mapping[str, Any], settings: Settings) -> Vetted:
     notes.append(Note("human_edit", "lane", f"你在卡上改了 {'、'.join(touched)}", "confirm"))
     lane = "open" if v.lane == "open" else "confirm"  # 开放道改了预算仍是开放道：人改过的数本来就是人定的
     out = Vetted(lane, False, notes, der, inp, v.statement, v.references, v.spec, v.secret, v.pid, v.priors_version)
-    out.external, out.needs_ack, out.notice = v.external, needs_ack, v.notice
+    out.external, out.needs_ack, out.notice, out.stated = v.external, needs_ack, v.notice, v.stated
     return out

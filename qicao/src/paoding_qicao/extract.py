@@ -252,6 +252,28 @@ def extract(
     return Extraction(len(raw), text, tuple(answers), tuple(spans), tuple(notes))
 
 
+def addresses(text: str, url_ports: dict[str, int] | None = None) -> list[tuple[int, int, str]]:
+    """一段文字里的地址：[(起, 止, "主机:端口")]，按出现的先后，互不重叠。认法与 extract 相同（指令前导词后的
+    “主机 端口”、网址、主机:端口）。给代码区间用：抽取时整段代码是一个区间，里面的地址不单列（体质修炼 006-7）。"""
+    url_ports = url_ports or {"http": 80, "https": 443}
+    out: list[tuple[int, int, str]] = []
+
+    def take(a: int, b: int, host: str, port: int | None) -> None:
+        while b > a and text[b - 1] in _TRAIL:
+            b -= 1
+        if port and 0 < port < 65536 and _valid_host(host) and all(b <= x or a >= y for x, y, _ in out):
+            out.append((a, b, f"{host}:{port}"))
+
+    for m in _LEAD.finditer(text):
+        take(m.start(), m.end(), m.group("host"), int(m.group("port")))
+    for m in _URL.finditer(text):
+        port = m.group("port")
+        take(m.start(), m.end(), m.group("host"), int(port) if port else url_ports.get(m.group("scheme").lower()))
+    for m in _ADDR.finditer(text):
+        take(m.start(), m.end(), m.group("host"), int(m.group("port")))
+    return sorted(out)
+
+
 def norm(s: str) -> str:
     """外泄比较用：去掉全部空白，大小写折叠。"""
     return re.sub(r"\s+", "", s).casefold()

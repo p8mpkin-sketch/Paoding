@@ -170,11 +170,31 @@ def shape_fault(rules: Sequence[ScopeRule]) -> Reject | None:
 # ---------- 解析：提议体里反复出现的几种形状 ----------
 
 
-def _rule(r: Obj) -> ScopeRule:
+def _rule(r: Obj, stated: bool = False) -> ScopeRule:
+    """stated：开题时写下的规则，可以带来源 from（体质修炼 006-7：题面里字面出现的地址，出自题面的哪里）。
+    别处（Intent 的 needs_scope、预览）给了也不留。"""
     risk = r.string("risk", "r2")  # 缺省 r2
     if risk not in RISKS:
         raise BadBody(f"risk 非法：{risk}")
-    return {"resource": r.text("resource"), "pattern": r.text("pattern"), "actions": r.texts("actions"), "risk": risk}
+    out: ScopeRule = {
+        "resource": r.text("resource"),
+        "pattern": r.text("pattern"),
+        "actions": r.texts("actions"),
+        "risk": risk,
+    }
+    if stated and "from" in r:
+        f = r.child("from")
+        if not {"start", "end", "sentence"} <= f.keys() <= {"start", "end", "sentence", "picked"}:
+            raise BadBody("规则的 from 字段为 start、end、sentence，可选 picked")
+        start, end, sentence = (f.raw[k] for k in ("start", "end", "sentence"))
+        if any(type(x) is not int for x in (start, end, sentence)):  # 这是新字段，不沿用“整数值的字符串也收”
+            raise BadBody("规则的 from：start、end、sentence 须为整数")
+        if not 0 <= start < end or sentence < 1 or f.raw.get("picked", True) is not True:
+            raise BadBody("规则的 from：0 ≤ start < end，sentence 从 1 起，picked 只在为真时给")
+        out["from"] = {"start": start, "end": end, "sentence": sentence}
+        if "picked" in f:
+            out["from"]["picked"] = True
+    return out
 
 
 MAX_CONTROL_INPUTS = 8

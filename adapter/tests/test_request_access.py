@@ -133,6 +133,28 @@ def test_above_ceiling_is_granted_but_not_opened_here(tmp_path):
     assert r["status"] == "granted" and r["risk"] == "r1" and "风险上限" in r["detail"]
 
 
+def test_what_a_session_without_an_intent_may_reach():
+    """不服务于 Intent 的会话的（风险上限，标 r2 的编不编）。做完模型的题上批了就开（体质修炼 006-9）：
+    求解与复核会话编入授权范围里没撤销的全部规则；班次模型的题、bootstrap 会话照旧。"""
+    from paoding_adapter.tools import solve_reach
+
+    cont, shift = {"exec_model": "continuous"}, {}
+    assert solve_reach({"kind": "solve"}, cont) == solve_reach({"kind": "verify"}, cont) == ("r2", True)
+    assert solve_reach({"kind": "solve"}, shift) == solve_reach({"kind": "verify"}, shift) == ("r1", False)
+    assert solve_reach({"kind": "solve"}) == ("r1", False)
+    for p in (cont, shift, None):
+        assert solve_reach({"kind": "bootstrap"}, p) == solve_reach(None, p) == ("r0", False)
+
+
+def test_approved_open_is_off_unless_the_assembly_root_turns_it_on(tmp_path):
+    """AdapterConfig.approved_open 缺省关：按租约的沙箱只连得上本机的题目容器，标 r2 的规则照旧不编。"""
+    from paoding_adapter.session import AdapterConfig
+
+    assert AdapterConfig(root=tmp_path).approved_open is False
+    _, host, _ = make(tmp_path)
+    assert host.approved_open is False
+
+
 @pytest.mark.parametrize(
     "args",
     [{"target": "q7.lab:8443"}, {"target": "q7.lab:8443", "why": " "}, {"target": "q7.lab", "why": "x"}],

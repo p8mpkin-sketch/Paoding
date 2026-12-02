@@ -171,14 +171,19 @@ def validate(raw: object) -> dict[str, Any]:
         g = raw["grants"]
         if (
             not isinstance(g, dict)
-            or not {"runtime", "auto"} <= set(g) <= {"runtime", "auto", "readonly_allow"}
+            or not {"runtime", "auto"} <= set(g) <= {"runtime", "auto", "readonly_allow", "statement"}
             or not isinstance(g["runtime"], bool)
+            or not isinstance(g.get("statement", True), bool)
             or not isinstance(g["auto"], dict)
             or set(g["auto"]) != {"practice"}
             or not isinstance(g["auto"]["practice"], bool)
         ):
-            raise BadBody("grants 是 {runtime: bool, auto: {practice: bool}, readonly_allow?: [...]}")
+            raise BadBody("grants 是 {runtime: bool, auto: {practice: bool}, readonly_allow?: [...], statement?: bool}")
         out["grants"] = {"runtime": g["runtime"], "auto": {"practice": g["auto"]["practice"]}}
+        if "statement" in g:
+            # 题面里写明的地址开题即批（docs/design/fenjue/17-exec-model.md §7.3，体质修炼 006-7）的回滚开关：
+            # 可缺，缺即开；只在做完模型的题上有作用。写 false 即回到开题零出站、地址一律执行时申请
+            out["grants"]["statement"] = g["statement"]
         if "readonly_allow" in g:  # 开放道只读白名单（地图 Q36）：可缺，缺即空
             out["grants"]["readonly_allow"] = _readonly_allow(g["readonly_allow"])
     if "lanes" in raw:
