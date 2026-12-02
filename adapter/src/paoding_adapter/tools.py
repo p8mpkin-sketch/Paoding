@@ -478,7 +478,32 @@ class ToolHost:
             res["masked"] = "交付里有原话里的凭据，已遮盖"
         if products:
             res["artifacts"] = len(products)
+        if self.envs is not None:
+            n = self._stop_jobs()
+            res["jobs_stopped"] = n
+            if n:
+                res["detail"] += (
+                    f" 交付时还有 {n} 个后台任务在跑，已经停掉（到停下为止的输出照常留档）："
+                    "交付之后工作区不再变，复核看到的就是交付时的样子。"
+                )
         return res
+
+    def _stop_jobs(self) -> int:
+        """交付成功时停掉这道题环境里还在跑的后台任务（cz 2026-12-02，tizhi-006 13.3）。环境不归会话：会话交付、
+        结束之后它们还在改工作区，紧接着开始的复核拷到的就是改到一半的。到被停为止的输出照常登记留档，停掉不丢
+        证据。返回停了几个。停不了的（环境不在、问不到）不影响交付。"""
+        assert self.envs is not None
+        try:
+            running = [str(j["job"]) for j in self.envs.jobs(self.s.pid) if j.get("state") == "running"]
+        except Exception:  # noqa: BLE001  环境不在（被删、没起）：没有在跑的；交付已经成了，不因为它报错
+            return 0
+        n = 0
+        for job in running:
+            try:
+                n += self.envs.job_stop(self.s.pid, job).get("ended_by") == "stopped"
+            except Exception:  # noqa: BLE001  这一个停不了（刚自己结束了、环境没了）：接着停下一个
+                continue
+        return n
 
     # ---------- review（开放道的复核会话） ----------
 
