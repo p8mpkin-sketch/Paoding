@@ -423,7 +423,11 @@ def scope_card(state: dict, pid: str, rid: str) -> str:
         src = (
             "查风险表，未命中按 r2"
             if rows is None
-            else (f"风险表第 {rows[k] + 1} 条" if rows[k] is not None else "风险表未命中，按缺省 r2")
+            else (
+                f"风险表第 {rows[k] + 1} 条"
+                if rows[k] is not None
+                else "风险表未命中，按缺省 r2" + ("；批准时可用 --risk 标 r1 或 r2" if x["status"] == "pending" else "")
+            )
         )
         o.add("structure", f"新增 {r['resource']} {r['pattern']} {','.join(r['actions'])} 风险 {r['risk']}（{src}）")
     for r in state["problems"][pid]["scope"]:

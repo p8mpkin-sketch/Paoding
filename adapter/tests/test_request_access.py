@@ -199,3 +199,56 @@ def test_prompt_mentions_the_tool_only_when_given():
     assert "request_access" not in plain
     assert "request_access" in on and "没有任何出站权限" in on
     assert on.index("request_access") > on.index("- show：") and on.index("request_access") < on.index("核心概念")
+
+
+# ---------- 回环地址：登记成 host（docs/design/host-loopback/ §2.1） ----------
+
+HOST_ON = dataclasses.replace(ON, external_resources=frozenset({"net", "host"}), grants_resources=frozenset({"host"}))
+
+
+@pytest.mark.parametrize(
+    ("target", "rule"),
+    [
+        ("127.0.0.1:8810", ("host", "127.0.0.1:8810")),
+        ("localhost:8810", ("host", "127.0.0.1:8810")),
+        ("LOCALHOST:8810", ("host", "127.0.0.1:8810")),
+        ("127.9.8.7:8810", ("host", "127.0.0.1:8810")),
+        ("host.docker.internal:8810", ("host", "127.0.0.1:8810")),
+        ("[::1]:8810", ("host", "127.0.0.1:8810")),
+        ("q7.lab:8443", ("net", "q7.lab:8443")),
+        ("localhost.example.com:443", ("net", "localhost.example.com:443")),
+        ("127.example:80", ("net", "127.example:80")),
+        ("localhost:0", ("net", "localhost:0")),  # 端口不合法的不归一：原样交给内核去拒
+        ("localhost:70000", ("net", "localhost:70000")),
+        ("localhost", ("net", "localhost")),
+    ],
+)
+def test_loopback_spellings_become_one_host_rule(target, rule):
+    from paoding_adapter.access import rule_for
+
+    assert rule_for(target) == {"resource": rule[0], "pattern": rule[1], "actions": ["connect"]}
+
+
+def test_a_loopback_target_is_filed_as_host_and_waits_for_a_person(tmp_path):
+    """写法不同的同一个端口是同一条规则：练习道白名单不自动批，进人的待办；批下来之后哪种写法再问都是已批。"""
+    g, host, aligned = make(tmp_path, cfg=HOST_ON)
+    r = host.call("request_access", {"target": "localhost:8810", "why": "任务给的接口在这个地址上"})
+    assert r["status"] == "pending" and aligned == []
+    rid = r["request"]
+    req = g.state["scope_requests"][rid]
+    assert req["rules"] == [{"resource": "host", "pattern": "127.0.0.1:8810", "actions": ["connect"], "risk": "r2"}]
+    assert not req["auto"]
+    human(
+        g, "grant_scope", {"request": rid, "decision": "approve", "seen": seen_card(g.state, "p1", "scope", rid)}, "g1"
+    )
+    for spelling in ("127.0.0.1:8810", "localhost:8810", "host.docker.internal:8810", "[::1]:8810"):
+        again = host.call("request_access", {"target": spelling, "why": "再问一次"})
+        assert again["status"] == "granted" and "request" not in again, spelling
+    assert len(g.state["scope_requests"]) == 1
+
+
+def test_a_loopback_target_while_the_switch_is_off(tmp_path):
+    g, host, _ = make(tmp_path)
+    r = host.call("request_access", {"target": "127.0.0.1:8810", "why": "x"})
+    assert r.get("ok") is False and r["code"] == "not_enabled"
+    assert "scope_requests" not in g.state

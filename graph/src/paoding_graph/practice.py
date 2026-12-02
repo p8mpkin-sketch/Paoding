@@ -22,6 +22,7 @@ from typing import Any
 
 from .envelope import sha256_hex
 from .jcs import canonicalize
+from .resources import RESOURCE_HUMAN_ONLY
 
 RISK_RANK = {"r0": 0, "r1": 1, "r2": 2}
 LANES = ("practice", "confirm", "open")  # open：开放道（docs/design/open-lane/），不受信封限制，零出站开题
@@ -93,6 +94,8 @@ def rule_violations(p: PracticePolicy, rules: list[Mapping[str, Any]], where: st
     for i, r in enumerate(rules):
         if r["resource"] not in p.resources:
             out.append(f"{where}[{i}] 的资源 {r['resource']} 不在信封里")
+        if r["resource"] in RESOURCE_HUMAN_ONLY:  # 信封里写了也不算：这类资源只许人批
+            out.append(f"{where}[{i}] 的资源 {r['resource']} 只许人批")
         if RISK_RANK[r["risk"]] > RISK_RANK[p.max_risk]:
             out.append(f"{where}[{i}] 的风险 {r['risk']} 高于 {p.max_risk}")
         if r["resource"] == "net" and not any(fnmatchcase(r["pattern"], g) for g in p.net_patterns):

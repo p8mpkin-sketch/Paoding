@@ -5,7 +5,9 @@
 批准把规则追加进 Problem.scope（只追加，下标不变），画像随之重算并写进事件体；执行层只编译已批未撤的规则。
 
 - 申请不是授权：谁都可以申请（任务会话、人；图服务替带 needs_scope 的 Intent 申请），批准只有两种来源。
-- 风险不信自报：每条规则的风险在写入时查风险表（设置层），未命中按 r2；人在卡上只可上调。
+- 风险不信自报：每条规则的风险在写入时查风险表（设置层），未命中按 r2。表给了值的，人在卡上只可上调；
+  表里没有这一行的，批准的人在卡上标注 r1 或 r2，不标即 r2（规格 3.1.2“风险由授权的人逐条标注，缺省 r2”；
+  host-loopback §5.3 的裁决，是对 runtime-grants §14 第 5 条在“表未命中”这一种情况下的修订）。
 - 图服务的身份不是信任来源：actor 为 graph 的批准，validate 当场重算它所依据的判定，不成立即 forbidden_op。
 """
 
@@ -17,7 +19,13 @@ from typing import Any, cast
 
 from ..parse import BadBody, Obj
 from ..practice import rule_violations
-from ..resources import READONLY_ACTIONS, RESOURCE_REQUESTABLE
+from ..resources import (
+    READONLY_ACTIONS,
+    RESOURCE_HUMAN_ONLY,
+    RESOURCE_MISFILED,
+    RESOURCE_OPT_IN,
+    RESOURCE_REQUESTABLE,
+)
 from ..state import Actor, Body, Event, Problem, Profile, ScopeRequest, ScopeRule, State
 from ..work import active, continuous, requests
 from .common import RISK_RANK, RISKS, Config, Ok, Reject, RiskRow, _reason, _seen
@@ -46,6 +54,26 @@ def table_risk(table: tuple[RiskRow, ...], resource: str, pattern: str, actions:
 def risk_of(table: tuple[RiskRow, ...], resource: str, pattern: str, actions: list[str]) -> str:
     """未命中按 r2（规格 3.1.2：风险由授权的人逐条标注，缺省 r2）。"""
     return table_risk(table, resource, pattern, actions) or "r2"
+
+
+LABEL_FLOOR = "r1"  # 表未命中时人可以标到的最低一档：r0 是“可逆、无外部影响”，这一档只由风险表事先给
+
+
+def risk_floors(req: ScopeRequest, table: tuple[RiskRow, ...]) -> list[str]:
+    """人在卡上批准时，每条规则可以取的最低风险。纯函数；扩权卡的可选档位与批准时的校验用同一个。
+
+    - 申请时风险表命中的（含没有记来源的旧申请）：申请里记下的风险，只可上调。
+    - 申请时未命中、此刻的表给了值的：按此刻的表（人已经把它写进了表）。
+    - 两次都未命中的：LABEL_FLOOR，由批准的人标注。"""
+    froms = req.get("risk_from")
+    out: list[str] = []
+    for i, r in enumerate(req["rules"]):
+        if froms is None or froms[i] is not None:
+            out.append(r["risk"])
+            continue
+        now = table_risk(table, r["resource"], r["pattern"], list(r["actions"]))
+        out.append(LABEL_FLOOR if now is None else now)
+    return out
 
 
 def _key(r: ScopeRule | Body) -> tuple[str, str, tuple[str, ...]]:
@@ -84,6 +112,8 @@ def readonly_blockers(state: State, pid: str, rules: list[ScopeRule], cfg: Confi
         return ["只读白名单是空的"]
     out: list[str] = []
     for i, r in enumerate(rules):
+        if r["resource"] in RESOURCE_HUMAN_ONLY:  # 白名单里写了也不算
+            out.append(f"rules[{i}] 的资源 {r['resource']} 只许人批")
         ro = READONLY_ACTIONS.get(r["resource"], frozenset())
         if not set(r["actions"]) <= ro:
             out.append(f"rules[{i}] 的动作 {sorted(set(r['actions']) - ro)} 不是只读")
@@ -106,6 +136,9 @@ def _requested_rules(body: Obj, cfg: Config) -> list[ScopeRule]:
             raise BadBody(f"资源 {resource} 不能经申请扩权")
         if not re.match(shape[0], pattern):
             raise BadBody(f"{resource} 的 pattern 形状不对：{pattern!r}")
+        misfiled = RESOURCE_MISFILED.get(resource)
+        if misfiled is not None and re.match(misfiled[0], pattern):
+            raise BadBody(f"{pattern!r}：{misfiled[1]}")
         if not actions or not set(actions) <= shape[1]:
             raise BadBody(f"{resource} 的 actions 只取 {sorted(shape[1])}")
         out.append(
@@ -128,6 +161,9 @@ def _v_request_scope(state: State, actor: Actor, pid: str, body: Obj, cfg: Confi
     if not by_graph and not cfg.grants_runtime:
         return Reject("not_enabled", "运行时扩权在设置里关着（grants.runtime = off）")
     rules = _requested_rules(body, cfg)
+    off = sorted({r["resource"] for r in rules} & (RESOURCE_OPT_IN - cfg.grants_resources))
+    if off:  # 登记了、还没在这台部署上打开的种类：谁申请都不收（图服务替 Intent 追加的也一样）
+        return Reject("not_enabled", f"资源 {'、'.join(off)} 的扩权在设置里关着")
     if len({_key(r) for r in rules}) != len(rules):
         return Reject("schema_error", "同一条规则只列一次")
     why = body.text("why").strip() if "why" in body else ""
@@ -283,9 +319,11 @@ def _v_grant_scope(state: State, actor: Actor, pid: str, body: Obj, cfg: Config)
             raised = body.strings("risk")
             if decision != "approve" or len(raised) != len(rules) or any(x not in RISKS for x in raised):
                 return Reject("schema_error", "risk 是与 rules 一一对应的风险列表，只在批准时给")
-            for r, x in zip(rules, raised, strict=True):
-                if RISK_RANK[x] < RISK_RANK[r["risk"]]:
-                    return Reject("schema_error", f"{r['pattern']} 的风险只可上调（风险表给 {r['risk']}）")
+            for r, x, floor in zip(rules, raised, risk_floors(req, cfg.risk_table), strict=True):
+                if RISK_RANK[x] < RISK_RANK[floor]:
+                    if RISK_RANK[floor] < RISK_RANK[r["risk"]]:  # 表未命中：人标注，但不低于 LABEL_FLOOR
+                        return Reject("schema_error", f"{r['pattern']} 不在风险表里，只可标 {floor} 或更高")
+                    return Reject("schema_error", f"{r['pattern']} 的风险只可上调（风险表给 {floor}）")
                 r["risk"] = x
         out.update(decision=decision, seen=seen, **({"reason": reason} if reason else {}))
     if out["decision"] == "approve":

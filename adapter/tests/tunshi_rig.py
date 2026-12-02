@@ -328,7 +328,8 @@ def fixture_tar(fx: str, form: str = "code") -> bytes:
 
 
 RISK_TABLE = (
-    {"resource": "net", "pattern": "127.0.0.1:*", "actions": ["connect"], "risk": "r1"},
+    # 测试里的站点都开在本机回环上：登记成 host（宿主回环端口），不是 net（host-loopback §2）
+    {"resource": "host", "pattern": "127.0.0.1:*", "actions": ["connect"], "risk": "r1"},
     {"resource": "net", "pattern": "codeload.github.com:443", "actions": ["connect"], "risk": "r1"},
 )
 
@@ -338,7 +339,12 @@ def make_rig(tmp_path, *recordings: Path, usage: dict[str, Any] | None = None, l
     replay = Replay(*recordings)
     up = FakeUpstream(usage=usage, reply=replay)
     base = dataclasses.replace(
-        CFG, external_resources=frozenset({"net"}), grants_runtime=True, risk_table=RISK_TABLE, **kernel_config()
+        CFG,
+        external_resources=frozenset({"net", "host"}),
+        grants_runtime=True,
+        grants_resources=frozenset({"host"}),
+        risk_table=RISK_TABLE,
+        **kernel_config(),
     )
     graph = make_graph(tmp_path, dataclasses.replace(base, **cfg))
     rig = TunshiRig(tmp_path, graph, up, replay)

@@ -62,7 +62,25 @@ class Workspace(ResourceKind):
         return {}
 
 
-_IMPL = {"net": NetAddress, "workspace": Workspace}
+HOST_PREFIX = "127.0.0.1:"  # host 规则唯一的规范写法（graph 的登记表同一条）
+
+
+class HostLoopback(ResourceKind):
+    """pattern 是 127.0.0.1:<端口>：跑全栈的那台电脑的回环上的同一端口（docs/design/host-loopback/ §2）。
+
+    与 net 分开编：出来的是 host_rules（端口, 动作），不进 egress_rules——它的上游不是容器，闸门怎么够到
+    宿主由运行时按平台决定。只认规范写法；别的写法在申请时就该被归一或拒掉，到这里还不是就报错。"""
+
+    def compile(self, rule: Mapping[str, Any]) -> dict[str, Any]:
+        pattern = str(rule["pattern"])
+        port = pattern[len(HOST_PREFIX) :]
+        if not pattern.startswith(HOST_PREFIX) or not port.isdigit() or not 0 < int(port) < 65536 or port[0] == "0":
+            raise ScopeError(f"host 规则的 pattern 必须是 127.0.0.1:<端口>：{pattern!r}")
+        actions = tuple(sorted({str(a) for a in rule.get("actions") or ()}))
+        return {"host": [(int(port), actions)]}
+
+
+_IMPL = {"net": NetAddress, "workspace": Workspace, "host": HostLoopback}
 # external 取自 graph 的登记表（单一事实源）；这里只挂编译行为。键集合不一致时导入即失败。
 if set(_IMPL) != set(RESOURCE_EXTERNAL):
     raise RuntimeError(f"资源种类与 graph 登记表不一致：{sorted(_IMPL)} vs {sorted(RESOURCE_EXTERNAL)}")
@@ -87,6 +105,7 @@ class ExecSpec:
     credentials: tuple[Any, ...] = ()
     limits: Limits = field(default_factory=Limits)
     egress_rules: tuple[Any, ...] = ()  # ((host:port, (动作…)), …)：闸门据此逐端口执行；同一地址的动作取并集
+    host_rules: tuple[Any, ...] = ()  # ((端口, (动作…)), …)：宿主回环上放行的端口；同一端口的动作取并集
 
 
 def compile_spec(
@@ -109,6 +128,7 @@ def compile_spec(
     egress: list[str] = []
     creds: list[str] = []
     rules: dict[str, set[str]] = {}
+    host: dict[int, set[str]] = {}
     for k, rule in enumerate(scope):
         if only is not None and k not in only:
             continue
@@ -126,6 +146,8 @@ def compile_spec(
         creds += out.get("credentials", [])
         for pattern, actions in out.get("rules", []):
             rules.setdefault(pattern, set()).update(actions)
+        for port, actions in out.get("host", []):
+            host.setdefault(port, set()).update(actions)
     return ExecSpec(
         id=spec_id,
         image=env["base"],
@@ -135,4 +157,5 @@ def compile_spec(
         credentials=tuple(sorted(set(creds))),
         limits=limits,
         egress_rules=tuple((p, tuple(sorted(a))) for p, a in sorted(rules.items())),
+        host_rules=tuple((p, tuple(sorted(a))) for p, a in sorted(host.items())),
     )

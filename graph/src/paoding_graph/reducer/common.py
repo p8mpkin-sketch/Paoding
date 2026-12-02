@@ -79,6 +79,9 @@ class Config:
     grants_auto_practice: bool = True
     risk_table: tuple[RiskRow, ...] = ()
     scope_request_quota: int = 4  # 每个会话的扩权申请数
+    # 缺省不接受申请的资源种类里（resources.RESOURCE_OPT_IN），这台部署打开了的那些。空即都关着：
+    # 申请返回 not_enabled；已经批下的规则留在 Problem.scope 里，重放不受影响
+    grants_resources: frozenset[str] = frozenset()
     # 只读白名单（地图 Q36）：None 或空即开放道的扩权一事一卡（缺省）
     readonly_allow: ReadonlyAllow | None = None
     # 时限与花费分开（external-verdict §5.6）：elapsed 为旧行为（哮天犬按开题墙钟关题）；spend 时 budget.wall_s 只管
