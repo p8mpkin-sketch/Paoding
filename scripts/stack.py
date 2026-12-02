@@ -152,6 +152,9 @@ class StackConfig:
     executor: str = "docker"  # docker | none（none：没有 exec，只适合看界面）
     bases: dict = field(default_factory=lambda: {"basic": "python:3.12-slim"})
     gateway_image: str = ""  # 任务级执行环境的出口网关的镜像（python3 加 nft）；空即执行层的缺省
+    # 任务级执行环境里装得了系统包（17 §6.4，体质修炼 006-11）：执行容器以管理员身份、带装包要的几项能力运行。
+    # 写 false 即撤回：能力全丢、只许 pip，只对之后建起来的环境起作用（executor.system_packages）
+    env_system_packages: bool = True
     poll_s: float = 0.5  # 司南与判官的轮询间隔
     dog_interval_s: float = 2.0
     reclaim_grace_s: float = 60.0  # 租约结束后过这么久，才按租约标签回收它留下的沙箱（执行层 reclaim 的宽限）
@@ -221,6 +224,11 @@ class StackConfig:
             executor=ex.get("kind", "docker"),
             **({"bases": ex["bases"]} if "bases" in ex else {}),
             **({"gateway_image": str(ex["gateway_image"])} if ex.get("gateway_image") else {}),
+            **(
+                {"env_system_packages": _flag(ex["system_packages"], "executor.system_packages")}
+                if "system_packages" in ex
+                else {}
+            ),
             **{
                 k: raw[k]
                 for k in (
@@ -505,6 +513,7 @@ class Stack:
                 realm_of(home),
                 home / "taskenv",
                 **({"gateway_image": cfg.gateway_image} if cfg.gateway_image else {}),
+                system_packages=cfg.env_system_packages,
             )
             if self.executor is not None
             else None
@@ -1256,6 +1265,12 @@ def _gist(ev: dict) -> str:
     if k == "request_judge":
         return f"（{b.get('target')} ← {b.get('judge_id')}）"
     return ""
+
+
+def _flag(v: Any, name: str) -> bool:
+    if not isinstance(v, bool):
+        raise ValueError(f"{name} 是 true 或 false，不是 {v!r}")
+    return v
 
 
 def _note(r: dict) -> str:

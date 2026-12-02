@@ -56,3 +56,13 @@ def test_top_level_must_be_a_mapping(tmp_path):
     (tmp_path / "config.yaml").write_text("- a\n- b\n")
     with pytest.raises(ValueError, match="映射"):
         StackConfig.load(tmp_path)
+
+
+def test_system_packages_in_task_environments_is_on_unless_the_config_says_false(tmp_path):
+    """executor.system_packages：任务级环境默认能装系统包（17 §5），写 false 即撤回；只认 true 或 false。"""
+    assert StackConfig.load(tmp_path).env_system_packages is True
+    (tmp_path / "config.yaml").write_text("executor:\n  kind: docker\n  system_packages: false\n")
+    assert StackConfig.load(tmp_path).env_system_packages is False
+    (tmp_path / "config.yaml").write_text("executor:\n  kind: docker\n  system_packages: 'no'\n")
+    with pytest.raises(ValueError, match="executor.system_packages"):
+        StackConfig.load(tmp_path)

@@ -188,6 +188,7 @@ def test_binding_ten_items(tmp_path):
         "HOME": str(tmp_path / "home"),
         "PATH": "/usr/local/bin:/usr/bin:/bin",
         "LANG": "C.UTF-8",
+        "MCP_TOOL_TIMEOUT": "720000",  # 等一次工具调用至多 600 秒，再留两分钟
     }
 
 
