@@ -54,9 +54,9 @@ from paoding_adapter.contract import (
     PriceTable,
     ProxyConfig,
     UnixBridge,
+    short_dir,
 )
 
-from .box import short_dir
 from .harness import PRICES, MeteringLedger
 from .yuanxing import (
     EXTERNAL,

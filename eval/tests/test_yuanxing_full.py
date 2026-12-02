@@ -10,11 +10,13 @@ import time
 from pathlib import Path
 
 import pytest
+from paoding_eval import box
 from paoding_eval import yuanxing as yx
 from paoding_eval import yuanxing_forward as fw
 from paoding_eval import yuanxing_full as yf
 from paoding_eval import yuanxing_probe as probe
-from paoding_eval.box import short_dir
+
+from paoding_adapter.contract import short_dir
 
 IMAGE = "python:3.12-slim"
 
@@ -201,7 +203,9 @@ def said_back(port: int, words: bytes) -> bytes:
 
 
 def test_sockets_live_in_a_short_directory(tmp_path):
-    """套接字的路径有长度上限（macOS 上一百字节出头），测试的临时目录与 macOS 的系统临时目录都在上限边上。"""
+    """套接字的路径有长度上限（macOS 上一百字节出头），测试的临时目录与 macOS 的系统临时目录都在上限边上。
+    评测的两种沙箱与适配层用的是契约导出的同一个 short_dir，不各写一份。"""
+    assert box.short_dir is yf.short_dir is short_dir
     d = short_dir("pd-t-")
     try:
         assert d.parent == Path("/tmp") and len(str(d / "proxy.sock")) < 40 and d.is_dir()
