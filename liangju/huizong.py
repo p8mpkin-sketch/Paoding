@@ -3,7 +3,7 @@
     python -m liangju.huizong --batch <批次目录> --questions questions.json
 
 读：`batch.json`（批次头）、`attempts/`（题次记录）、`index.json` 与 `verdicts/`（盲判）、`findings.jsonl`、
-`selfcheck.json`、`rejudge.json`、`judge_failures.json`。写：`summary.json` 与 `summary.md`。
+`selfcheck.json`、`rejudge.json`、`judge_failures.json`、`stops.json`。写：`summary.json` 与 `summary.md`。
 
 汇总里只有计数、比例、代号与摘要。题面、子问、仓库名、文件路径、引用内容、回答原文、发现记录里的那句自由文字与
 证据指针、失败的原始输出，都不出现（第 13.9 节；`tests/test_huizong.py` 用哨兵字符串查这一条）。
@@ -56,6 +56,14 @@ ADVERSE_ZH = {
     "incomplete": "没完成或超出预算",
 }
 SMALL = 3  # 某一格少于这么多道题就并进「其他」
+
+
+# 试火台去停一道题、没有停住的三种情形（原话在 `stops.json` 的 detail 里，不进汇总）
+STOP_FAILED_ZH = {
+    "unreachable": "实例不应答或报错",
+    "refused": "关题被拒",
+    "still_running": "关了题，等满时间仍有在途的会话",
+}
 
 
 def noise_floor(d: int) -> int:
@@ -427,6 +435,7 @@ def build(batch_dir: Path, questions_path: Path) -> dict[str, Any]:
     found = read_jsonl(batch_dir / "findings.jsonl")
     classes = read_json(batch_dir / "classes.json") if (batch_dir / "classes.json").exists() else None
     sc = read_json(batch_dir / "selfcheck.json") if (batch_dir / "selfcheck.json").exists() else None
+    stops = read_json(batch_dir / "stops.json") if (batch_dir / "stops.json").exists() else []  # 试火台去停题的经过
     rj = read_json(batch_dir / "rejudge.json") if (batch_dir / "rejudge.json").exists() else None
     fails = read_json(batch_dir / "judge_failures.json") if (batch_dir / "judge_failures.json").exists() else {}
     verdicts = [r.v for rs in arms.values() for r in rs if r.v]
@@ -481,6 +490,14 @@ def build(batch_dir: Path, questions_path: Path) -> dict[str, Any]:
             else "没有记录",
             "自检时没做成、补跑过的样本": _redone(sc, "rerun"),
             "自检时判错、重判过的样本": _redone(sc, "rejudged"),
+            "到时限去停的题次数": sum(s["why"] == "watchdog" for s in stops),
+            "试火中止时去停的在途题次数": sum(s["why"] != "watchdog" for s in stops),
+            "停失败的题次（可能还在跑，要人去实例上手工停；花费是提交关题那一刻读到的数，只是下限）": [
+                f"{s['key']}（实例 {s['instance']}，题号 {s['pid']}）：{STOP_FAILED_ZH.get(s.get('failure'), '停失败')}"
+                for s in stops
+                if s["result"] == "failed"
+            ]
+            or "无",
             "盲判登记的输出上限与温度": _made_with(verdicts, sc),
             "自检时每个题次的盲判用时（秒）": {k: r.get("seconds", "没有记") for k, r in sc["results"].items()}
             if sc
