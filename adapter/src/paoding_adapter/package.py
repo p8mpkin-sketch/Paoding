@@ -19,6 +19,8 @@ from typing import Any
 from paoding_fenjue.contract import View, current, for_problem
 from paoding_graph.contract import State, as_of_seq, intent_status, node_levels
 
+from .situation import Situation
+
 PROMPTS = Path(__file__).resolve().parents[2] / "prompts"
 PROMPTS_ASSET = "adapter/prompts"  # 火的清单里提示词资产的名字前缀（相对仓库根）
 MEDIA_TYPE = "application/vnd.paoding.task-package+json"
@@ -44,6 +46,11 @@ ACCESS_NOTE = (
     "申请不是授权：granted 才能连，pending 先做别的，denied 就别再要这个地址。不要猜别的地址或换端口重试。"
     "本任务开始时没有任何出站权限。\n"
 )
+# 做完模型（h1.solo@3）：开题时题面里的地址已经批了、包源按档位放行，能访问哪些写在处境里，不是“没有任何出站权限”
+ACCESS_NOTE_CONT = (
+    "- request_access：处境里没列的外部地址，调用它申请，写明为什么需要（target 写 host:port）。"
+    "申请不是授权：granted 才能连，pending 先做别的，denied 就别再要这个地址。不要猜别的地址或换端口重试。\n"
+)
 
 
 KB_NOTE = (
@@ -58,7 +65,12 @@ KB_CITE = {  # 形态清单的 kb_cite：资料段落在这个形态里能不能
 
 
 def role_prompt(
-    role: str, access: bool = False, kb: bool = False, pid: str | None = None, gf: View | None = None
+    role: str,
+    access: bool = False,
+    kb: bool = False,
+    pid: str | None = None,
+    gf: View | None = None,
+    continuous: bool = False,
 ) -> str:
     """提示词按这个席位的会话形态（功法 H1 的清单，paoding_fenjue）拼：清单列出几份提示词文件，按序以空行相接。
     三段式是公共段加角色段；独行（开放道，docs/design/open-lane/ §4.1）只有自己一份，因为公共段讲的是“把答案交给
@@ -68,15 +80,26 @@ def role_prompt(
     两段都插在第一份文件里清单 insert_after 所指那一行（工具清单的最后一行）之后。
     pid：这道题若在 H1 上分在常设留出（F5），用留出的那团火的形态。
     gf：这道题开题时的那一版功法（FJ6）；提示词原文按那一版清单里的 sha256 从功法存档取，所以提示词文件
-    后来改了，在跑的题拿到的仍是开题时那一份。不给就用此刻的功法。"""
+    后来改了，在跑的题拿到的仍是开题时那一份。不给就用此刻的功法。
+    continuous：做完模型的求解会话（任务级环境上，执行模型重做 17 §5）：用形态里 continuous 那一层覆盖的提示词
+    文件，扩权那段换成不说“没有任何出站权限”的一句。处境的占位由 render 填。"""
     gf = gf or current()
-    f = gf.form(role, pid)
+    f = overlay(gf.form(role, pid), continuous)
     first, *rest = [gf.asset(f["ref"], f"{PROMPTS_ASSET}/{n}").decode("utf-8") for n in f["prompt"]["files"]]
     if access or kb:
         at = first.index("\n", first.index(f["prompt"]["insert_after"])) + 1
-        note = (ACCESS_NOTE if access else "") + (KB_NOTE + KB_CITE[f["kb_cite"]] if kb else "")
+        acc = ACCESS_NOTE_CONT if continuous else ACCESS_NOTE
+        note = (acc if access else "") + (KB_NOTE + KB_CITE[f["kb_cite"]] if kb else "")
         first = first[:at] + note + first[at:]
     return "\n".join([first, *rest])
+
+
+def overlay(form: Mapping[str, Any], continuous: bool) -> dict[str, Any]:
+    """会话形态加上做完模型那一层（h1.solo@3 的 continuous：提示词、焦点、复述、轮数）。没有那一层或不是做完模型的
+    会话：原样。会话运行器与任务包用同一个函数，两边看到的形态不会不一致。"""
+    if continuous and isinstance(form.get("continuous"), dict):
+        return {**form, **form["continuous"]}
+    return dict(form)
 
 
 def problem_brief(state: State, pid: str, statement: str, judges_cfg: dict[str, Any]) -> str:
@@ -201,10 +224,16 @@ def render(
     kits: list[dict[str, Any]] | None = None,
     focus: dict[str, Any] | None = None,
     limits: dict[str, Any] | None = None,
+    continuous: bool = False,
+    situation: Situation | None = None,
 ) -> Rendered:
+    """continuous、situation：做完模型的求解会话（17 §5）。形态取 continuous 那一层，提示词里“你的处境”一节由
+    situation 渲染（每一项都是系统实际执行的值）。处境随会话变（花了多少、还剩多少），所以这种会话的①不是同题内
+    稳定的前缀；做完模型一道题通常只有一个长会话，代价可以接受。"""
     role = lease["kind"]
     gf = for_problem(state["problems"].get(pid))  # 这道题开题时的那一版功法（FJ6）
-    shape = gf.form(role, pid)  # 会话形态（功法 H1，分在常设留出的题用留出的那团）：焦点里带什么、默认复述哪句
+    # 会话形态（功法 H1，分在常设留出的题用留出的那团）：焦点里带什么、默认复述哪句
+    shape = overlay(gf.form(role, pid), continuous)
     kit_index = sorted(
         ({"name": k["name"], "description": k["description"], "path": k["path"]} for k in (kits or [])),
         key=lambda k: k["name"],
@@ -225,16 +254,12 @@ def render(
         focus.setdefault("delivery", lease["target"])
     focus.setdefault("restate", shape["restate"])
     hint_text = [{"id": h, "text": state["hints"][h]["text"]} for h in focus["hints"]]
+    tools = (limits or {}).get("tools", ())
+    rp = role_prompt(role, "request_access" in tools, "kb_search" in tools, pid, gf, continuous)
     sections = [
         (
             "① 角色",
-            role_prompt(
-                role,
-                "request_access" in (limits or {}).get("tools", ()),
-                "kb_search" in (limits or {}).get("tools", ()),
-                pid,
-                gf,
-            ),
+            situation.fill(rp) if situation is not None else rp,
         ),
         (
             "② 题目",

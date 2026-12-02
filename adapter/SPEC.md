@@ -59,7 +59,24 @@
 | 通知 | 执行层攒着的通知（后台任务跑完了、休眠时停了哪些任务）随任意一个工具的返回带出（`notices`），取走即清 |
 | 求助 | `ask_human` 提交内核的 `ask`，凭据先遮掉（与 `request_access`、`deliver` 同一个做法）；内核查字段、只许在途的求解会话提交 |
 
-组装根还没有接它（`task_envs` 缺省 `None`）：接线连同求解会话的形态（`h1.solo@3`：提示词、处境同源、原地续接、无轮数上限）在 1e 的下一份一起打开。
+组装根还没有接它（`task_envs` 缺省 `None`），接线在 1e 的下一份打开。
+
+### 做完形态（执行模型重做 17 §4.3、§4.4、§5，功法 `h1.solo@3`，1e 第二份）
+
+任务级环境上的求解会话用 `h1.solo@3` 求解形态里的 `continuous` 那一层（`package.overlay`，会话运行器与任务包同一个函数）：
+
+| 做什么 | 怎么做 |
+| --- | --- |
+| 提示词 | `prompts/solve-continuous.md`。“你的处境”一节由 `situation.Situation` 渲染，每一项取自执行路径上读的那个值（`situation.py` 模块说明里的表）；扩权那段不说“没有任何出站权限” |
+| 轮数 | 没有上限（`max_turns` 为 0，回合数不计） |
+| 续接 | 没交付就停：用同一个会话标识续接，续接词说这次会话的钱与时间还剩多少；连续 3 轮空转（有模型请求、没有工具调用）换成三选一。停：交付、要等的求助、叫停或终止、软线（一轮收尾后）、CLI 自己出错、一轮一次请求都没有、连续 3 次停滞（`STALL_ROUNDS`） |
+| 停滞 | 工具在途（`ToolHost.busy`）不计时；模型一侧超过 `stall_s` 没输出：SIGINT 中断、续接，10 秒不退就终止 |
+| 随工具返回 | `crossed`（钱按预留、时间按墙钟上限，越过 50%、75%、90% 那一次）、`hint`（同一签名连续失败 3 次）、`guidance`（会话开始后人给的指导，只送一次） |
+| 交付 | 成功后在环境里跑 `tools.MANIFEST_CMD`，留档编号放在返回的 `environment`；抓不到不影响交付 |
+
+`AdapterConfig` 为此多三项：`soft_line`（哮天犬的收尾线，缺省 0.9）、`base_notes`（基础规格名 → 镜像的一句话清单）、`wall_clock`（毫秒，与事件账同一把钟）。
+
+测试：`tests/test_continuous_session.py`；与别的组件同源的三个值在 `tests/integration/test_situation_sources.py`。
 
 测试：`tests/test_task_env_session.py`（真图服务、假 CLI、任务级环境的进程内替身：哪些会话用它、规格、工作区按题、热对齐、起不来、叫停不拆、工具形状、通知、求助、照旧的三种）；`tests/test_task_env_docker.py`（真容器与出口网关：到时转后台的那句话与任务号、等它跑完拿到 `shell:background` 的留档并能当交付的依据；环境被外面删掉之后下一次派工重建、工作区原样，会话在跑时没了的那句人话与原因码，回显里没有 `SandboxGone`）。
 

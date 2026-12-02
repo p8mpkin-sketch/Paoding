@@ -107,6 +107,19 @@
     }
    }
   },
+  "session.continuous": {
+   "home": "H1",
+   "meaning": "做完模型下的会话形态（提示词、续接、轮数）",
+   "ports": [
+    "M3",
+    "M4"
+   ],
+   "families": {
+    "overlay": {
+     "continuous": "obj"
+    }
+   }
+  },
   "orch.order": {
    "home": "H2",
    "meaning": "派工次序",
@@ -447,6 +460,11 @@
    "slot": "H1",
    "key": "forms.*.ends_on",
    "atom": "session.end"
+  },
+  {
+   "slot": "H1",
+   "key": "forms.*.continuous",
+   "atom": "session.continuous"
   },
   {
    "slot": "H1",
