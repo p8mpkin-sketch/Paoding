@@ -171,6 +171,7 @@ def test_a_continuous_solve_session_runs_in_the_task_environment(tmp_path, upstr
         )
         rec = rig.run(lid)
         assert rec.release["outcome"] == "done", rec.release
+        assert rec.tool_calls == 2  # 司南的故障退避看它（h2.sinan@3）
         # 编给环境的规格：批了就开、档位“包源”加设置层的包源表、端口段照编、任务级的资源上限、工作区按题
         ((pid, spec),) = rig.envs.specs
         assert pid == "p1" and spec.tier == "packages" and tuple(spec.packages) == PACKAGES
@@ -345,6 +346,7 @@ def test_an_environment_that_cannot_come_up_releases_the_session_as_failed(tmp_p
         rig.envs.fail = fault
         rec = rig.run(lease_solve(g))
         assert rec.release["outcome"] == "failed" and rec.release["why"].startswith("执行环境起不来")
+        assert rec.tool_calls == 0  # 没起来：司南按故障退避再派
         assert not g.state["leases"][rec.lease_id]["active"]
     finally:
         rig.close()

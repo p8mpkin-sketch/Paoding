@@ -43,6 +43,8 @@
 
 对外契约（`contract.py`）：`SessionPort`（司南按租约启动会话的入口）、`SessionRunner`、`AdapterConfig`、`SessionRecord`、`EndpointProxy`、`ProxyConfig`、`PriceTable`、`ToolEndpoint`、`CliBinding`、`fake_program`、`ContainerLauncher`、`local_launcher`。
 
+`SessionRecord.tool_calls`：这个会话调了几次工具，会话还没起来就失败的是 0。司南的故障退避（`h2.sinan@3`）看它是不是一次都没调。
+
 集成测试 `tests/test_integration.py`（需要 Docker）：假 CLI 经端点代理与工具端点，落到真的执行层与真的图服务。`tests/test_container.py`（需要 Docker）：假 CLI 跑在模型容器里，验容器内到得了工具端点与端点代理、到不了外网、宿主、题目容器。
 
 ### 任务级环境（执行模型重做 17 §6，1e 第一份）

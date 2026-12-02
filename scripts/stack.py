@@ -412,6 +412,7 @@ class Stack:
         self.beats: dict[str, dict] = {}  # 各循环的心跳：最近一轮的时刻与最近一次失败（/healthz 读）
         self._docker_probe = (0.0, True)
         self.workers: dict[str, threading.Thread] = {}
+        self.sinans: dict[str, Sinan] = {}  # 每道在调度的题的司南：故障退避的读与“立即重试”找它
         self.crashed: list[dict] = []  # 因缺陷退出的组件线程（_thread_died 记下）
         self._prev_hook = threading.excepthook
         self._stopped = False
@@ -613,6 +614,10 @@ class Stack:
             launcher=self.launcher,
         )
 
+        # 故障退避（h2.sinan@3，17 §4.6）：退避到第几次、还要等多久是司南的运行时事实，不进事件账；
+        # 任务页顶部“出了故障，正在重试”读它，人点“立即重试”写它
+        self.http.mount("GET", r"/v1/problems/(?P<pid>[^/]+)/retry", self._retry_view)
+        self.http.mount("POST", r"/v1/problems/(?P<pid>[^/]+)/retry", self._retry_now, human=True)
         # 会话的实时活动（开放道进度可见性）：工作台的“会话活动”面板按游标轮询
         self.http.mount("GET", r"/v1/leases/(?P<id>l_[0-9]+)/activity", self._activity)
         # 进化读数（焚决 04 §7）：品阶史、已裁炼档与结局统计、常设留出两臂的读数。只读
@@ -764,6 +769,24 @@ class Stack:
             if row is not None:
                 prices[tier] = [int(round(row["input"] * 1000)), int(round(row["output"] * 1000))]
         return {k: v for k, v in models.items() if v}, prices
+
+    def _retry_view(self, q: dict, body: object) -> dict:
+        """GET /v1/problems/{pid}/retry：司南此刻是否在故障退避。{"backoff": null} 或
+        {"backoff": {"retry", "in_s", "wait_s", "why"}}（第几次重试、还要等几秒、这一档的间隔、最近一次的原因）。"""
+        if q["pid"] not in self.graph.state["problems"]:
+            raise MountError(404, "unknown_ref", f"没有题 {q['pid']}")
+        s = self.sinans.get(q["pid"])
+        return {"problem": q["pid"], "backoff": s.backoff(q["pid"]) if s is not None else None}
+
+    def _retry_now(self, q: dict, body: object) -> dict:
+        """POST /v1/problems/{pid}/retry：人点了“立即重试”。没在退避时 409 not_backing_off。"""
+        if q["pid"] not in self.graph.state["problems"]:
+            raise MountError(404, "unknown_ref", f"没有题 {q['pid']}")
+        s = self.sinans.get(q["pid"])
+        if s is None or not s.retry_now(q["pid"]):
+            raise MountError(409, "not_backing_off", "这道题没在故障退避，不用重试")
+        log("sinan").info("%s 人点了立即重试", q["pid"], extra=ctx(problem_id=q["pid"]))
+        return {"problem": q["pid"], "backoff": s.backoff(q["pid"])}
 
     def _activity(self, q: dict, body: object) -> dict:
         """GET /v1/leases/{id}/activity?after=N[&as_of=seq]：会话的工具调用、自述、耗时与花费。
@@ -1053,12 +1076,15 @@ class Stack:
         """一道题一个司南实例：调度在本线程，会话在它的线程池里并行（至多 max_sessions 个）。"""
         L = log("sinan")
         sinan = Sinan(
-            SinanConfig(token=self.tok["sinan"], ttl_s=self.cfg.ttl_s, max_sessions=self.cfg.max_sessions),
+            SinanConfig(
+                token=self.tok["sinan"], ttl_s=self.cfg.ttl_s, max_sessions=self.cfg.max_sessions, clock=time.monotonic
+            ),
             self.graph,
             self.graph,
             self.blobs,
             self.runner,
         )
+        self.sinans[pid] = sinan
         last = None
         L.info("%s 开始调度（并发上限 %d）", pid, self.cfg.max_sessions, extra=ctx(problem_id=pid))
         try:
@@ -1115,6 +1141,8 @@ class Stack:
             while sinan.in_flight() and time.monotonic() < deadline:
                 collect_logged(sinan, L, pid, self.cfg.poll_s)
             sinan.close()
+            if self.sinans.get(pid) is sinan:
+                del self.sinans[pid]
 
     # ---------- 哮天犬 ----------
 
@@ -1217,6 +1245,8 @@ def _gist(ev: dict) -> str:
 
 
 def _note(r: dict) -> str:
+    if r.get("wait") == "backoff":  # 只在换档时变：每一档记一行
+        return f"故障退避：第 {r['retry']} 次重试前等 {r['wait_s']} 秒（{r['why']}）"
     if "wait" in r:
         return f"等待：{r['wait']}" + ("（并发上限已满）" if r["wait"] == "capacity" else "")
     why = r.get("stop")
