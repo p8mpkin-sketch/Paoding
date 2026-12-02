@@ -8,8 +8,22 @@ from .. import levels as lv
 from .. import refmodel as rm
 from .. import work as wk
 from ..parse import Obj
+from ..resources import span_like
 from ..state import Actor, Body, Done, Event, Hint, Intent, Problem, ScopeRule, State, Touch
-from .common import RISK_RANK, RISKS, Config, Ok, Reject, _check, _node, _reason, _rule, _seen, _session_count
+from .common import (
+    RISK_RANK,
+    RISKS,
+    SPANS_HUMAN,
+    Config,
+    Ok,
+    Reject,
+    _check,
+    _node,
+    _reason,
+    _rule,
+    _seen,
+    _session_count,
+)
 
 # ---------- 校验 ----------
 
@@ -26,6 +40,10 @@ def _v_add_intent(state: State, actor: Actor, pid: str, body: Obj, cfg: Config) 
     if risk not in RISKS:
         return Reject("schema_error", "risk 非法")
     needs = [_rule(r) for r in body.children("needs_scope", None)]
+    if any(span_like(r["resource"], r["pattern"]) for r in needs):
+        # 体质修炼 006-8：端口段与整台主机不经 Intent 申请。随 needs_scope 的申请由图服务照抄、随审批批下，
+        # 不是人逐条写的；人要放宽，写在题面里，或在扩权卡上改写
+        return Reject("schema_error", SPANS_HUMAN)
     touches = _capability(prob, risk, needs, body)
     if isinstance(touches, Reject):
         return touches

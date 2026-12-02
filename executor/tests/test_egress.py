@@ -28,7 +28,7 @@ from test_lifecycle import names
 from test_taskenv import GW_IMAGE, NEEDS, gateway_ok
 
 from paoding_executor import egress
-from paoding_executor.compile import Limits, ScopeError, compile_spec
+from paoding_executor.compile import Limits, ScopeError, compile_spec, split_target, target_text
 from paoding_executor.contract import DockerExecutor, TaskEnvs
 from paoding_executor.runtime import bind_args
 from paoding_executor.taskenv import REALM
@@ -37,10 +37,13 @@ docker_only = pytest.mark.skipif(not gateway_ok(), reason=NEEDS)
 KEY = (f"e{i}" for i in itertools.count(1))
 SMALL = Limits(cpu=1.0, mem_mb=256, pids=128, wall_s=0)
 
-# 演“外面的解析器”：按表回答 IPv4 地址，表里没有的名字答不存在
+# 演“外面的解析器”：按表回答 IPv4 地址，表里没有的名字答不存在。表是一段 JSON，或一个文件的路径（每问一次
+# 读一次：测试改了文件，名字就换了地址）
 DNS = r"""
 import json, socket, struct, sys
-table = json.loads(sys.argv[1])
+src = sys.argv[1]
+def table():
+    return json.load(open(src)) if src.startswith("/") else json.loads(src)
 s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.bind(("0.0.0.0", 53))
 while True:
     msg, peer = s.recvfrom(4096)
@@ -48,7 +51,7 @@ while True:
     while msg[i]:
         labels.append(msg[i + 1 : i + 1 + msg[i]].decode()); i += 1 + msg[i]
     name, qtype, q = ".".join(labels).lower(), struct.unpack("!H", msg[i + 1 : i + 3])[0], msg[12 : i + 5]
-    ips = table.get(name) if qtype == 1 else []
+    ips = table().get(name) if qtype == 1 else []
     if ips is None:
         s.sendto(msg[:2] + b"\x81\x83\0\1\0\0\0\0\0\0" + q, peer); continue
     body = b"".join(b"\xc0\x0c\0\1\0\1\0\0\0\x3c\0\4" + socket.inet_aton(ip) for ip in ips)
@@ -172,6 +175,8 @@ def realm():
     for name in docker("ps", "-aq", "--filter", f"label={REALM}={r}").split():
         docker("rm", "-f", "-v", name)
     for net in docker("network", "ls", "-q", "--filter", f"label={REALM}={r}").split():
+        for other in docker("network", "inspect", "-f", "{{range .Containers}}{{.Name}} {{end}}", net).split():
+            docker("network", "disconnect", "-f", net, other)  # 别人的容器（演题目容器的）还接在上面时删不掉
         docker("network", "rm", net)
 
 
@@ -190,7 +195,7 @@ def make(tmp_path, realm: str, world: World) -> TaskEnvs:
 
 def spec_of(ws: str, rules: list[str] = (), tier: str = "declared", packages: list[str] = ()):
     scope = [{"resource": "net", "pattern": r, "actions": ["connect"], "risk": "r0"} for r in rules]
-    return compile_spec("t", scope, ENV, "r0", False, ws, limits=SMALL, tier=tier, packages=packages)
+    return compile_spec("t", scope, ENV, "r0", False, ws, limits=SMALL, tier=tier, packages=packages, spans=True)
 
 
 def run(te: TaskEnvs, cmd: str, **kw):
@@ -275,17 +280,37 @@ def gw(monkeypatch):
         ips = upstream.get(name)
         return None if ips is None else answer(msg, ips)
 
-    for table in (egress._names, egress._local, egress._private_ok, egress._static, egress._ips, egress._denied_names):
+    for table in (
+        egress._names,
+        egress._local,
+        egress._private_ok,
+        egress._static,
+        egress._ips,
+        egress._latest,
+        egress._denied_names,
+    ):
         table.clear()
     egress._resolvers[:] = ["198.18.0.53"]
     monkeypatch.setattr(egress, "nft", lambda script: scripts.append(script) or True)
+    monkeypatch.setattr(egress, "list_set", lambda name: "")  # 不在网关里：没有 nft 可问（桌面上也跑得了）
     monkeypatch.setattr(egress, "ask", ask)
     monkeypatch.setattr(egress, "host_addrs", lambda: {"172.17.0.1"})
     monkeypatch.setattr(egress, "log", lambda **kw: None)
     yield SimpleNamespace(scripts=scripts, upstream=upstream, asked=asked)
-    for table in (egress._names, egress._local, egress._private_ok, egress._static, egress._ips, egress._denied_names):
+    for table in (
+        egress._names,
+        egress._local,
+        egress._private_ok,
+        egress._static,
+        egress._ips,
+        egress._latest,
+        egress._denied_names,
+    ):
         table.clear()
     egress._resolvers.clear()
+
+
+PONG = {"ok": True, "version": egress.VERSION}
 
 
 def rcode(msg: bytes) -> int:
@@ -298,7 +323,7 @@ def test_only_names_in_the_table_are_answered_and_the_address_opens_before_the_a
     gw.scripts.clear()
     q = query("pkg.test")
     assert egress.resolve(q) == answer(q, ["198.18.0.7"])
-    assert gw.scripts == ["add element inet egress allowed4 { 198.18.0.7 . 80, 198.18.0.7 . 443 }"]  # 先放行，再回答
+    assert gw.scripts == ["add element inet egress allowed4 { 198.18.0.7 . 80, 198.18.0.7 . 443 }\n"]  # 先放行，再回答
     assert gw.asked == [("pkg.test", "198.18.0.53")]  # 问的是外面的解析器
     assert rcode(egress.resolve(query("other.test"))) == 5 and len(gw.asked) == 1  # 表外的名字：拒绝，根本不去问
     assert rcode(egress.resolve(query("sub.pkg.test"))) == 5  # 放行的是这个名字，不是它下面的一切
@@ -323,8 +348,8 @@ def test_a_name_pointing_into_a_private_network_is_refused_unless_the_table_says
     assert rcode(egress.resolve(query("mirror.test"))) == 0  # 包源表里的名字可以指向内网镜像
     assert rcode(egress.resolve(query("target"))) == 0
     assert gw.scripts == [
-        "add element inet egress allowed4 { 10.0.0.8 . 443 }",
-        "add element inet egress local4 { 172.20.0.3 . 8080 }",  # 本机容器进的是另一个集合：不受保留端口那一条管
+        "add element inet egress allowed4 { 10.0.0.8 . 443 }\n",
+        "add element inet egress local4 { 172.20.0.3 . 8080 }\n",  # 本机容器进的是另一个集合：不受保留端口那一条管
     ]
     assert gw.asked[-1] == ("target", egress.DOCKER_DNS)  # 本机容器的名字只问容器服务自带的解析器
 
@@ -346,6 +371,9 @@ def test_replacing_the_table_keeps_what_is_still_allowed_and_drops_the_rest(gw):
     assert "add element inet egress allowed4 { 198.18.0.1 . 443 }" in script and "198.18.0.2" not in script
     assert egress.name_of("198.18.0.2", 8080) == "198.18.0.2" == egress.known("198.18.0.2")  # 撤了：不再认这个名字
     assert rcode(egress.resolve(query("b.test"))) == 5
+    gw.upstream["a.test"] = ["198.18.0.9"]  # 名字换了地址
+    assert rcode(egress.resolve(query("a.test"))) == 0
+    assert egress.known("198.18.0.9") == "a.test" and egress.known("198.18.0.1") == "198.18.0.1"  # 旧的写地址本身
     with pytest.raises(ValueError):
         egress.apply({"static": [["not-an-address", 1]]})
 
@@ -365,8 +393,110 @@ def test_what_was_seen_is_cut_at_the_moment_asked_for(gw, monkeypatch):
     assert got["denied"] == ["a.test:8443", "203.0.113.9:53/udp"]  # 放行的名字、没放行的端口；UDP 的另标
 
 
+def test_a_rule_over_a_span_of_ports_gets_its_own_address_set_and_two_rules(gw):
+    """体质变更 006-8：端口段与整台主机。每一种区间一个只装地址的集合，配两条规则；换表时整个重排。"""
+    req = {
+        "names": {"inst.test": [[8000, 8100], 443], "target": [[1, 65535]]},
+        "local": ["target"],
+        "static": [["10.1.2.3", 9000, 9005], ["10.1.2.3", 22]],
+    }
+    assert egress.apply(req)["ok"]
+    (script,) = gw.scripts
+    assert script.index("flush chain inet egress span\n") < script.index("add set inet egress a_8000_8100 ")
+    for name, chain, span in (("a_8000_8100", "span", "8000-8100"), ("l_1_65535", "span_local", "1-65535")):
+        match = f"ip daddr @{name} tcp dport {span}"
+        # 解析出来的地址带寿命（与「地址 . 端口」的集合一样 6 小时），已建的连接上有包经过就续满
+        assert f"add set inet egress {name} {{ type ipv4_addr; flags dynamic,timeout; timeout 21600s; " in script
+        assert (
+            f"add rule inet egress {chain} ct state established,related {match} update @{name} {{ ip daddr }} accept\n"
+            in script
+        )
+        assert f"add rule inet egress {chain} ct state new {match} jump pass\n" in script
+    assert "add set inet egress s_9000_9005 { type ipv4_addr; size 65535; }\n" in script  # 人写明的地址：不设寿命
+    assert (
+        "add rule inet egress span ct state established,related ip daddr @s_9000_9005 tcp dport 9000-9005 accept\n"
+        in script
+    )
+    assert "add element inet egress s_9000_9005 { 10.1.2.3 }\n" in script  # 写明地址的：当场进集合
+    assert "add element inet egress static4 { 10.1.2.3 . 22 }\n" in script  # 单个端口的照旧
+    assert "delete set" not in script  # 第一次：没有旧的要删
+    gw.upstream.update({"inst.test": ["198.18.0.7"], "target": ["172.20.0.3"]})
+    gw.scripts.clear()
+    assert rcode(egress.resolve(query("inst.test"))) == 0 == rcode(egress.resolve(query("target")))
+    assert gw.scripts == [
+        "add element inet egress allowed4 { 198.18.0.7 . 443 }\nadd element inet egress a_8000_8100 { 198.18.0.7 }\n",
+        "add element inet egress l_1_65535 { 172.20.0.3 }\n",
+    ]
+    assert egress.name_of("198.18.0.7", 8050) == "inst.test" and egress.name_of("198.18.0.7", 8101) == "198.18.0.7"
+    gw.scripts.clear()
+    assert egress.apply({"names": {"inst.test": [[8000, 8200]]}})[
+        "ok"
+    ]  # 段改了：旧集合删掉，新集合里是已经解析出的地址
+    (script,) = gw.scripts
+    for old in ("a_8000_8100", "l_1_65535", "s_9000_9005"):
+        assert f"delete set inet egress {old}\n" in script
+    assert "add element inet egress a_8000_8200 { 198.18.0.7 }\n" in script and "172.20.0.3" not in script
+    assert script.index("flush chain inet egress span\n") < script.index("delete set inet egress a_8000_8100\n")
+    for bad in ([[9, 3]], [[0, 5]], [[5, 70000]], [[1, 2, 3]], ["80"], [True, [1]], [[1.0, 2]]):
+        with pytest.raises(ValueError):
+            egress.spans(bad)
+    assert egress.spans([443, [80, 80], [8000, 8100], 443]) == [(80, 80), (443, 443), (8000, 8100)]
+
+
+def test_a_failed_swap_leaves_the_old_span_sets_on_record(gw, monkeypatch):
+    assert egress.apply({"names": {"inst.test": [[8000, 8100]]}})["ok"]
+    monkeypatch.setattr(egress, "nft", lambda script: False)  # 这一次提交没装上：内核里还是原来那些
+    assert egress.apply({"names": {"inst.test": [[1, 65535]]}})["ok"] is False
+    assert egress._span_sets == {"a_8000_8100"}  # 下一次换表时删的是真在的那个
+
+
+def test_ports_next_to_each_other_are_reported_as_one_span():
+    pairs = {("a.test", p) for p in (*range(8000, 8101), 22, 443, 444)} | {("10.1.2.3", 5), ("10.1.2.3", 7)}
+    assert egress.collapse(pairs) == [
+        "10.1.2.3:5",
+        "10.1.2.3:7",
+        "a.test:22",
+        "a.test:443",
+        "a.test:444",
+        "a.test:8000-8100",
+    ]
+    assert egress.collapse({("h", 1), ("h", 2), ("h", 3)}, "/udp") == ["h:1-3/udp"] and egress.collapse(set()) == []
+
+
+def test_the_three_shapes_of_an_address_and_who_may_compile_a_span():
+    assert split_target("svc:8080") == ("svc", 8080, 8080)
+    assert split_target("svc:8000-8100") == ("svc", 8000, 8100)
+    assert split_target("svc:*") == ("svc", 1, 65535) == split_target("svc:1-65535")
+    for text in ("svc:8080", "svc:8000-8100", "svc:*"):
+        assert target_text(*split_target(text)) == text
+    for bad in (
+        "svc:9-3",
+        "svc:5-5",
+        "svc:0-5",
+        "svc:5-70000",
+        "svc:-5",
+        "svc:5-",
+        ":*",
+        "svc",
+        "svc:a-b",
+        "svc:1-2-3",
+    ):
+        with pytest.raises(ScopeError):
+            split_target(bad)
+    scope = [
+        {"resource": "net", "pattern": "inst.test:8000-8100", "actions": ["connect"], "risk": "r0"},
+        {"resource": "net", "pattern": "inst.test:*", "actions": ["connect"], "risk": "r0"},
+    ]
+    with pytest.raises(ScopeError, match="host:port"):  # 缺省：闸门开不了一段，照旧在编译时报错
+        compile_spec("t", scope, ENV, "r0", False, "/w")
+    spec = compile_spec("t", scope, ENV, "r0", False, "/w", spans=True)  # 给出口网关编的才收
+    assert spec.egress_allow == ("inst.test:*", "inst.test:8000-8100")
+    with pytest.raises(ScopeError):  # 包源表只认写明端口的
+        compile_spec("t", [], ENV, "r0", False, "/w", tier="packages", packages=["pypi.test:1-9"], spans=True)
+
+
 def test_the_control_port_takes_one_line_and_answers_one_line(gw):
-    assert egress.handle(b'{"op": "ping"}\n') == {"ok": True}
+    assert egress.handle(b'{"op": "ping"}\n') == PONG
     assert egress.handle(b'{"op": "set", "names": {"a.test": [443]}}')["names"] == 1
     assert egress.handle(b'{"op": "seen", "since": 0}')["ok"] is True
     for bad in (b'{"op": "open-everything"}', b"not json", b"[1, 2]", b'{"op": "set", "names": {"a.test": ["x"]}}'):
@@ -378,7 +508,7 @@ def test_the_control_port_takes_one_line_and_answers_one_line(gw):
     while not os.path.exists(path) and time.monotonic() < end:
         time.sleep(0.01)
     assert os.stat(path).st_mode & 0o777 == 0o600
-    for req, want in ((b'{"op": "ping"}\n', {"ok": True}), (b"junk\n", False), (b'{"op": "ping"}\n', {"ok": True})):
+    for req, want in ((b'{"op": "ping"}\n', PONG), (b"junk\n", False), (b'{"op": "ping"}\n', PONG)):
         c = socket.socket(socket.AF_UNIX)
         c.settimeout(3)
         c.connect(path)
@@ -513,6 +643,11 @@ def test_the_host_itself_is_never_reachable_even_when_a_rule_names_it(tmp_path, 
         srv.settimeout(0.5)
         with pytest.raises(TimeoutError):
             srv.accept()  # 宿主那一头一个连接也没收到
+        te.ensure("p1", spec_of(ws, rules=[f"{wan.gateway}:*"]))  # 体质变更 006-8：把整台宿主写进规则也一样
+        r = run(te, TCP.format(h=wan.gateway, p=port))
+        assert r.exit_code != 0 and r.reason == "egress_denied"
+        with pytest.raises(TimeoutError):
+            srv.accept()
         meta = run(te, TCP.format(h="169.254.169.254", p=80))  # 链路本地（云上的元数据服务在这一段）
         assert meta.exit_code != 0 and meta.reason == "egress_denied"
         # 宿主在接着的每一张网络上都可能有一个地址，不只是缺省路由上的那一个：有的都在“一律不放行”里。
@@ -543,6 +678,172 @@ def test_private_addresses_open_only_when_the_rule_writes_the_address_and_never_
     assert run(te, GET.format(h="other.test", p=8080)).exit_code != 0  # 名字仍然不行
     te.ensure("p1", spec_of(ws, tier="packages", packages=["pkg.test:8080"]))
     assert run(te, GET.format(h="pkg.test", p=8080)).exit_code == 0  # 包源表里的名字可以指向内网镜像
+
+
+# ---------------------------------------------------------------- 端口段与整台主机（体质变更 006-8）
+
+
+@docker_only
+def test_a_port_span_and_a_whole_host_open_what_they_say_and_nothing_else(tmp_path, realm, wan, ws):
+    te = make(tmp_path, realm, wan)
+    te.ensure("p1", spec_of(ws, rules=["other.test:8080-8090"]))
+    assert run(te, GET.format(h="other.test", p=8080)).output == "hello from outside\n"
+    inside = run(te, TCP.format(h="other.test", p=8085))  # 段内、对面没在听：是对面拒的，不是出口拦的
+    assert inside.exit_code != 0 and inside.reason == "" and inside.provenance["touched"] == ["net:other.test:8085"]
+    outside = run(te, TCP.format(h="other.test", p=8091))  # 段外：出口拦
+    assert outside.reason == "egress_denied" and "other.test:8091" in outside.output
+    assert run(te, TCP.format(h="pkg.test", p=8080)).reason == "egress_denied"  # 别的主机不沾光
+    assert te.status("p1")["targets"] == ["other.test:8080-8090"]
+    sweep = (
+        "for p in $(seq 8080 8090); do "
+        + TCP.format(h="other.test", p="$p").replace('"', "'", 0)
+        + " 2>/dev/null; done; true"
+    )
+    assert run(te, sweep).provenance["touched"] == ["net:other.test:8080-8090"]  # 连着碰的并成一段
+    te.ensure("p1", spec_of(ws, rules=["other.test:*"]))  # 人把它改成了整台主机
+    whole = run(te, TCP.format(h="other.test", p=8091))
+    assert whole.exit_code != 0 and whole.reason == "" and whole.provenance["touched"] == ["net:other.test:8091"]
+    assert run(te, GET.format(h="other.test", p=8080)).exit_code == 0 and te.status("p1")["targets"] == ["other.test:*"]
+    hold = (
+        "import socket, time\n"
+        "s = socket.create_connection(('other.test', 8080), timeout=5)\n"
+        "print('open', flush=True)\n"
+        "time.sleep(4)\n"
+        "s.sendall(b'GET /hello.txt HTTP/1.0\\r\\n\\r\\n')\n"
+        "print(s.recv(100)[:8], flush=True)\n"
+    )
+    (tmp_path / "ws" / "hold.py").write_text(hold)
+    held = run(te, "python hold.py", background=True).job
+    time.sleep(1.5)
+    te.ensure("p1", spec_of(ws))  # 撤了：新的连不上，建着的也断
+    assert run(te, GET.format(h="other.test", p=8080)).reason == "egress_denied"
+    late = te.job_wait("p1", held, wait_s=30)
+    assert late["output"].startswith("open\n") and "HTTP" not in late["output"] and late["exit_code"] != 0
+
+
+@docker_only
+def test_the_reserved_ports_stay_shut_inside_a_span_and_inside_a_whole_host(tmp_path, realm, lan, ws):
+    te = make(tmp_path, realm, lan)
+    te.reserved = (8080,)  # 演焚决自己的服务口
+    addr = lan.ip("other")
+    for rule in (f"{addr}:8000-8100", f"{addr}:*"):  # 人写的端口段、整台主机：两样都盖住了 8080
+        te.ensure("p1", spec_of(ws, rules=[rule]))
+        shut = run(te, TCP.format(h=addr, p=8080))
+        assert shut.exit_code != 0 and shut.reason == "egress_denied" and f"{addr}:8080" in shut.output, rule
+        near = run(te, TCP.format(h=addr, p=8081))  # 同一段里别的口：放行（对面没在听，是对面拒的）
+        assert near.exit_code != 0 and near.reason == "" and near.provenance["touched"] == [f"net:{addr}:8081"], rule
+    te.reserved = ()
+    te.ensure("p1", spec_of(ws, rules=[f"{addr}:*"]))
+    assert run(te, GET.format(h=addr, p=8080)).output == "hello from outside\n"  # 对照：不是保留端口时，这个口本来通
+
+
+@docker_only
+def test_a_local_target_can_be_opened_over_a_span_too(tmp_path, realm, wan, ws):
+    te = make(tmp_path, realm, wan)
+    target = wan.name("other")  # 本机题目容器：规则里写的是容器名
+    te.ensure("p1", spec_of(ws, rules=[f"{target}:8000-8100"]))
+    assert run(te, GET.format(h=target, p=8080)).output == "hello from outside\n"
+    assert run(te, TCP.format(h=target, p=8101)).reason == "egress_denied"
+    assert run(te, TCP.format(h=target, p=8099)).reason == ""  # 段内没在听的口：对面拒的
+    sid = te.sid_of("p1")
+    te.destroy("p1")  # 销毁时把题目容器从环境的网络上摘下来，不动它本身
+    assert f"{sid}-net" not in names("net") and target in names()
+
+
+@docker_only
+def test_after_a_name_moves_its_old_address_shuts_once_its_time_is_up(tmp_path, realm, wan, ws):
+    """10.7：端口段里名字解析出的地址与写明端口的一样带寿命，有流量就续。名字换了地址之后，旧地址没人再用，
+    到期就不通了（不是留到规则被撤、网关重起）。寿命缺省 6 小时，这里给 6 秒。"""
+    keep = 6
+    d = tmp_path / "dns"
+    d.mkdir()
+    os.chmod(d, 0o755)
+    table = d / "table.json"
+    old, new = wan.ip("pkg"), wan.ip("other")
+    table.write_text(json.dumps({"flip.test": [old]}))
+    os.chmod(table, 0o644)
+    dns = wan.name("dns-" + uuid.uuid4().hex[:4])
+    docker(
+        "run",
+        "-d",
+        "--name",
+        dns,
+        "--network",
+        wan.net,
+        *bind_args(d, "/tbl", readonly=True),
+        IMAGE,
+        "python",
+        "-c",
+        DNS,
+        "/tbl/table.json",
+        check=True,
+    )
+    try:
+        ex = DockerExecutor(FakeGraph(), MemBlobs(), "tok-exec")
+        te = TaskEnvs(
+            ex,
+            realm,
+            tmp_path / "state",
+            gateway_image=GW_IMAGE,
+            wan=wan.net,
+            resolvers=[ip_of(dns, wan.net)],
+            keep_s=keep,
+        )
+        te.ensure("p1", spec_of(ws, rules=["flip.test:8000-9000"]))
+        assert run(te, GET.format(h="flip.test", p=8080)).output == "hello from outside\n"
+        # 有流量就续：在三倍的寿命里每秒照地址连一次，一直通（不续的话，解析之后 6 秒就到期了）
+        loop = f"for i in $(seq 1 {3 * keep}); do {TCP.format(h=old, p=8080)} >/dev/null || exit 7; sleep 1; done"
+        kept = run(te, loop)
+        assert (kept.exit_code, kept.reason) == (0, ""), kept.output
+        table.write_text(json.dumps({"flip.test": [new]}))  # 名字换了地址
+        assert run(te, GET.format(h="flip.test", p=8080)).exit_code == 0
+        assert run(te, TCP.format(h=new, p=8080)).exit_code == 0
+        assert run(te, TCP.format(h=old, p=8080)).exit_code == 0  # 还在寿命里：不是名字一换旧地址就断
+        time.sleep(keep + 3)  # 旧地址没人用了
+        assert run(te, GET.format(h="flip.test", p=8080)).exit_code == 0  # 名字照样通（解析出的是新地址）
+        gone = run(te, TCP.format(h=old, p=8080))
+        assert gone.exit_code != 0 and gone.reason == "egress_denied" and f"{old}:8080" in gone.output, gone.output
+        assert "flip.test:8080" not in gone.output  # 报的是旧地址，不是名字（名字是通的）
+        near = run(te, TCP.format(h=new, p=8085))  # 新地址在段里别的口上照样放行（对面没在听，是对面拒的）
+        assert near.exit_code != 0 and near.reason == "", near.output
+    finally:
+        docker("rm", "-f", dns)
+
+
+# 往一个地址的每一个端口各发一次连接（每批几百个，不等握手做完就下一批），不管连没连上
+SWEEP = """
+import select, socket, sys
+host, n = socket.gethostbyname(sys.argv[1]), 0
+for lo in range(1, 65536, 400):
+    socks = []
+    for p in range(lo, min(lo + 400, 65536)):
+        s = socket.socket(); s.setblocking(False); s.connect_ex((host, p)); socks.append(s)
+    pending = list(socks)
+    while pending:
+        _, w, _ = select.select([], pending, [], 5)
+        if not w:
+            break
+        pending = [s for s in pending if s not in w]
+    for s in socks:
+        n += s.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR) in (0, 111)
+        s.close()
+print(n)
+"""
+
+
+@docker_only
+def test_a_full_accounting_set_does_not_stop_an_allowed_connection(tmp_path, realm, wan, ws):
+    """10.7：记账与放行是两条规则。把一台放行了整机的主机从头扫到尾，记账的集合（六万五千多项）就满了；
+    这之后新的放行连接记不上账，但照样连得通。两样写在同一条规则里的话，这里的最后一步被拒（核对过）。"""
+    te = make(tmp_path, realm, wan)
+    te.ensure("p1", spec_of(ws, rules=["other.test:*", "pkg.test:8080"]))
+    (tmp_path / "ws" / "sweep.py").write_text(SWEEP)
+    swept = run(te, "python sweep.py other.test", wait_s=600)
+    assert swept.exit_code == 0 and swept.output.strip() == "65535", swept.output  # 每个口都有回音：放行了
+    assert swept.provenance["touched"] == ["net:other.test:1-65535"]  # 记账的集合装满了
+    after = run(te, GET.format(h="pkg.test", p=8080))
+    assert (after.exit_code, after.reason, after.output) == (0, "", "hello from outside\n")
+    assert after.provenance["touched"] == []  # 记不上：只是不进访问摘要（一小时后集合腾出来）
 
 
 # ---------------------------------------------------------------- 解析不外泄、规则改不动
@@ -642,6 +943,32 @@ def test_without_the_gateway_the_environment_has_no_network_and_the_next_use_bri
     (note,) = r.notices
     assert (note["kind"], note["job"], note["reason"]) == ("job_done", job, "env_lost")  # 那时在跑的任务如实交代
     assert te.status("p1")["rebuilds"] == 0
+
+
+@docker_only
+def test_a_gateway_left_by_another_version_of_the_program_is_rebuilt_not_spoken_to(
+    tmp_path, realm, wan, ws, monkeypatch
+):
+    """网关的程序随容器的启动命令定死。执行层换了版本之后，在跑的与休眠着的旧网关都认不得新的放行表：重建。"""
+    from paoding_executor import taskenv
+
+    te = make(tmp_path, realm, wan)
+    spec = spec_of(ws, rules=["other.test:8080"])
+    sid = te.ensure("p1", spec)["sid"]
+    assert run(te, "echo kept > /workspace/kept && echo gone > /opt/gone").exit_code == 0
+    first = docker("inspect", "-f", "{{.Id}}", f"{sid}-gw")
+    with monkeypatch.context() as m:  # 演“执行层升了版本”：在跑的那个网关答的版本号对不上了
+        m.setattr(taskenv, "GATEWAY_VERSION", egress.VERSION + 1)
+        assert te.ensure("p1", spec)["how"] == "rebuilt"
+    assert docker("inspect", "-f", "{{.Id}}", f"{sid}-gw") != first and te.status("p1")["rebuilds"] == 1
+    r = run(te, "cat /workspace/kept; ls /opt/gone; " + GET.format(h="other.test", p=8080))
+    assert r.output.startswith("kept\n") and r.output.endswith("hello from outside\n")  # 工作区在，出站照表
+    assert "No such file" in r.output  # 装进系统的没了：是重建，照实
+    te.hibernate("p1")
+    with monkeypatch.context() as m:  # 休眠着的也一样：起回来一问，版本不对，重建
+        m.setattr(taskenv, "GATEWAY_VERSION", egress.VERSION + 1)
+        assert te.ensure("p1", spec)["how"] == "rebuilt"
+    assert te.ensure("p1", spec)["how"] == "running" and te.status("p1")["rebuilds"] == 2
 
 
 @docker_only

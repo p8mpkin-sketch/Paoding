@@ -917,6 +917,17 @@ def card(state: State, pid: str, kind: str, target: str, cfg: Config | None = No
             # 人只可上调风险（runtime-grants §7.1），可选的下限是申请里最高的那一档
             "risk_choices": [k for k in ("r0", "r1", "r2") if int(k[1]) >= int(top[1])],
             "approve_enabled": x["status"] == "pending" and not x.get("intent") and not p.get("closed"),
+            # 体质修炼 006-8：做完模型的题、形状开关开着时，人可以在这张卡上把端口改宽；不可以时不出现
+            **(
+                {"widen": True}
+                if cfg is not None
+                and cfg.scope_spans
+                and wk.continuous(state, pid)
+                and x["status"] == "pending"
+                and not x.get("intent")
+                and not p.get("closed")
+                else {}
+            ),
             "decision": None
             if x["status"] == "pending"
             else {
@@ -926,6 +937,7 @@ def card(state: State, pid: str, kind: str, target: str, cfg: Config | None = No
                 "via": x.get("via"),
                 "policy_version": (x.get("policy") or {}).get("version"),
                 "reason": tag("human_reason", x.get("reason", "")),
+                **({"patterns": list(x["patterns"])} if "patterns" in x else {}),
             },
         }
     else:

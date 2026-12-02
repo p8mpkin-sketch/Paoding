@@ -39,7 +39,8 @@ from pathlib import Path
 from typing import Any
 
 from .capture import Capture, Follow
-from .compile import CONNECT_ACTIONS, ExecSpec, Limits, ScopeError, split_address
+from .compile import CONNECT_ACTIONS, ExecSpec, Limits, ScopeError, split_address, split_target, target_text
+from .egress import VERSION as GATEWAY_VERSION
 from .runtime import (
     CLEAN_S,
     LABEL,
@@ -180,10 +181,12 @@ class TaskEnvs:
         gateway_image: str = GATEWAY_IMAGE,
         wan: str | None = None,
         resolvers: list[str] | None = None,
+        keep_s: int | None = None,
     ):
         """gateway_image：出口网关的镜像。wan：网关够到外面用的那张网络；不给就每个环境自己建一张（`<sid>-out`，
         只在有本机容器之外的目标时才建）。resolvers：网关向上游解析时问谁；不给就用容器服务配给它的。
-        后两项是给已经有专用出口网络的部署与测试用的。"""
+        后两项是给已经有专用出口网络的部署与测试用的。keep_s：名字解析出的地址放行多久（秒），不给是网关的
+        缺省（6 小时）；测试“地址换了，旧地址到期不通”时给短的。"""
         self.ex = ex
         self.realm = re.sub(r"[^A-Za-z0-9]", "", realm)[:16]
         if not self.realm:
@@ -193,6 +196,7 @@ class TaskEnvs:
             self.state_dir.mkdir(parents=True, exist_ok=True)
         self._host = host or _host_resources
         self.gateway_image, self.wan, self.resolvers = gateway_image, wan, resolvers
+        self.keep_s = keep_s
         self.reserved: tuple[int, ...] = ()  # 焚决自己的服务口（组装层起完服务之后填）：到私网地址的这些口硬拒
         etc = self.state_dir or Path(tempfile.mkdtemp(prefix="pd-te-"))
         self._resolv = etc / "resolv.conf"  # 所有环境共用一份，只读挂进执行容器
@@ -330,7 +334,7 @@ class TaskEnvs:
         state, gate = self._both(env)
         if "unknown" in (state, gate):
             raise RuntimeError("容器服务没有应答")
-        if state == "running" and gate == "running":
+        if state == "running" and gate == "running" and self._speaks(f"{sid}-gw"):
             known = sid in self.ex._live
             self._sync(env)
             return "running" if known else "adopted"
@@ -361,7 +365,9 @@ class TaskEnvs:
         labels = self._labels(env)
         try:
             self.ex._network(f"{sid}-net", labels)
-            cfg = {} if self.resolvers is None else {"resolvers": self.resolvers}
+            cfg: dict[str, Any] = {} if self.resolvers is None else {"resolvers": self.resolvers}
+            if self.keep_s is not None:
+                cfg["keep_s"] = self.keep_s
             _docker(
                 "run",
                 "-d",
@@ -452,12 +458,19 @@ class TaskEnvs:
             _docker("network", "connect", f"{sid}-net", gw)
             _docker("start", gw)
             self._gateway_ready(gw)
+            if not self._speaks(gw):
+                raise RuntimeError("在跑的出口网关是旧版本的程序")  # 程序随容器的启动命令定死：只能重建
             self._sync(env)
             _docker("start", sid)
         except (subprocess.SubprocessError, RuntimeError, OSError) as e:
             LOG.warning("任务级环境 %s 启动不回来（%s），改为重建", sid, type(e).__name__)
             return False
         return True
+
+    def _speaks(self, gw: str) -> bool:
+        """这个网关跑的程序与本进程的是不是同一版。上一个版本的执行层留下的环境，网关的程序是旧的
+        （程序随容器的启动命令传进去），放行表的写法对不上：这种环境只能重建。"""
+        return (self._ctl(gw, {"op": "ping"}) or {}).get("version") == GATEWAY_VERSION
 
     def _gateway_ready(self, gw: str) -> None:
         end = time.monotonic() + GATEWAY_READY_S
@@ -481,31 +494,33 @@ class TaskEnvs:
         return out if isinstance(out, dict) else None
 
     def _plan(self, spec: ExecSpec) -> dict[str, Any]:
-        """这份授权编出来的放行表：名字 → 端口、其中哪些是本机题目容器、写明地址的、要不要够到外面的那张网络。"""
-        hosts: dict[str, set[int]] = {}
+        """这份授权编出来的放行表：名字 → 端口区间、其中哪些是本机题目容器、写明地址的、要不要够到外面的那张网络。
+        端口区间是 [低, 高]；单个端口是低等于高。"""
+        hosts: dict[str, set[tuple[int, int]]] = {}
         rules = spec.egress_rules or tuple((addr, ("connect",)) for addr in spec.egress_allow)
         for addr, actions in rules:
             if CONNECT_ACTIONS & set(actions):  # 只写了别的动作的规则不开通路
-                host, port = split_address(addr)
-                hosts.setdefault(host.lower(), set()).add(port)
+                host, lo, hi = split_target(addr)
+                hosts.setdefault(host.lower(), set()).add((lo, hi))
         local = sorted(
             h
             for h in hosts
             if not _IPV4.fullmatch(h) and _docker("inspect", "--type", "container", h, check=False).returncode == 0
         )
         packages = set()
-        for addr in spec.packages:  # 包源：一律按外面的名字解析，不当本机容器
+        for addr in spec.packages:  # 包源：一律按外面的名字解析，不当本机容器；只认写明端口的
             host, port = split_address(addr)
-            hosts.setdefault(host.lower(), set()).add(port)
+            hosts.setdefault(host.lower(), set()).add((port, port))
             packages.add(host.lower())
-        static = sorted([h, p] for h, ports in hosts.items() if _IPV4.fullmatch(h) for p in ports)
-        names = {h: sorted(ports) for h, ports in sorted(hosts.items()) if not _IPV4.fullmatch(h)}
+        static = sorted([h, lo, hi] for h, ports in hosts.items() if _IPV4.fullmatch(h) for lo, hi in ports)
+        names = {h: [list(x) for x in sorted(ports)] for h, ports in sorted(hosts.items()) if not _IPV4.fullmatch(h)}
         return {
             "names": names,
             "local": sorted(set(local) - packages),
             "static": static,
             "packages": sorted(h for h in packages if not _IPV4.fullmatch(h)),
             "routed": bool(static or set(names) - (set(local) - packages)),
+            "targets": sorted(target_text(h, lo, hi) for h, ports in hosts.items() for lo, hi in ports),
         }
 
     def _sync(self, env: _Env) -> None:
@@ -542,8 +557,7 @@ class TaskEnvs:
             "spec": spec,
             "net": net,
             "up": None,
-            "targets": sorted(f"{h}:{p}" for h, ports in plan["names"].items() for p in ports)
-            + sorted(f"{h}:{p}" for h, p in plan["static"]),
+            "targets": plan["targets"],
             "local": plan["local"],
             "gate_of": {},
             "gates": [],

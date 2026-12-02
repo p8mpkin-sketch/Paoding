@@ -504,6 +504,8 @@ export type ScopeDecision = {
   via: ("auto" | "approval") | null;
   policy_version: number | null;
   reason: Tagged;
+  /** 人批准时把端口改宽了（体质修炼 006-8）：逐条是批成的地址；没改过不出现 */
+  patterns?: string[];
 };
 export type ScopeDisplay = {
   status: "pending" | "granted" | "denied";
@@ -523,6 +525,8 @@ export type ScopeDisplay = {
   decision: ScopeDecision | null;
   /** 命中只读白名单（地图 Q36）时的白名单戳；没命中不出现 */
   readonly?: { version: number; digest: string };
+  /** 这张卡上人可以把申请的端口改宽成同一台主机的一段端口或整台主机（体质修炼 006-8，grant_scope 的 patterns）；不可以时不出现。 */
+  widen?: boolean;
 };
 /** 续期卡随 M1 落地（真图服务现在返回 not_enabled）；字段形状是 F1 的暂行约定。 */
 export type ExtensionFields = { progress_since_50: string[]; spent_usd_milli: number; cap_usd_milli: number };

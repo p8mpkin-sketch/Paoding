@@ -95,7 +95,7 @@
 | 006-5 | 求助进账；`wait: true` 时不派工；`hint` 带 `answers` 后重新派工；别的席位、别的题、结束了的租约提交 `ask` 被拒；等人时不算墙钟。凭据遮盖在适配层，随 1e | 内核：`test_a_waiting_ask_stops_dispatch_until_the_human_answers`、`test_a_non_waiting_ask_does_not_stop_the_work`、`test_ask_is_only_for_the_in_flight_solver_of_a_continuous_task`、`test_ask_fields_are_checked_mechanically`、`test_unanswered_asks_are_capped`、`test_hint_answers_must_name_open_asks_of_this_task`、`test_a_follow_up_drops_the_asks_of_the_round_before`、`test_waiting_for_the_human_does_not_run_the_wall_clock`、`test_a_non_waiting_ask_does_not_pause_the_wall_clock`；哮天犬：`test_waiting_on_an_ask_does_not_run_the_wall_and_idle_closes`。畸形提议体的护栏 `graph/tests/test_malformed.py` 补了 `ask`、带 `answers` 的 `hint`、到点标记、没有交付时的追问四种样本。适配层的工具测试随 1e |
 | 006-6 | 带字段的题第 5 次以后的申请照常受理，人拒过的地址仍不能再申请；不带的仍 `quota_exceeded` | `test_scope_requests_are_not_capped_per_session`、`test_scope_request_quota_still_applies_to_the_shift_model` |
 | 006-7 | 原文里有的地址开题即在范围里、来源指到区间；原文里没有的不收；保留端口不开；起草不可用时按形状识别的结果相同。引用材料里的地址不进范围：两条识别路径各一条（起草标为引用的区间；引号里、代码块里的句子），人勾上的才进。按原话直开、经接口开题、从平台导入的题，开题后任务视图都带出“开题时即可访问”的地址与题面第几句，并与开题事件里的规则逐条一致 | `qicao` 单测；内核单测（视图）；全栈集成测试（开题即通）；网页测试（新建页一行与任务页一栏读同一份数据） |
-| 006-8 | 人写的端口段与整机通配生效；会话申请端口段或通配被拒；**端口段内的保留服务口硬拒，整机通配内的保留服务口也硬拒**（两样各一条，那台电脑的回环通配单独一条） | 内核单测；执行层真容器测试；体质试炼 T2 的做完模型一套 |
+| 006-8 | 人写的端口段与整机通配生效；会话申请端口段或通配被拒；**端口段内的保留服务口硬拒，整机通配内的保留服务口也硬拒**（两样各一条，那台电脑的回环通配单独一条） | 内核（`graph/tests/test_scope_spans.py`，41 条）：人写的生效 `test_a_human_opens_a_continuous_task_with_a_port_span_and_a_whole_host`、`test_a_human_may_ask_for_a_span_and_it_always_goes_to_a_card`、`test_on_the_card_the_human_widens_the_port_that_was_asked_for`；会话与 Intent 里出现即拒 `test_a_session_cannot_ask_for_a_span_or_a_whole_host`、`test_an_intent_cannot_carry_a_span_in_needs_scope`、`test_the_graph_cannot_file_or_widen_one_either`；开关与题的种类 `test_the_switch_must_be_on_and_the_task_must_run_to_completion`；改宽的规矩 `test_widening_stays_on_the_same_host_and_covers_what_was_asked`、`test_the_risk_is_looked_up_again_for_what_it_was_widened_to_and_only_goes_up`；不写时逐字节不变 `test_with_the_switch_off_events_and_state_are_what_they_were`。开题时三种形状都不是的地址拒 `test_an_address_that_is_none_of_the_three_shapes_is_refused_at_open`，会话申请整串匹配 `test_a_session_request_must_match_the_whole_string`。执行层（`executor/tests/test_egress.py`，真容器）：生效与撤销 `test_a_port_span_and_a_whole_host_open_what_they_say_and_nothing_else`；**段内与整机通配内的保留服务口硬拒，两样各一轮并带对照** `test_the_reserved_ports_stay_shut_inside_a_span_and_inside_a_whole_host`；把整台宿主写进规则也不开 `test_the_host_itself_is_never_reachable_even_when_a_rule_names_it`。解析出的地址到期失效、有流量续 `test_after_a_name_moves_its_old_address_shuts_once_its_time_is_up`；记账集合满了照样放行 `test_a_full_accounting_set_does_not_stop_an_allowed_connection`。两边认的形状一致：`executor/tests/test_compile.py::test_the_kernel_and_the_executor_read_a_span_the_same_way`。**还欠两样**（见 10.9）：那台电脑的回环通配那一条，要等 `host` 规则由网关承接；体质试炼 T2 的做完模型一套，要等适配层接线（1e） |
 | 006-9 | 人批的规则在求解会话里连得通；撤销后立即不通 | 全栈集成测试 |
 | 006-10 | 包源连得通、装得上一个包；表外的公网地址不通；焚决的口、宿主其他口、私网不通（“包源”档位下三样各一条）；名字解析不泄到表外（直接去问容器引擎自带的解析器与外面的解析器都被拒）；执行环境给自己的连接打不上放行标记；网关没了执行环境即断网 | `executor/tests/test_egress.py`（真容器；“外面”是一张测试网段的容器网络）：`test_the_package_source_is_reachable_and_a_package_installs_through_it`、`test_nothing_outside_the_table_is_reachable`、`test_the_declared_tier_does_not_open_the_package_source`、`test_the_host_itself_is_never_reachable_even_when_a_rule_names_it`（规则里写了宿主的地址也不通；链路本地不通）、`test_private_addresses_open_only_when_the_rule_writes_the_address_and_never_on_reserved_ports`（“包源”档位下的私网与保留端口）、`test_names_cannot_be_resolved_around_the_gateway_and_the_rules_cannot_be_touched`（解析不外泄、打不上标记、规则与路由改不动）、`test_without_the_gateway_the_environment_has_no_network_and_the_next_use_brings_both_back`；另有热加热撤、休眠让出网络、访问摘要、两道题互不相通各一条。体质试炼 T2 的做完模型一套随接线那一份（1e）。`host` 规则由网关承接、真的公共包源，这一份没有证到，见 9.1、9.7 |
 | 006-11 | 系统包装得上（含建系统用户、改属主、设置组位的安装脚本）；容器里改不了网络规则、挂不了设备、建不了设备节点、换不了根、看不到宿主进程；命令写的文件会话后端改得动，会话后端写的文件命令改得动；工作区里的文件很多时，改属主这一步的时间不随文件总数涨（只改这一条命令期间新建或改过的）；新建文件的权限不随机器变 | 执行层真容器测试；体质试炼 |
@@ -119,6 +119,7 @@
 | 1a | 加 611 行、减 29 行（`graph/src/` 15 个文件里的 14 个，`watchdog/src/` 1 个）。其中审读之后为 token 一轨的追问加了 58 行、减 3 行（`reducer/deliver.py` 加 38 减 2，`wire_schema.py` 加 20 减 1，后者是线格式的类型） | `work.py` 约 200 行是做完模型的派生量（状态、余量、墙钟、等人的起点），整段只在带字段的题上走到；`wire_schema.py` 约 60 行是线格式的类型；新文件 `reducer/ask.py` 66 行；哮天犬 43 行 |
 | 1b | 加 1065 行、减 22 行（`executor/src/` 4 个文件：新文件 `taskenv.py` 924 行；`runtime.py` 加 26 减 20；`capture.py` 加 74 减 1；`contract.py` 加 41 减 1）。组装层 `scripts/stack.py` 加 54 减 4（不在体质路径上，列在这里是因为清扫钩子在它里面） | `taskenv.py` 整个文件只有任务级环境走到，按租约的沙箱不经过它。`runtime.py` 的改动是四样：`ExecResult` 多三个带缺省值的字段；闸门的启动允许不带租约标签、不带时限；孤儿清扫与退出时的清理跳过带题号的；空的租约号什么也不销毁。`capture.py` 的 `Follow` 是新加的类，原有的 `pump` 没动 |
 | 1c（出口网关） | 加 730 行、减 67 行（`executor/src/` 4 个文件：新文件 `egress.py` 442 行；新文件 `gateway.Dockerfile` 13 行；`taskenv.py` 加 258 减 66；`compile.py` 加 17 减 1）。组装层 `scripts/stack.py` 加 21 减 1（不在体质路径上） | `egress.py` 是网关程序，跑在网关容器里，不在执行层进程里；`gateway.Dockerfile` 是它的镜像的构建文件（通用镜像加一个系统包）。`taskenv.py` 的改动是把“每台授权主机一个闸门”换成“每个环境一个网关”，只有任务级环境走到。`compile.py` 是 `ExecSpec` 多两个带缺省值的字段（档位、包源表）；不给这两个参数时编出来的规格与原来逐字段相同。`runtime.py`、`gate.py` 没有改：按租约的沙箱照旧用闸门 |
+| 1c（端口段与整台主机） | 加 438 行、减 76 行（含审读后的改动：内核加 14 行，执行层加 46 减 12，见 10.10）。`graph/src/` 9 个文件加 204 减 19：`resources.py`（两种形状与解析）、`contract.py`（一行：把解析函数给执行层的测试对形状用）、`reducer/common.py`（形状开关、收不收的判定）、`reducer/grants.py`（人的申请、卡上改宽、已盖着的不再出卡）、`reducer/problem.py`、`reducer/intent.py`、`state.py`、`views.py`、`wire_schema.py`（后三个是卡上多出的两个可选字段）。`executor/src/` 3 个文件加 234 减 57：`egress.py`、`compile.py`、`taskenv.py` | 内核的改动只在规则写成这两种形状时走到；不写时事件体与状态逐字节不变（有测试）。`compile.py` 加的是 `split_target` 与 `spans` 参数，`split_address` 与缺省的编译结果没有动。`egress.py` 的改动里，记账与放行分成各自的规则这一处对写明端口的规则也生效（行为不变，只是记账的集合满了时不再误拒） |
 
 ## 五、否决的做法
 
@@ -416,3 +417,128 @@ W1（01 §7 第 2 条的原文）、W5（人批过的规则一律编入，修订
 - 每条命令结束时多问网关一次（约一百毫秒），取访问摘要与被拦的记录。
 - 网关的记账留一小时：跑了一小时以上的命令，一小时前碰过、之后没再碰的地址不在它的访问摘要里。完整的访问账是二期（17 §7.5）。
 - 本机题目容器现在是真的直连（网关把它接进环境的网络，只放行规则写明的端口），不再经闸门转发。“目标没在听，连接却成功”的那处老毛病（执行层已知缺口 3）在任务级环境里没有了。
+
+## 十、实现时定下的细化（1c 的第二份：端口段与整台主机），等 cz 点头
+
+写 006-8 这一份时定下的。写法同第七、八、九节；都已照推荐的做法实现并有测试。这一份叠在出口网关那一份（第九节）上。
+
+### 10.1 落点（006-8）
+
+表里写的是 `resources.py`（`RESOURCE_REQUESTABLE`）、`reducer/grants.py`、`compile.py`（`split_address`）。实际：
+
+- **内核。** 两种形状登记在 `resources.py` 新加的 `RESOURCE_SPANS`，`RESOURCE_REQUESTABLE` 没有放宽（它仍然是“会话可以申请的形状”，只有 `主机:端口`）。收不收的判定在 `reducer/common.py`，三处用到：`problem.py`（开题）、`grants.py`（申请与批准）、`intent.py`（`needs_scope`）。卡上多两个可选字段，所以 `views.py`、`wire_schema.py`、`state.py` 各有几行。
+- **执行层。** `compile.py` 加 `split_target`（三种形状）与 `compile_spec(..., spans=)`；`split_address` 没有动，缺省的编译结果与原来逐字段相同。放行在出口网关（`egress.py`），`taskenv.py` 把区间交给它。闸门那一套零行：它是逐个端口监听，开不了一段。
+
+### 10.2 “人写的”是哪几处（006-8）
+
+**问题。** 表里写“只接受来自人的（题面、扩权卡上人改写的）”。落到内核的操作上是哪几个？
+
+**定下的。** 三处收，三处拒。
+
+| 收 | 是什么 |
+| --- | --- |
+| `open_problem` 的 `scope` | 开题只有人的令牌能提交。题面里的地址怎么进 `scope` 是 006-7（下一份）；这一份只管进来之后收不收 |
+| 人提交的 `request_scope` | 人在任务开着的时候自己加一条。照旧出卡、人批（见 10.5） |
+| 人的 `grant_scope` 带 `patterns` | 会话申请了一个端口，人在卡上把它改宽（见 10.4） |
+
+| 拒 | 回什么 |
+| --- | --- |
+| 会话的 `request_scope` | `schema_error`，“端口段与整台主机只能由人写：这里写明端口” |
+| 图服务替 Intent 提的 `request_scope` | 同上 |
+| `add_intent` 的 `needs_scope` | 同上。**连人写的 Intent 也拒**：随 `needs_scope` 的申请是图服务照抄、随审批一起批下的，不是人逐条看着写的；人要放宽有另外两条路 |
+
+**不这样会怎样。** `needs_scope` 里的端口段原来不是被拒，是悄悄没了下文：Intent 加进去了，图服务替它提申请时形状不对被拒，这条 Intent 永远等着一份不存在的申请。现在在 `add_intent` 当场拒。
+
+**证据。** `test_a_session_cannot_ask_for_a_span_or_a_whole_host`、`test_an_intent_cannot_carry_a_span_in_needs_scope`、`test_the_graph_cannot_file_or_widen_one_either`。
+
+### 10.3 只在做完模型的题上收；形状开关缺省关（006-8）
+
+**问题。** 端口段只有任务级环境的出口网关执行得了。班次模型的题（严格道、没开做完模型的开放道）用的是按租约的沙箱，逐个端口开闸门。这种题上人写了端口段怎么办？另外，适配层接上任务级环境是 1e，在那之前带 `exec_model` 的题也还跑在闸门上。
+
+**选项。**
+
+- a. **内核只在两样都成立时收**：题是做完模型的（开题时要抄入 `exec_model`），并且形状开关 `Config.scope_spans` 开着。开关缺省关，由组装根在 1e（适配层接上任务级环境、给它编规格时带 `spans=True`）打开，同时接到设置项上。不成立时开题就拒：开关关着回 `not_enabled`，不是做完模型的题回 `schema_error`。
+- b. 内核一律收，执行层编不了的时候再报错。
+
+**推荐 a。** 变更表三问里写的“形状开关可关”就是这个开关。
+
+**不选 a 会怎样。** 选 b：人开题时写了 `主机:*`，题开出来了，第一次起沙箱时报“net 规则的 pattern 必须是 host:port”，人看到的是一道起不来的题。今天就是这样（内核开题时不查地址的形状）。
+
+**这是一条新增的拒绝。** 班次模型的题上，`scope` 里写成这两种形状的，原来内核收下、起沙箱时报错；现在开题时拒。三种形状都不是的 `net` 地址（`not an address`、`*.example.com:80`、`h.example:99999`、行尾带换行的）审读后也改成开题时拒，见 10.10。
+
+**这一份合入后的实际效果。** 组装层没有打开这个开关，所以产品里现在写这两种形状一律被拒（`not_enabled`），与出口网关还没有一处在用是一致的。
+
+**证据。** `test_the_switch_must_be_on_and_the_task_must_run_to_completion`、`test_a_human_request_needs_the_switch_and_a_continuous_task_too`、`test_widening_needs_an_approval_the_switch_and_a_continuous_task`。
+
+**改回去的代价。** 小：一个判断。
+
+### 10.4 人在卡上改宽，改得了什么（006-8）
+
+**定下的。** `grant_scope` 多一个可选字段 `patterns`：与申请的 `rules` 一一对应的地址列表，只在批准时给。每一条要么与申请的相同（不改），要么是**同一台主机**上、**盖住申请的那个口**的端口段或整台主机。
+
+- 换主机不行，换成另一个端口也不行：那是另一条申请，不是把这一条改宽。
+- 风险按改后的写法重查风险表，未命中按 r2，并且不低于申请时的；人照旧只可上调。表里只给 `q7.lab:8443` 标了 r0 的，改成 `q7.lab:*` 之后是 r2；人在表里给整台主机写了一行的照那一行。
+- 申请记录的 `rules` 保持申请的原样，另记 `patterns`（批成了什么）；进 `Problem.scope` 的是改后的。事件体里两样都有，重放不读设置。
+- 图服务的批准不能带 `patterns`。
+- 卡的视图在可以改宽时带 `widen: true`（做完模型的题、开关开着、申请还在等、不随 Intent）；批过的带 `decision.patterns`。
+
+**没有做的。** 网页上卡片的“改宽”输入框还没有；写操作与视图的字段齐了，入口随 006-7 那一份做（那一份本来就要动新建页与任务页）。在那之前这条路只有接口。
+
+**证据。** `test_on_the_card_the_human_widens_the_port_that_was_asked_for`、`test_only_some_rules_of_a_request_may_be_widened`、`test_widening_stays_on_the_same_host_and_covers_what_was_asked`、`test_the_risk_is_looked_up_again_for_what_it_was_widened_to_and_only_goes_up`、`test_patterns_left_as_asked_change_nothing_and_need_no_switch`。
+
+### 10.5 盖一段端口的申请一律出卡（006-8）
+
+人自己提的端口段申请，练习道白名单与只读白名单都不自动批，卡上写明原因（“盖一段端口，不自动批准”）。名单是按规则的字面逐条匹配的：名单里一行 `q*.lab:*` 的本意是“这些主机上写明的任何一个端口”，字面上却匹配得上 `q7.lab:8000-9000` 这条规则本身。不拦的话，人登记只读地址的名单会顺带自动批出整台主机。
+
+**证据。** `test_a_human_may_ask_for_a_span_and_it_always_goes_to_a_card`。
+
+### 10.6 已经盖着的端口不再出卡（006-8）
+
+在用的端口段或整机通配盖着某个端口时，会话再申请这个端口，回 `schema_error`（“已在授权范围内（某某盖着）”），与申请一条已经持有的规则同一个回答。主机不分大小写，动作也要盖住。撤销之后不再盖着，照常申请。
+
+不这样的话，人写了 `实例:*` 之后，会话每碰一个新端口仍然出一张卡，006-8 要解决的事等于没解决。
+
+**证据。** `test_a_port_already_under_a_span_is_not_asked_for_again`。
+
+### 10.7 网关怎么执行一段端口（006-8、006-10）
+
+- **每一种区间一个只装地址的集合，加两条规则**，不把一段端口展开成一个个“地址 . 端口”（整台主机是六万多个）。换表时整个重排，与换表同一次原子提交。
+- **排在硬拒之后。** 宿主本身、链路本地、到私网地址的保留端口，在端口段里与整台主机里照样不开。本机题目容器例外（与写明端口时相同：它是点名的容器，不是宿主）。写名字的规则解析到私网地址不放行（9.2）对端口段同样成立。
+- **记账与放行分成各自的规则。** 写这一份时发现的：记账与放行原来写在同一条规则里，记账的集合满了（六万多项；放行了整台主机之后把它从头扫到尾就会满），那条规则就不算数，本该放行的连接被拒。现在记不上只是这一条不进访问摘要，连接照样放行。这一处对写明端口的规则也生效，是对第九节那一份的修正。
+- **访问摘要里连着三个以上的端口并成一段**（`net:名字:低-高`），不然扫一遍整台主机，一条命令的出处里是几万行。
+- **区间集合里名字解析出的地址带寿命，与写明端口的一样**：放行 6 小时，有流量就续。每个这种集合多一条规则“已建的连接、目的地在集合里、端口在这一段里 → 把集合里的这个地址续满，放行”；新建的连接照旧先记账再放行。名字换了地址之后，旧地址没人再用，6 小时后自己失效，不再留到规则被撤或网关重起。规则里写明地址的那种（`s_` 开头的集合）是人写的，不设寿命，留到规则被撤。（审读前这一条写的是“不设寿命”，理由是内核只对“地址 . 端口”集合续得了期；cz 审读时指出照写明端口的那一套做就行，改了，真环境里核过续得上，见 10.10。）
+- **被拦的那句话里，旧地址写地址本身。** 名字最近一次解析里已经没有的地址，被拒时不再写成名字：写名字的话，读的人会以为名字不通。
+
+**证据。** `test_a_port_span_and_a_whole_host_open_what_they_say_and_nothing_else`、`test_the_reserved_ports_stay_shut_inside_a_span_and_inside_a_whole_host`、`test_the_host_itself_is_never_reachable_even_when_a_rule_names_it`、`test_a_local_target_can_be_opened_over_a_span_too`、`test_a_rule_over_a_span_of_ports_gets_its_own_address_set_and_two_rules`、`test_ports_next_to_each_other_are_reported_as_one_span`；审读后补的两条真环境测试 `test_after_a_name_moves_its_old_address_shuts_once_its_time_is_up`、`test_a_full_accounting_set_does_not_stop_an_allowed_connection`（见 10.10）。
+
+### 10.8 网关程序带版本号；版本对不上的环境重建（006-10、006-12）
+
+**问题。** 网关程序是随网关容器的启动命令传进去的，容器在它就不变。执行层换了版本（比如这一份把放行表里的端口改成了区间），上一个版本留下的环境里跑着的还是旧程序，新的放行表它读不懂。
+
+**选项。** a. 程序带版本号，执行层每次备环境时问一句；对不上就重建这个环境（工作区在，装进系统的东西没了，照 006-14 如实通知）。b. 新旧两种放行表都发，旧程序读旧的。c. 不管。
+
+**推荐 a。** b 要永远背着旧写法；c 的结果是升级之后旧环境的出站全断，并且看不出原因。
+
+**代价。** 以后每改一次网关程序并升版本号，升级后第一次用到的旧环境都要重建一次，智能体装进系统的东西要重装（工作区里的虚拟环境不受影响，那是 1d 的事）。所以版本号只在放行表的写法变了时升。
+
+**现在的实际影响。** 没有：产品里还没有一处在用任务级环境。
+
+**证据。** `test_a_gateway_left_by_another_version_of_the_program_is_rebuilt_not_spoken_to`（在跑的与休眠着的各一轮）。
+
+### 10.9 还欠的，照实写
+
+- **那台电脑的回环通配那一条证据。** 裁决里写的是“两样各一条，那台电脑的回环通配单独一条”。前两样有了。回环通配要等 `host` 资源进 `main`（宿主回环那一份）并由网关承接之后才有东西可测；现在宿主在网关眼里一律不通，把整台宿主写进规则也不通（有测试），但那是“一律不通”，不是“回环通配里的保留端口硬拒”。
+- **体质试炼 T2 的做完模型一套。** 要全栈上真有任务级环境在跑，随 1e。
+- **网页上的入口**（卡上的改宽、新建页上写端口段的那一行）：随 006-7 那一份。
+- **Intent 的 `needs_scope` 里写错的地址。** 开题时三种形状都不是的地址现在拒了（10.10），`add_intent` 的 `needs_scope` 里没有加这一道：写错的照收，图服务替它提申请时形状不对被拒，这条 Intent 一直等着。与 10.2 里端口段原来的情形同类。这一处 cz 没有要，也是体质改动，没有顺手做；要的话是一行判断加一条测试。
+- **风险表按规则的字面匹配。** 表里单给某个端口标了更高风险的，端口段盖到它时不随之升高。今天风险最高就是 r2，未命中的端口段本来就按 r2，所以只在“人给整台主机写了一行更低的风险，同时给其中一个端口写了更高的”这种表上才有出入；人在卡上可以上调。带 `exec_model` 的题上风险标注不决定开不开（006-9）。
+
+### 10.10 审读后的改动（cz 2026-12-02）
+
+10.1–10.6、10.8、10.9 照写的定下。改了的：
+
+- **10.7 区间集合带寿命。** 照写明端口的那一套：名字解析出的地址放行 6 小时，有流量就续（规则见 10.7）。网关的启动参数多一个 `keep_s`（`TaskEnvs(keep_s=…)`），缺省 6 小时，只有测试给短的。真环境测试 `test_after_a_name_moves_its_old_address_shuts_once_its_time_is_up`（寿命给 6 秒）：在三倍寿命里每秒照地址连一次，一直通（续上了）；名字换了地址，旧地址在寿命里照样通，没人用之后到期不通，名字照样通、新地址在段里别的口照样放行。改之前跑这条，最后旧地址仍然连得上，红。
+- **记账集合满了照样放行，补了真环境测试。** `test_a_full_accounting_set_does_not_stop_an_allowed_connection`：放行 `other.test:*` 与 `pkg.test:8080`，在执行环境里把 `other.test` 的 65535 个口各连一次（记账的集合装满，访问摘要是 `other.test:1-65535`），之后连 `pkg.test:8080` 照样通、只是不进访问摘要。把 `pass` 链改回“记账与放行写在同一条规则里”再跑这一条，最后一步被出口拦下，红（核过）。
+- **开题时拒三种形状都不是的 `net` 地址**（体质，`reducer/common.py` 的 `shape_fault`，`problem.py` 一处）。原来开题不查，`not an address`、`*.example.com:80`、`h.example:99999`、行尾带换行的都照收，第一次起环境时才报错。现在 `schema_error`，理由写明三种写法与原文。班次模型与做完模型的题、开关开没开都一样拒。证据 `test_an_address_that_is_none_of_the_three_shapes_is_refused_at_open`（七种写法，各在三种设置、两种道上）。测试夹具里有一处开题写的是 `net` 的 `*`，改成了 `svc.test:443`。
+- **会话申请的单个端口改整串匹配**（体质，`reducer/grants.py` 一处）。原来用 `re.match` 配 `$`，行尾带一个换行的 `主机:端口\n` 能过。证据 `test_a_session_request_must_match_the_whole_string`，改之前红。
+- **`seen()` 读集合走一个可换的函数**（`egress.list_set`）。不在网关里跑的那三条测试换成替身，桌面上没有 `nft` 也跑得了。
