@@ -45,6 +45,10 @@ TOOL_EVENTS: dict[str, tuple[str, ...]] = {
     "intake": (),  # 只读这道题的立项单、材料与追问（M4）
     "fetch": ("request_scope",),  # 抓取在沙箱里跑（M2）；授权不够时发扩权申请
     "check": ("register_artifact",),  # 结构化产物校验后登记为 authored 类
+    # 任务级环境上的做完模型会话（h3.base@3，执行模型重做 17 §6.5、§6.6、§4.5）
+    "jobs": (),  # 后台任务跑完时由执行层登记（M2），不经会话令牌
+    "env": (),  # 环境现状与重建（M2），不经会话令牌
+    "ask_human": ("ask",),  # 求助（体质修炼 006-5）
 }
 
 
