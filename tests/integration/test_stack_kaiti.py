@@ -285,16 +285,16 @@ def test_settings_sources_are_read_only_and_follow_caps(stack):
 
 
 def test_settings_sources_say_what_the_assembly_root_has_opened(stack):
-    """设置页据此决定出不出对应的开关：题面地址开题即批没由组装根放行时（产品里现在的样子），
-    grants.statement 改了也不起作用，设置页就不摆它。包源表同理：适配层按“包源”档位编规格之后才有人读。
-    内置的那张包源表也从这里带出：设置里没写 net 一节时用的就是它，设置页拿它做起点。"""
+    """设置页据此决定出不出对应的开关：没有执行层的部署（executor: none）没有任务级环境，题面地址开题即批、
+    端口段与整台主机、包源表都没有出口执行，设置项改了也不起作用，设置页就不摆它们（接上的部署见
+    test_stack_wiring.py）。内置的那张包源表也从这里带出：设置里没写 net 一节时用的就是它，设置页拿它做起点。"""
     s, url = stack
     out = call(url, "/v1/settings/sources")
-    assert out["live"] == {"statement": False, "packages": False}
+    assert out["live"] == {"statement": False, "packages": False, "spans": False}
     assert out["packages"] == {"builtin": list(PACKAGE_SOURCES)}
     s.kaiti.stated = True
     s.packages_live = True
-    assert call(url, "/v1/settings/sources")["live"] == {"statement": True, "packages": True}
+    assert call(url, "/v1/settings/sources")["live"] == {"statement": True, "packages": True, "spans": False}
 
 
 def test_one_sentence_opens_with_zero_egress(stack):

@@ -14,6 +14,7 @@ executor:
   bases:
     basic: python:3.12-slim  # 执行容器的基础镜像，不是题目容器
     # full: paoding-full:1   # 能力完整的镜像（17 §6.3；做完模型的缺省，接线在 1e）：docker build -t paoding-full:1 scripts/images/full
+  # system_packages: true    # 任务级环境里装得了系统包（以管理员身份、带装包的几项能力）；false 即只许 pip，缺省 true
   # gateway_image: paoding-gateway:1  # 任务级执行环境的出口网关的镜像（python3 加 nft）：docker build -t paoding-gateway:1 - < executor/src/paoding_executor/gateway.Dockerfile
 
 poll_s: 0.3                  # 司南与判官运行器的轮询间隔（秒）

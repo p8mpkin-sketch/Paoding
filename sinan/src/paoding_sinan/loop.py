@@ -106,6 +106,12 @@ class Sinan:
             tasks = [w for w in tasks if w["kind"] != "explore"]
         if self._verify_room(st, pid) <= 0:  # 验证份额花完了：交付照常等人看，只是不复核
             tasks = [w for w in tasks if w["kind"] != "verify"]
+        # 故障退避只挡求解会话（cz 2026-12-02）：solve 在退避时把它从候选里拿掉、照常挑别的，都不剩才等
+        bo = self.backoff(pid) if any(w["kind"] == "solve" for w in tasks) else None
+        if bo is not None and bo["in_s"] > 0:
+            tasks = [w for w in tasks if w["kind"] != "solve"]
+            if not tasks:
+                return {"wait": "backoff", **bo}
         if not tasks:
             if judging:
                 return {"wait": "judge"}
@@ -115,11 +121,7 @@ class Sinan:
                 return {"wait": "in_flight"}
             humans = [w for w in work if w["kind"] == "human"]
             return {"stop": "needs_human", "items": humans} if humans else {"stop": "idle"}
-        do = min(tasks, key=lambda w: self._rank(st, w, tasks, order))
-        bo = self.backoff(pid) if do["kind"] == "solve" else None
-        if bo is not None and bo["in_s"] > 0:
-            return {"wait": "backoff", **bo}
-        return {"do": do}
+        return {"do": min(tasks, key=lambda w: self._rank(st, w, tasks, order))}
 
     def _rank(self, st: dict, w: dict, tasks: list, order: list) -> tuple:
         gain = 0.0
@@ -260,8 +262,8 @@ class Sinan:
     # ---------- 故障退避（h2.sinan@3） ----------
 
     def _tally(self, pid: str, r: dict) -> None:
-        """一个会话收回之后记账：求解会话一次工具调用都没有就以故障结束，接连的次数加一、往后推下次可派的时刻；
-        别的结局（做了事、交付了、求助了）清零。只在开题时钉住的编排带 backoff、做完模型的题上算。"""
+        """一个会话收回之后记账：求解会话一次工具调用都没有就以故障或“什么都没做”结束，接连的次数加一、往后推
+        下次可派的时刻；别的结局（做了事、交付了、求助了）清零。只在开题时钉住的编排带 backoff、做完模型的题上算。"""
         if r["did"]["kind"] != "solve":
             return
         p = self.reader.state["problems"].get(pid)
@@ -269,7 +271,9 @@ class Sinan:
         if not rule or self.cfg.clock is None:
             return
         idle = r.get("tool_calls", 0) == 0  # 收不回记录（线程里抛了异常）的当作一次都没调
-        failed = r["status"] == "crashed" or r["outcome"] in ("failed", "expired")
+        # 以“什么都没做”正常结束（nothing）而一次工具都没调的同样算（17 §4.3 第 4 条末句）：内核把它看成“正在安排”，
+        # 不退避的话会一个接一个地起空会话
+        failed = r["status"] == "crashed" or r["outcome"] in ("failed", "expired", "nothing")
         with self._lock:
             if not (idle and failed):
                 self._backoff.pop(pid, None)

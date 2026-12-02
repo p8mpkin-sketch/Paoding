@@ -869,7 +869,7 @@ export function createMock(opts: { autoplayMs?: number } = {}) {
         // 内置的包源表（scripts/settings_hub.py 的 PACKAGE_SOURCES）
         packages: { builtin: ["deb.debian.org:80", "deb.debian.org:443", "pypi.org:443", "files.pythonhosted.org:443"] },
         // 假服务录了“原文里写明的地址一新建就能访问”的那一段，按放行了算；包源表同样按有人读算
-        live: { statement: true, packages: true },
+        live: { statement: true, packages: true, spans: true },
       });
     }
     if (!auth.startsWith("Bearer ") || !auth.slice(7).trim()) return err(401, "forbidden_op", "写操作须带 Authorization: Bearer <令牌>");

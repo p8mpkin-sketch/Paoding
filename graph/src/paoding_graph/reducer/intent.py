@@ -23,6 +23,7 @@ from .common import (
     _rule,
     _seen,
     _session_count,
+    shape_fault,
 )
 
 # ---------- 校验 ----------
@@ -44,6 +45,10 @@ def _v_add_intent(state: State, actor: Actor, pid: str, body: Obj, cfg: Config) 
         # 体质修炼 006-8：端口段与整台主机不经 Intent 申请。随 needs_scope 的申请由图服务照抄、随审批批下，
         # 不是人逐条写的；人要放宽，写在题面里，或在扩权卡上改写
         return Reject("schema_error", SPANS_HUMAN)
+    # 三种形状都不是的地址当场拒（与开题同一道，cz 2026-12-02）：不然照收，图服务替它申请时才被拒，这条 Intent 一直等着
+    no = shape_fault(needs)
+    if no is not None:
+        return no
     touches = _capability(prob, risk, needs, body)
     if isinstance(touches, Reject):
         return touches

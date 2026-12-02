@@ -37,6 +37,7 @@ import shutil
 import subprocess
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -64,7 +65,8 @@ from paoding_judgebox.contract import (  # noqa: E402
     load_registry,
 )
 from paoding_watchdog.contract import DogConfig, Watchdog  # noqa: E402
-from settings_hub import KEY_NOTE, PACKAGE_SOURCES, SettingsHub, SettingsStore  # noqa: E402
+from paoding_watchdog.dog import SOFT_LINE  # noqa: E402  哮天犬叫收尾的那条线：处境里写的是同一个数
+from settings_hub import KEY_NOTE, PACKAGE_SOURCES, SettingsHub, SettingsStore, packages_of  # noqa: E402
 from settings_hub import defaults as settings_defaults  # noqa: E402
 
 from paoding_adapter.contract import (  # noqa: E402
@@ -151,6 +153,9 @@ class StackConfig:
     executor: str = "docker"  # docker | none（none：没有 exec，只适合看界面）
     bases: dict = field(default_factory=lambda: {"basic": "python:3.12-slim"})
     gateway_image: str = ""  # 任务级执行环境的出口网关的镜像（python3 加 nft）；空即执行层的缺省
+    # 任务级执行环境里装得了系统包（17 §6.4，体质修炼 006-11）：执行容器以管理员身份、带装包要的几项能力运行。
+    # 写 false 即撤回：能力全丢、只许 pip，只对之后建起来的环境起作用（executor.system_packages）
+    env_system_packages: bool = True
     poll_s: float = 0.5  # 司南与判官的轮询间隔
     dog_interval_s: float = 2.0
     reclaim_grace_s: float = 60.0  # 租约结束后过这么久，才按租约标签回收它留下的沙箱（执行层 reclaim 的宽限）
@@ -220,6 +225,11 @@ class StackConfig:
             executor=ex.get("kind", "docker"),
             **({"bases": ex["bases"]} if "bases" in ex else {}),
             **({"gateway_image": str(ex["gateway_image"])} if ex.get("gateway_image") else {}),
+            **(
+                {"env_system_packages": _flag(ex["system_packages"], "executor.system_packages")}
+                if "system_packages" in ex
+                else {}
+            ),
             **{
                 k: raw[k]
                 for k in (
@@ -413,6 +423,8 @@ class Stack:
         self._docker_probe = (0.0, True)
         self.workers: dict[str, threading.Thread] = {}
         self.sinans: dict[str, Sinan] = {}  # 每道在调度的题的司南：故障退避的读与“立即重试”找它
+        # 司南的钟（故障退避，单调秒数）：每道题的司南起来时取；测试换成可拨的，退避的等待不用真等
+        self.sinan_clock: Callable[[], float] = time.monotonic
         self.crashed: list[dict] = []  # 因缺陷退出的组件线程（_thread_died 记下）
         self._prev_hook = threading.excepthook
         self._stopped = False
@@ -496,7 +508,7 @@ class Stack:
             else None
         )
         # 任务级执行环境（执行模型重做 17 §6）：寿命跟着题。这一套数据的标识取数据目录的摘要，进程重启不变，
-        # 重启后按它把在跑的环境认领回来。会话还不用它（适配层那一份接上）；清扫钩子已经管它。
+        # 重启后按它把在跑的环境认领回来。做完模型的题上的求解会话用它（适配层的 task_envs）；清扫钩子也管它。
         # 它的出站只经出口网关（§7.2）。焚决自己的几个服务口等服务起来之后告诉它（_own_ports）：到私网地址的这些口硬拒。
         self.taskenvs = (
             TaskEnvs(
@@ -504,10 +516,18 @@ class Stack:
                 realm_of(home),
                 home / "taskenv",
                 **({"gateway_image": cfg.gateway_image} if cfg.gateway_image else {}),
+                system_packages=cfg.env_system_packages,
             )
             if self.executor is not None
             else None
         )
+        # 有了任务级环境，前几份留着的放行一起打开（1e 接线，变更表 006 第十六节）：题面里写明的地址开题即批
+        # （起草服务，006-7）、批了就开（适配层，006-9）、端口段与整台主机（内核的形状开关，006-8）、包源表
+        # （设置页那一节）。打开之后由设置项说话（grants.statement、grants.spans、net.packages）。没有执行层的部署
+        # （executor: none）没有任务级环境，这几样照旧关着：规则进了授权范围也没有出口执行它
+        self.live = self.taskenvs is not None
+        self.kaiti.stated = self.live
+        self.packages_live = self.live
 
         # Adapter：上游（假上游或真模型端点）→ 端点代理 → 工具端点 → 会话运行器
         real = cfg.backend == "real"
@@ -530,6 +550,7 @@ class Stack:
             SettingsStore(home / "settings", settings_defaults(endpoint=cfg.upstream if real else "", model=cfg.model)),
             self.graph,
             self.proxy,
+            spans_live=self.live,
         )
         self.settings.mount(self.http)
         # 练习道信封（一句话开题第三期）：内核加载即休眠；练习上限跟着设置层走
@@ -601,6 +622,12 @@ class Stack:
             # 分析工作区导出到这里（界面的方案分析读端点按 <home>/analyses/<题号>/ 读）
             analysis_export=(home / "analyses") if drivers else None,
             extra_env={"PD_LIB": DRIVER_LIB_IN_CONTAINER} if drivers and in_box else {},
+            # 做完模型的题接到任务级环境（1e 接线）：求解会话用这道题自己的环境，出站经出口网关；
+            # 批了就开（006-9）；包源表读当前设置；处境里的软线与哮天犬叫收尾的那条线同一个数
+            task_envs=self.taskenvs,
+            approved_open=self.live,
+            packages=lambda: packages_of(self.settings.store.settings),
+            soft_line=SOFT_LINE,
         )
         self.runner = SessionRunner(
             self.adapter_cfg,
@@ -827,15 +854,14 @@ class Stack:
         active = bool(lease["active"]) and as_of is None
         return {**out, "problem_id": lease["problem_id"], "kind": lease["kind"], "active": active}
 
-    # 包源表有没有人读：适配层把做完模型的题接到任务级环境、按“包源”档位编规格之后才有（1e 打开）。
-    # 在那之前设置页不摆包源一节：表改了也不起作用
+    # 包源表有没有人读：本部署接上了任务级环境才有（适配层按“包源”档位编规格）。没有时设置页不摆包源一节
     packages_live = False
 
     def sources(self) -> dict[str, Any]:
         """GET /v1/settings/sources：起草服务的两节只读，加包源表内置的那一张（设置里没写 net 一节时用的就是它）。"""
         out = self.kaiti.sources(self.settings.store.settings["caps"], self.graph.cfg.practice)
         out["packages"] = {"builtin": list(PACKAGE_SOURCES)}
-        out["live"] = {**out["live"], "packages": self.packages_live}
+        out["live"] = {**out["live"], "packages": self.packages_live, "spans": self.settings.spans_live}
         return out
 
     def _own_ports(self, *ports: int) -> None:
@@ -1077,7 +1103,10 @@ class Stack:
         L = log("sinan")
         sinan = Sinan(
             SinanConfig(
-                token=self.tok["sinan"], ttl_s=self.cfg.ttl_s, max_sessions=self.cfg.max_sessions, clock=time.monotonic
+                token=self.tok["sinan"],
+                ttl_s=self.cfg.ttl_s,
+                max_sessions=self.cfg.max_sessions,
+                clock=self.sinan_clock,
             ),
             self.graph,
             self.graph,
@@ -1242,6 +1271,12 @@ def _gist(ev: dict) -> str:
     if k == "request_judge":
         return f"（{b.get('target')} ← {b.get('judge_id')}）"
     return ""
+
+
+def _flag(v: Any, name: str) -> bool:
+    if not isinstance(v, bool):
+        raise ValueError(f"{name} 是 true 或 false，不是 {v!r}")
+    return v
 
 
 def _note(r: dict) -> str:

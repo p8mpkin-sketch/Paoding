@@ -172,19 +172,27 @@ def validate(raw: object) -> dict[str, Any]:
         g = raw["grants"]
         if (
             not isinstance(g, dict)
-            or not {"runtime", "auto"} <= set(g) <= {"runtime", "auto", "readonly_allow", "statement"}
+            or not {"runtime", "auto"} <= set(g) <= {"runtime", "auto", "readonly_allow", "statement", "spans"}
             or not isinstance(g["runtime"], bool)
             or not isinstance(g.get("statement", True), bool)
+            or not isinstance(g.get("spans", True), bool)
             or not isinstance(g["auto"], dict)
             or set(g["auto"]) != {"practice"}
             or not isinstance(g["auto"]["practice"], bool)
         ):
-            raise BadBody("grants 是 {runtime: bool, auto: {practice: bool}, readonly_allow?: [...], statement?: bool}")
+            raise BadBody(
+                "grants 是 {runtime: bool, auto: {practice: bool}, readonly_allow?: [...], "
+                "statement?: bool, spans?: bool}"
+            )
         out["grants"] = {"runtime": g["runtime"], "auto": {"practice": g["auto"]["practice"]}}
         if "statement" in g:
             # 题面里写明的地址开题即批（docs/design/fenjue/17-exec-model.md §7.3，体质修炼 006-7）的回滚开关：
             # 可缺，缺即开；只在做完模型的题上有作用。写 false 即回到开题零出站、地址一律执行时申请
             out["grants"]["statement"] = g["statement"]
+        if "spans" in g:
+            # 端口段与整台主机（17 §7.3，体质修炼 006-8）的回滚开关：可缺，缺即开；只在做完模型的题上、
+            # 本部署接上了任务级环境时有作用。写 false 即回到只收 主机:端口，写了另两种形状的开题拒（not_enabled）
+            out["grants"]["spans"] = g["spans"]
         if "readonly_allow" in g:  # 开放道只读白名单（地图 Q36）：可缺，缺即空
             out["grants"]["readonly_allow"] = _readonly_allow(g["readonly_allow"])
     if "lanes" in raw:
@@ -503,8 +511,13 @@ def probe(profile: dict[str, Any], keyring: KeyRing, default_upstream: str, tls:
 class SettingsHub:
     """设置存储 + 钥匙环的端点；每次设置变更推到图服务（单题硬顶、设置摘要）与端点代理（全局硬顶）。"""
 
-    def __init__(self, store: SettingsStore, graph: GraphService, proxy: EndpointProxy) -> None:
+    def __init__(
+        self, store: SettingsStore, graph: GraphService, proxy: EndpointProxy, *, spans_live: bool = False
+    ) -> None:
+        """spans_live：本部署接上了任务级环境（出口网关执行得了端口段与整台主机）。没接上时设置项 grants.spans
+        怎么写，内核的形状开关都关着。"""
         self.store, self.graph, self.proxy = store, graph, proxy
+        self.spans_live = spans_live
         self.keyring: KeyRing = proxy.keyring
         # 设置变更后要跟着换的别处（一句话开题：内核的练习道信封抄设置层的练习上限）
         self.listeners: list[Callable[[dict[str, Any]], None]] = []
@@ -527,6 +540,7 @@ class SettingsHub:
             idle_close_s=int((self.store.settings.get("lanes") or {}).get("idle_close_days", 7)) * 86400,
             review_open=bool((self.store.settings.get("lanes") or {}).get("review", True)),
             exec_model=exec_model_of(self.store.settings),
+            scope_spans=self.spans_live and bool(grants_of(self.store.settings).get("spans", True)),
         )
         self.proxy.cfg.global_cap_usd_milli = caps["global_usd_milli"]
         for fn in self.listeners:

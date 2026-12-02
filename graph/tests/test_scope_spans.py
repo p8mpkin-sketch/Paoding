@@ -153,6 +153,25 @@ def test_an_address_that_is_none_of_the_three_shapes_is_refused_at_open(bad):
     assert k.submit(HUMAN, "p1", "open_problem", open_body(k, "h.example:443", "10.1.2.3:5432", "my-host:1")) == "ok"
 
 
+@pytest.mark.parametrize(
+    "bad",
+    ["not an address", "*.example.com:80", "h.example:99999", "h.example:443\n", "h.example", "h.example:0", ":443"],
+)
+def test_an_address_that_is_none_of_the_three_shapes_is_refused_in_needs_scope(bad):
+    """Intent 的 needs_scope 同一道（cz 2026-12-02）：原来照收，图服务替它申请时形状不对被拒，这条 Intent 一直等着。
+    哪种题都拒，理由里写明三种写法与原文；写对的照收。"""
+    budget = {"usd_milli": 100, "wall_s": 60}
+    for cfg in (CONT, SHIFT, OFF):
+        k = Kernel(cfg)
+        workspace_open(k)
+        for who in (reason(), HUMAN):
+            body = {"title": "读接口", "risk": "r0", "budget": budget, "needs_scope": [net(bad, risk="r0")]}
+            code, reason_ = why(k, who, "add_intent", body)
+            assert code == "schema_error" and "主机:端口、主机:低-高 或 主机:*" in reason_ and repr(bad) in reason_
+    ok = {"title": "读接口", "risk": "r0", "budget": budget, "needs_scope": [net("h.example:443", risk="r0")]}
+    assert k.submit(reason(), "p1", "add_intent", ok).startswith("i_")
+
+
 def test_a_session_request_must_match_the_whole_string():
     k = opened(CONT)
     lid = lease_solve(k)

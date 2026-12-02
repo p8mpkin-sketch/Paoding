@@ -14,7 +14,7 @@ export type ModelProfile = { name: string; endpoint: string; model: string; fami
 export type ModelRole = "draft" | "bootstrap" | "reason" | "explore" | "verify";
 // grants：运行时扩权（docs/design/runtime-grants/ §10.3），设置页的呈现随 §12 第三步；旧快照里可缺
 // statement：题面里写明的地址开题就能访问（执行模型重做 §7.3）的回滚开关；可缺，缺省开
-export type Grants = { runtime: boolean; auto: { practice: boolean }; statement?: boolean };
+export type Grants = { runtime: boolean; auto: { practice: boolean }; statement?: boolean; spans?: boolean };
 // budget：时限与花费分开的开关（docs/design/external-verdict/ §5.6）；旧快照里可缺，缺省 wall_mode=elapsed（旧行为）
 export type BudgetMode = { wall_mode: "elapsed" | "spend"; life_s: number };
 // net：包源表（执行模型重做 §7.1、§7.2）。可缺，缺即内置的那一张（/v1/settings/sources 的 packages.builtin）；
@@ -52,5 +52,5 @@ export type SettingsSources = {
   envelope: PracticeEnvelope;
   priors: { version: string; placeholder: boolean; tiers: Record<string, PriorTier> };
   packages?: { builtin: string[] };
-  live?: { statement?: boolean; packages?: boolean };
+  live?: { statement?: boolean; packages?: boolean; spans?: boolean };
 };
