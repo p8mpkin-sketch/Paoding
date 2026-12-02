@@ -18,6 +18,7 @@ from .container import (  # noqa: F401
     ContainerLauncher,
     LaunchError,
     UnixBridge,
+    short_dir,
 )
 from .fakeupstream import FakeUpstream  # noqa: F401
 from .keyring import KeyRing  # noqa: F401
