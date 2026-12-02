@@ -250,8 +250,9 @@ class Sinan:
             "status": rec.status,
             "outcome": (rec.release or {}).get("outcome"),
         }
-        if rec.tool_calls is not None:
-            out["tool_calls"] = rec.tool_calls
+        calls = getattr(rec, "tool_calls", None)  # 别的 SessionPort 实现可以不报；不报即不知道
+        if calls is not None:
+            out["tool_calls"] = calls
         if (rec.release or {}).get("why"):
             out["detail"] = rec.release["why"]
         return out
