@@ -299,6 +299,8 @@ export type StatusView = Envelope & {
   closeout: unknown[];
   /** 做完模型的题此刻的状态（体质修炼 006-4）；关了的题、别的题没有 */
   run?: RunState;
+  /** 顶部状态条要的钟（体质修炼 006 第十八节）；与 run 同在同不在 */
+  run_clock?: RunClock;
 };
 /** 做完模型（17 §3.1 的 I-run）：没关的任务任何时刻恰好处在这七种状态之一，由内核从事件账派生。working 在做；scheduling 正在安排；retrying 出了故障、正在重试；asked 智能体停了、在等你；halted 你叫停了；exhausted 预算或时间用完；delivered 已交付。 */
 export type RunState = {
@@ -319,6 +321,17 @@ export type RunState = {
   outcome?: "answered" | "partial" | "blocked";
   /** 等人批的访问申请数；可以与任何一种状态同时出现，没有时不带 */
   requests_pending?: number;
+};
+/** 做完模型的题的钟，取视图所在序号的事件时钟（不读本机时间）。用掉的墙钟与哮天犬判到点是同一个函数。 */
+export type RunClock = {
+  /** 这一轮用掉的墙钟（秒）：从开题或最后一次追问起，扣掉要等的求助等人的时段 */
+  wall_used_s: number;
+  /** 题的墙钟上限（秒）；每一轮都是这个数 */
+  wall_cap_s: number;
+  /** 时限的时刻（毫秒）；没有时限、或外部时限还没绑定的题不带 */
+  deadline_at?: number;
+  /** 时限从哪来：local 开题时给的，external 外部平台给的 */
+  deadline_source?: "local" | "external";
 };
 /** 求助（体质修炼 006-5）：不是交付，任务不结束。人用带 answers 的 hint 答复。 */
 export type Ask = {

@@ -401,6 +401,19 @@ def _ask(a: Mapping[str, Any]) -> View:
     }
 
 
+def _run_clock(state: State, pid: str) -> View:
+    """任务页顶部状态条要的钟（17 §9.1；体质修炼 006 第十八节）：这一轮用掉的墙钟与题的墙钟上限，有时限的题另带
+    时限的时刻与来源。用掉的墙钟扣掉要等的求助等人的时段，与哮天犬判到点、处境里告诉会话的是同一个函数
+    （work.wall_used_ms），所以三处说的是同一个数。“现在”取视图所在序号的事件时钟：回放时就是那时的读数，不读本机时间。"""
+    p = state["problems"][pid]
+    d = p.get("deadline") or {}
+    return {
+        "wall_used_s": wk.wall_used_ms(state, pid, state["now"]) // 1000,
+        "wall_cap_s": int(p["budget"]["wall_s"]),
+        **({"deadline_at": d["at"], "deadline_source": d["source"]} if isinstance(d.get("at"), int) else {}),
+    }
+
+
 def _lease(l: Lease) -> View:
     keep = (
         "id",
@@ -642,8 +655,8 @@ def status(state: State, pid: str) -> View:
             ),
         },
         # 体质修炼 006-4：做完模型的题此刻的状态，由内核从账里派生；任务页顶部只显示它，不自己推断。
-        # 关了的题、别的题没有这一项
-        **({"run": rs} if (rs := wk.run_state(state, pid)) is not None else {}),
+        # 关了的题、别的题没有这一项。run_clock 是同一条状态条要的钟（006 第十八节），与 run 同在同不在
+        **({"run": rs, "run_clock": _run_clock(state, pid)} if (rs := wk.run_state(state, pid)) is not None else {}),
         "facts": [_fact(state, pid, f, ctx, "summary") for f in _facts(state, pid)],
         "intents": [_intent(state, pid, i, ctx, "summary") for i in _intents(state, pid)],
         "hints": [

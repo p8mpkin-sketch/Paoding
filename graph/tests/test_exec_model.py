@@ -586,6 +586,51 @@ def test_status_view_carries_run_state_asks_and_resume():
     assert v["run"] == {"state": "scheduling"}
 
 
+def test_status_view_carries_the_round_clock_the_watchdog_uses():
+    """状态条的钟（006 第十八节）：用掉的墙钟取视图所在序号的事件时钟，等人回答的时段不算，追问之后从零起算，
+    与哮天犬判到点是同一个数；墙钟上限每一轮都是题的那个数；关了的题与班次模型的题没有。"""
+    k = kernel()
+    t0 = k.state["problems"]["p1"]["opened_ts"]
+    assert views.status(k.state, "p1")["run_clock"] == {"wall_used_s": 0, "wall_cap_s": 3600}
+    lid = lease_solve(k)
+    k.ts = t0 + 600_000
+    q = ask(k, lid, wait=True)
+    release(k, lid)  # 会话停在第 600 秒
+    k.ts = t0 + 3_000_000  # 等了四十分钟才答：这一段不算
+    answer(k, q)
+    clock = views.status(k.state, "p1")["run_clock"]
+    assert clock == {"wall_used_s": wk.wall_used_ms(k.state, "p1", k.state["now"]) // 1000, "wall_cap_s": 3600}
+    assert 600 <= clock["wall_used_s"] < 700
+    k.ts = t0 + 3_700_000  # 墙钟按开题算早过了上限，按这一轮算没有：哮天犬也不判到点
+    assert k.submit(WATCHDOG, "p1", "budget_mark", WALL_OUT) == "schema_error"
+    k.submit(HUMAN, "p1", "halt", {})
+    assert follow(k) == "ok"
+    assert views.status(k.state, "p1")["run_clock"]["wall_used_s"] == 0  # 追问开始新的一轮
+    assert k.submit(HUMAN, "p1", "close_problem", {"reason": "不做了"}) == "ok"
+    assert "run_clock" not in views.status(k.state, "p1") and "run" not in views.status(k.state, "p1")
+    shifts = Kernel(CFG)
+    open_lane(shifts)
+    assert "run_clock" not in views.status(shifts.state, "p1")
+
+
+def test_the_round_clock_carries_the_deadline_when_the_task_has_one():
+    k = Kernel(CONT)
+    st = k.art("p2", "input", b"statement p2")
+    body = {
+        "title": "t",
+        "origin": {"statement_ref": st, "materials": []},
+        "goal": {"statement": "帮我查清楚 X", "accept": "open"},
+        "scope": [{"resource": "workspace", "pattern": "", "actions": ["read", "write"], "risk": "r0"}],
+        "budget": {"usd_milli": 5000, "wall_s": 3600, "verify_share": 0.2, "bootstrap_share": 0.3},
+        "env": {"base": "basic", "baseline_ref": "base@1"},
+        "judges": [],
+        "deadline": {"source": "local", "at": 9_000_000},
+    }
+    assert k.submit(HUMAN, "p2", "open_problem", body) == "ok"
+    clock = views.status(k.state, "p2")["run_clock"]
+    assert clock["deadline_at"] == 9_000_000 and clock["deadline_source"] == "local"
+
+
 def test_waiting_since_covers_every_way_of_stopping_on_the_human():
     k = kernel()
     assert wk.waiting_since(k.state, "p1") is None  # 正在安排
