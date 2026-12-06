@@ -283,6 +283,35 @@ def test_no_command_tool_and_workspace_confined(rig, tmp_path):
     assert all(r["code"] == "schema_error" and "越出工作区" in r["detail"] for r in subs)
 
 
+def test_fake_cli_edit_behaves_like_the_real_one(rig):
+    """假 CLI 的 Edit 照真 CLI：old_string 留空且文件不在即新建，文件已在则拒；改的时候 old_string 须恰好出现一次，
+    没有或不止一处都拒、文件不动。真 CLI 在 --bare 下只给 Read、Edit，新建文件只能这样建（假 CLI 先学会，
+    评测台的假剧本才能先换过来）。"""
+
+    def edit(path, old, new):
+        return {"tool": "Edit", "input": {"file_path": path, "old_string": old, "new_string": new}}
+
+    lid = lease_bootstrap(rig.graph)
+    rig.script(
+        [
+            edit("PLAN.md", "", "1. 看配置：在做\n2. 在做\n"),
+            edit("PLAN.md", "", "盖掉"),
+            edit("PLAN.md", "在做", "已完成"),
+            edit("PLAN.md", "没有这句", "x"),
+            edit("PLAN.md", "看配置：在做", "看配置：已完成"),
+            edit("none.md", "a", "b"),
+            sub(final={"outcome": "nothing"}),
+        ]
+    )
+    rec = rig.run(lid)
+    res = tool_results(rec)
+    assert [r["is_error"] for r in res[:6]] == [False, True, True, True, False, True]
+    assert "already exists" in res[1]["content"] and "Found 2 matches" in res[2]["content"]
+    assert "not found" in res[3]["content"] and "does not exist" in res[5]["content"]
+    assert (rig.cfg.root / lid / "workspace" / "PLAN.md").read_text() == "1. 看配置：已完成\n2. 在做\n"
+    assert not (rig.cfg.root / lid / "workspace" / "none.md").exists()
+
+
 def test_reason_session_has_no_exec(rig):
     lid = lease_bootstrap(rig.graph)
     rig.graph.submit("tok-sinan", "p1", "rel", [{"op": "release", "body": {"lease": lid, "outcome": "nothing"}}])
