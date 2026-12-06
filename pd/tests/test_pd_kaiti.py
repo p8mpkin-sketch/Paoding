@@ -196,3 +196,37 @@ def test_follow_up_and_halt_refused_on_the_strict_lane(tmp_path):
     assert pd(tmp_path, "halt", pid)[0] == 1
     code, out = pd(tmp_path, "follow-up", pid, "再看看")
     assert code == 1 and "forbidden_op" in out
+
+
+SVC = "看看 svc.lab:8443 返回什么，写一份说明。"
+
+
+def _open_with(tmp_path, *flags, statement=None):
+    """设置文件里题面地址开题即批的四个条件都成立：运行时扩权、做完模型、会进开放道、grants.statement 没关
+    （或按给的 statement）。"""
+    grants = {"runtime": True, "auto": {"practice": False}, **({} if statement is None else {"statement": statement})}
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    s = tmp_path / "s.json"
+    s.write_text(json.dumps({"settings": {"grants": grants, "lanes": {"exec_model": "continuous"}}}))
+    home = tmp_path / "h"
+    code, out = pd(home, "kaiti", SVC, "--settings", str(s), *flags, model=Model(_draft_for(SVC, "none")))
+    assert code == 0 and "开放道" in out, out
+    (p,) = Local(home, {"kind": "human", "id": "cz"}).graph.state["problems"].values()
+    return p
+
+
+def test_without_the_flag_the_address_in_the_statement_is_not_granted_at_open(tmp_path):
+    """题面地址开题即批缺省不批（cz 2026-12-06，变更表 006 的 16.3）：本机这条路不知道部署有没有执行层。
+    设置文件里四个条件都成立也不批，开题零出站。"""
+    p = _open_with(tmp_path)
+    assert [r["resource"] for r in p["scope"]] == ["workspace"]
+
+
+def test_with_the_flag_the_settings_file_decides(tmp_path):
+    """给了 --statement-grants 才按设置文件说话：开着时题面里的地址进授权范围，带出自题面的哪里；
+    grants.statement 写 false 时照旧不批。"""
+    p = _open_with(tmp_path / "on", "--statement-grants")
+    net = [r for r in p["scope"] if r["resource"] == "net"]
+    assert [r["pattern"] for r in net] == ["svc.lab:8443"] and "from" in net[0]
+    p = _open_with(tmp_path / "off", "--statement-grants", statement=False)
+    assert [r["resource"] for r in p["scope"]] == ["workspace"]
