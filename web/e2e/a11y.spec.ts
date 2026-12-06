@@ -500,8 +500,8 @@ for (const theme of THEMES) {
   }
 }
 
-// 顶部状态条（17 §9.1；1f）：每种状态、展开的表单与扩权卡，三套主题各扫一遍；手机宽度上吸顶的那一行另扫。
-const SCENES: RunScene[] = ["working", "asked", "exhausted", "retrying", "requests", "delivered"];
+// 顶部状态条（17 §9.1；1f）：每种状态、展开的表单与扩权卡，三套主题各扫一遍；手机宽度与宽屏上吸顶的那一行另扫。
+const SCENES: RunScene[] = ["working", "asked", "halted", "exhausted", "retrying", "requests", "delivered"];
 for (const theme of THEMES) {
   test(`axe：任务页顶部状态条（${theme}）`, async ({ page, request }) => {
     await page.addInitScript((t) => localStorage.setItem("paoding.theme", t), theme);
@@ -533,6 +533,16 @@ for (const theme of THEMES) {
     await expect(page.locator("section[data-runbar]")).toHaveAttribute("data-runbar", "asked");
     await page.mouse.wheel(0, 600);
     await scan("手机上吸顶");
+    // 宽屏（cz 2026-12-06）：条吸在正文滚动盒的顶上；滚到底再点“回答”，回话的输入框露在条下面
+    await runTask(request, "run-wide-a11y", "asked", { long: true });
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto("/p/run-wide-a11y");
+    await expect(page.locator("section[data-runbar]")).toHaveAttribute("data-runbar", "asked");
+    await page.locator("[data-task-scroll]").evaluate((e) => { e.scrollTop = e.scrollHeight; });
+    await scan("宽屏上吸顶（滚到底）");
+    await page.locator('[data-action="run-answer"]').click();
+    await expect(page.locator('[data-field="ask-answer"]')).toBeFocused();
+    await scan("宽屏上点了回答");
   });
 }
 

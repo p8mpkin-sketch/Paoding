@@ -334,19 +334,31 @@ span.tk-vstat { cursor: default; }
 
 /* 顶部状态条（执行模型重做 17 §9.1）：页头下方、四栏之上。上面一行是状态与按钮，下面是这个状态的细节与表单。
    颜色同三义：蓝 = 在做；琥珀 = 等你（求助与“有申请等你批”用醒目的整块琥珀底，叫停与额度用完只是琥珀图标与边）；绿 = 交付。
-   窄于 1100（整页一个滚动区）与手机上，上面那一行吸顶，高度固定，标签条与过程的进度带往下让出这一行。 */
-.runbar { --rb-line: var(--rule-2); --rb-bg: var(--sheet); display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; min-height: 48px; margin: 0 32px; padding: 8px 12px 8px 14px; border: 1px solid var(--rb-line); border-bottom: 0; border-radius: var(--r-lg) var(--r-lg) 0 0; background: var(--rb-bg); }
+   各宽度都吸顶（cz 2026-12-06）：只吸上面那一行（一行高、按钮不换行，那一句放不下就省略），下面的细节块照常滚走。
+   宽屏上吸在正文的滚动盒（.tk-scroll）顶上；窄于 1100 正文不成盒子，吸在整页顶上（见下面那一档）。
+   标签条与过程的进度带往下让出这一行，跳转锚点的留白（scroll-padding）同步加上这一行。 */
+.cockpit.task[data-runbar] { --rb-h: 48px; }
+.cockpit.task[data-runbar] .tk-scroll { scroll-padding-top: calc(var(--rb-h) + 52px); }
+.cockpit.task[data-runbar] .tk-tabs { top: var(--rb-h); }
+.cockpit.task[data-runbar] .st-band { top: calc(37px + var(--rb-h)); }
+.runbar { --rb-line: var(--rule-2); --rb-bg: var(--sheet); position: sticky; top: 0; z-index: 6; display: flex; align-items: center; flex-wrap: nowrap; gap: 6px 12px; height: var(--rb-h, 48px); margin: 0 32px; padding: 0 12px 0 14px; border: 1px solid var(--rb-line); border-bottom: 0; border-radius: var(--r-lg) var(--r-lg) 0 0; background: var(--rb-bg); }
+/* 两侧的外边距也遮住：吸顶时从下面滚过去的东西不会从条的两边露出来 */
+.runbar::before, .runbar::after { content: ""; position: absolute; top: -1px; bottom: 0; width: 33px; background: var(--paper); pointer-events: none; }
+.runbar::before { right: calc(100% + 1px); }
+.runbar::after { left: calc(100% + 1px); }
 .rb-body { display: grid; gap: 10px; min-width: 0; margin: 0 32px 14px; padding: 2px 14px 14px 44px; border: 1px solid var(--rule-2); border-top: 0; border-radius: 0 0 var(--r-lg) var(--r-lg); background: var(--sheet); font-size: var(--fs-sm); }
 .rb-body:empty { display: none; }
 .runbar:has(+ .rb-body:empty) { margin-bottom: 14px; border-bottom: 1px solid var(--rb-line); border-radius: var(--r-lg); }
 .rb-body > p, .rb-body p { margin: 0; }
 .rb-icon { flex: none; display: inline-flex; color: var(--ink-3); }
 .rb-icon svg { width: 18px; height: 18px; stroke-width: 1.9; }
-.rb-head { flex: 1 1 220px; min-width: 0; margin: 0; font-size: var(--fs-md); color: var(--ink); }
+.rb-head { flex: 1 1 auto; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-md); color: var(--ink); }
 .rb-head b { font-weight: 600; }
 .rb-pend { color: var(--zhu-ink); font-weight: 500; }
-.rb-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.rb-acts { flex: none; display: flex; flex-wrap: nowrap; align-items: center; gap: 6px; }
 .rb-msg { font-size: var(--fs-xs); }
+/* 立即重试的回话在一行里放不下：贴在这一行下面，跟着吸顶 */
+.rb-acts .rb-msg { position: absolute; top: calc(100% + 4px); right: 12px; z-index: 1; padding: 4px 10px; border: 1px solid var(--rule-2); border-radius: var(--r-sm); background: var(--sheet); box-shadow: var(--shadow); }
 .rb-note { color: var(--ink-2); max-width: 72ch; }
 .rb-stale { padding: 6px 10px; border-radius: var(--r-sm); background: var(--paper-2); }
 
@@ -414,25 +426,14 @@ span.tk-vstat { cursor: default; }
 .ask-f { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; }
 .ask-card[data-answered] .ask-q { color: var(--ink-2); }
 
-/* 窄于 1100：上面那一行吸顶，一行高，按钮不换行；标签条与进度带往下让 48px。
-   有状态条的任务，正文那一块（.tk-scroll）在这里也不成盒子：吸顶的范围是整页，滚到排在下面的右栏与时间轴时状态条还在顶上 */
+/* 窄于 1100：有状态条的任务，正文那一块（.tk-scroll）不成盒子，整页一个滚动区：吸顶的范围是整页，
+   滚到排在下面的右栏与时间轴时状态条还在顶上。标签条、进度带让出的那一行与上面各宽度共用 */
 @media (max-width: 1100px) {
-  .cockpit.task[data-runbar] { --rb-h: 48px; scroll-padding-top: calc(var(--rb-h) + 40px); overflow-x: clip; }
+  .cockpit.task[data-runbar] { scroll-padding-top: calc(var(--rb-h) + 40px); overflow-x: clip; }
   .cockpit.task[data-runbar] .tk-scroll { display: contents; }
   .cockpit.task[data-runbar] .tk-scroll > * { order: 1; min-width: 0; }
   /* 手机上整页滚：跳到条上的输入框时别让吸顶的那一行盖住它 */
   :root:has(.cockpit.task[data-runbar]) { scroll-padding-top: 88px; }
-  .cockpit.task[data-runbar] .tk-tabs { top: var(--rb-h); }
-  .cockpit.task[data-runbar] .st-band { top: calc(37px + var(--rb-h)); }
-  .runbar { position: sticky; top: 0; z-index: 6; flex-wrap: nowrap; height: var(--rb-h); min-height: 0; padding-top: 0; padding-bottom: 0; }
-  /* 两侧的外边距也遮住：吸顶时从下面滚过去的右栏、进度带不会从条的两边露出来 */
-  .runbar::before, .runbar::after { content: ""; position: absolute; top: -1px; bottom: 0; width: 33px; background: var(--paper); pointer-events: none; }
-  .runbar::before { right: calc(100% + 1px); }
-  .runbar::after { left: calc(100% + 1px); }
-  .rb-head { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .rb-acts { flex: none; flex-wrap: nowrap; }
-  /* 立即重试的回话在一行里放不下：贴在这一行下面，跟着吸顶 */
-  .rb-acts .rb-msg { position: absolute; top: calc(100% + 4px); right: 12px; z-index: 1; padding: 4px 10px; border: 1px solid var(--rule-2); border-radius: var(--r-sm); background: var(--sheet); box-shadow: var(--shadow); }
 }
 @media (max-width: 720px) {
   .runbar, .rb-body { margin-left: 16px; margin-right: 16px; }

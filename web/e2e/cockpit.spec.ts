@@ -382,7 +382,7 @@ test("设置页包源表：换成内网镜像、保存、重读还在；改回�
   await expect(sec.locator("[data-package-row]")).toHaveCount(4);
 });
 
-// 顶部状态条（执行模型重做 17 §9.1；1f）：停下等你的求助就地回答；手机与窄屏上那一行吸顶，标签条排在它下面。
+// 顶部状态条（执行模型重做 17 §9.1；1f）：停下等你的求助就地回答；各宽度上那一行都吸顶，标签条排在它下面。
 test("状态条：智能体停下等你，就地回答，它带着这句话接着做；待办页同时列出", async ({ page, request }) => {
   await runTask(request, "run-asked", "asked");
   await page.goto("/inbox");
@@ -462,4 +462,91 @@ for (const [width, height] of [[390, 844], [900, 760]] as const) {
     await expect(page.locator('[data-runbar-body] [data-card="scope"] [data-action="approve"]')).toBeVisible();
   });
 }
+
+// 宽屏（cz 2026-12-06）：1100 以上正文是自己的滚动盒，条吸在这个盒的顶上，只吸上面那一行，下面的细节块照常滚走。
+const WIDE = { width: 1440, height: 900 } as const;
+/** 正文滚动盒（宽屏上的 .tk-scroll）的顶与底。 */
+const scrollBox = async (page: Page) => (await page.locator("[data-task-scroll]").boundingBox())!;
+const toBottom = (page: Page) => page.locator("[data-task-scroll]").evaluate((e) => { e.scrollTop = e.scrollHeight; });
+
+test("状态条：1440×900 宽屏上那一行吸在正文滚动盒的顶上，标签条在它下面，细节块照常滚走，滚到底还在", async ({ page, request }) => {
+  await runTask(request, "run-wide", "requests", { long: true });
+  await page.setViewportSize(WIDE);
+  await page.goto("/p/run-wide");
+  await expect(page.locator("[data-conn-label]")).toHaveText("实时");
+  const bar = page.locator("section[data-runbar]");
+  await expect(bar).toHaveAttribute("data-pending", "1");
+  expect(await page.locator("[data-task-scroll]").evaluate((e) => getComputedStyle(e).overflowY)).toBe("auto"); // 宽屏上正文自己滚
+  const top = (await scrollBox(page)).y;
+  // 往下读一段：条贴在盒顶，高 48，标签条紧贴在它下面；细节块滚到条后面去了
+  await page.locator("[data-task-scroll]").evaluate((e) => { e.scrollTop = 600; });
+  await page.waitForTimeout(150);
+  const b = (await bar.boundingBox())!;
+  const t = (await page.locator(".tk-tabs").boundingBox())!;
+  const body = (await page.locator("[data-runbar-body]").boundingBox())!;
+  expect(Math.abs(b.y - top)).toBeLessThanOrEqual(1);
+  expect(b.height).toBe(48);
+  expect(Math.abs(t.y - (b.y + 48))).toBeLessThanOrEqual(1);
+  expect(body.y + body.height).toBeLessThanOrEqual(b.y + 48 + 1);
+  const acts = (await bar.locator(".rb-acts").boundingBox())!;
+  expect(acts.x + acts.width).toBeLessThanOrEqual(b.x + b.width);
+  // 滚到时间轴底部：条还在盒顶，标签条在它下面不重叠，时间轴在盒子下面看得见
+  await toBottom(page);
+  await page.waitForTimeout(150);
+  const b2 = (await bar.boundingBox())!;
+  const t2 = (await page.locator(".tk-tabs").boundingBox())!;
+  expect(Math.abs(b2.y - top)).toBeLessThanOrEqual(1);
+  expect(Math.abs(t2.y - (b2.y + 48))).toBeLessThanOrEqual(1);
+  const tl = (await page.locator(".tk-col > .bottom").boundingBox())!;
+  expect(tl.y).toBeGreaterThanOrEqual(b2.y + 48);
+  expect(tl.y + tl.height).toBeLessThanOrEqual(WIDE.height + 1);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(WIDE.width);
+  // 吸顶时点“逐个批”：卡片在下面那一块里展开，盒子滚回去给它
+  await page.locator('[data-action="run-requests"]').click();
+  await expect(page.locator('[data-runbar-body] [data-card="scope"] [data-action="approve"]')).toBeVisible();
+});
+
+for (const [scene, act, field] of [["asked", "run-answer", "ask-answer"], ["halted", "run-resume", "run-resume-text"], ["exhausted", "run-add", "run-add"]] as const) {
+  test(`状态条：宽屏上停在“${scene}”，滚到底再点条上的按钮，回话的输入框露在条下面、不被遮住`, async ({ page, request }) => {
+    await runTask(request, `run-wide-${scene}`, scene, { long: true });
+    await page.setViewportSize(WIDE);
+    await page.goto(`/p/run-wide-${scene}`);
+    await expect(page.locator("[data-conn-label]")).toHaveText("实时");
+    const bar = page.locator("section[data-runbar]");
+    await expect(bar).toHaveAttribute("data-runbar", scene);
+    await toBottom(page);
+    await page.waitForTimeout(150);
+    await bar.locator(`[data-action="${act}"]`).click();
+    const box = page.locator(`[data-runbar-body] [data-field="${field}"]`);
+    await expect(box).toBeFocused();
+    await page.waitForTimeout(150);
+    const b = (await bar.boundingBox())!;
+    const f = (await box.boundingBox())!;
+    const sb = await scrollBox(page);
+    expect(f.y).toBeGreaterThanOrEqual(b.y + b.height); // 不在吸顶的那一行底下
+    expect(f.y + f.height).toBeLessThanOrEqual(sb.y + sb.height + 1); // 在盒子里看得见
+    // 输入框正中那一点上最上面的就是它自己：没有条、标签条或别的东西盖在上面
+    expect(await box.evaluate((el) => { const r = el.getBoundingClientRect(); const top = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2); return top === el || el.contains(top); })).toBe(true);
+  });
+}
+
+test("状态条：宽屏的回放里照常显示、照样吸顶，按钮都不能点", async ({ page, request }) => {
+  await runTask(request, "run-wide-replay", "asked", { long: true });
+  await page.setViewportSize(WIDE);
+  await page.goto("/p/run-wide-replay");
+  await expect(page.locator("[data-conn-label]")).toHaveText("实时");
+  const seq = await page.locator(".cockpit").getAttribute("data-seq");
+  await page.goto(`/p/run-wide-replay?as_of=${seq}`);
+  await expect(page.locator(".cockpit")).toHaveAttribute("data-conn", "replay");
+  const bar = page.locator("section[data-runbar]");
+  await expect(bar).toHaveAttribute("data-runbar", "asked");
+  await expect(page.locator("[data-run-replay]")).toBeVisible();
+  const buttons = bar.locator(".rb-acts button");
+  expect(await buttons.count()).toBeGreaterThan(0);
+  for (const b of await buttons.all()) await expect(b).toBeDisabled();
+  const top = (await scrollBox(page)).y;
+  await toBottom(page);
+  await page.waitForTimeout(150);
+  expect(Math.abs((await bar.boundingBox())!.y - top)).toBeLessThanOrEqual(1);
+});
 
