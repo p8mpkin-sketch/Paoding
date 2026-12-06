@@ -146,19 +146,21 @@ def test_above_the_session_ceiling_the_reply_says_only_that_it_cannot_open(tmp_p
     assert "已批准" not in r["detail"] and "这一段会话里连不上" in r["detail"]
 
 
-def open_lane_host(tmp_path, risk, cfg=ON):
-    """开放道的一道题，开题批次手写、范围里带一条中继的规则（风险照写），一段求解会话。组装根开着 approved_open。"""
+def open_lane_host(tmp_path, risk, cfg=ON, at_open=True):
+    """开放道的一道题，开题批次手写、范围里带一条中继的规则（风险照写），一段求解会话。组装根开着 approved_open。
+    at_open=False：中继那条不写在开题批次里，由人在运行时申请、批准时把风险上调到 risk。"""
     reg = TokenRegistry()
     reg.issue({"kind": "human", "id": "cz"}, "tok-human")
     reg.issue({"kind": "sinan", "id": "sn1"}, "tok-sinan")
     g = GraphService(tmp_path / "g.sqlite", cfg, reg, iter(range(1000, 10**6)).__next__)
     art = {"size": 1, "media_type": "text/plain", "class": "input", "hash": hashlib.sha256(b"s").hexdigest()}
+    relay = {"resource": "net", "pattern": "relay.lab:8810", "actions": ["connect"]}
     body = {
         "title": "t",
         "origin": {"statement_ref": "$0", "materials": []},
         "goal": {"statement": "curl 评测台首页", "accept": "open"},
         "scope": [
-            {"resource": "net", "pattern": "relay.lab:8810", "actions": ["connect"], "risk": risk},
+            *([{**relay, "risk": risk}] if at_open else []),
             {"resource": "workspace", "pattern": "", "actions": ["read", "write"], "risk": "r0"},
         ],
         "budget": {"usd_milli": 500, "wall_s": 1800, "verify_share": 0.2, "bootstrap_share": 0.3},
@@ -167,6 +169,14 @@ def open_lane_host(tmp_path, risk, cfg=ON):
     }
     ops = [{"op": "register_artifact", "body": art}, {"op": "open_problem", "body": body}]
     assert g.submit("tok-human", "p1", "open", ops)["ok"]
+    if not at_open:
+        out = g.submit(
+            "tok-human", "p1", "ask", [{"op": "request_scope", "body": {"rules": [relay], "why": "连评测台"}}]
+        )
+        assert out["ok"], out
+        rid = out["results"][0]["id"]
+        body = {"request": rid, "decision": "approve", "risk": [risk], "seen": seen_card(g.state, "p1", "scope", rid)}
+        human(g, "grant_scope", body, "g1")
     lease = {"kind": "solve", "holder": "sn1", "reserve": {"usd_milli": 100, "wall_s": 600}, "ttl_s": 600}
     out = g.submit("tok-sinan", "p1", "lease", [{"op": "lease", "body": lease}])
     assert out["ok"], out
@@ -181,11 +191,14 @@ def open_lane_host(tmp_path, risk, cfg=ON):
 
 def test_a_hand_written_r2_rule_on_a_shift_model_task_is_reported_as_unavailable_with_the_fix(tmp_path_factory):
     """12-06 真实发生的：班次模型的开放道题，开题批次手写、范围里中继那行写成 r2。求解会话上限 r1，编不进。
-    原来回“已批准，但它的风险高于本任务的风险上限”；现在只说开不了，写明上限 r1、要人把这道题重开、这一条写成 r1。"""
-    g, host = open_lane_host(tmp_path_factory.mktemp("r2"), "r2")
+    原来回“已批准，但它的风险高于本任务的风险上限”；现在只说开不了，写明上限 r1、要人把这道题重开、这一条写成 r1。
+    体质修炼 007 起开题时就拒这样的批次；范围里还会有这样一条的，是改之前开出的题，与人批准时在卡上上调到 r2 的，
+    这里用后一种摆出来。"""
+    g, host = open_lane_host(tmp_path_factory.mktemp("r2"), "r2", at_open=False)
+    assert g.state["problems"]["p1"]["scope"][-1]["risk"] == "r2"
     r = host.call("request_access", {"target": "relay.lab:8810", "why": "连评测台"})
     assert (r["status"], r["risk"], r["ceiling"]) == ("unavailable", "r2", "r1")
-    assert "request" not in r and not g.state.get("scope_requests")  # 已在范围里：不再提申请
+    assert "request" not in r and len(g.state["scope_requests"]) == 1  # 已在范围里：不再提申请
     assert "这道题的求解会话风险上限是 r1" in r["detail"] and "本任务里连不上" in r["detail"]
     assert "把这道题重开、把这一条的风险写成 r1" in r["detail"] and "已批准" not in r["detail"]
 
