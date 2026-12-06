@@ -63,6 +63,7 @@
 .scope-table tr[data-rule="new"] td:first-child { color: var(--zhu); font-weight: 600; }
 .scope-risk { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin: 0 0 10px; font-size: var(--fs-sm); }
 .scope-risk select { margin-left: 6px; }
+.scope-ceiling { margin: 0 0 10px; font-size: var(--fs-sm); font-weight: 600; color: var(--zhu-ink); }
 
 /* 会话流 */
 .sess-list { list-style: none; margin: 0; padding: 0; }

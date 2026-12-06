@@ -13,6 +13,7 @@ from ..parse import BadBody, Obj
 from ..practice import PracticePolicy
 from ..resources import RESOURCE_REQUESTABLE, external_resources, rule_target, span_like
 from ..state import Actor, Amount, Body, Check, Event, Fact, Intent, JudgeEntry, ScopeRule, State
+from ..work import OPEN_SHIFT_CEILING
 
 RISKS = ("r0", "r1", "r2")
 
@@ -164,6 +165,32 @@ def shape_fault(rules: Sequence[ScopeRule]) -> Reject | None:
                     f"{r['resource']} 的地址写作 主机:端口、主机:低-高 或 主机:*（主机写明一台、不带通配与空白，"
                     f"端口 1 到 65535）：{r['pattern']!r}",
                 )
+    return None
+
+
+def open_scope_fault(scope: Sequence[ScopeRule], accept: str, cfg: Config) -> Reject | None:
+    """开题时写下的范围（open_problem）的三道检查，依次：
+    - 端口段与整机通配只在将抄入 exec_model 的题上、开关开着时收（006-8）；
+    - 三种形状都不是的 net 地址拒；
+    - 班次模型的开放道题，风险高于会话上限的规则拒：写进来也连不上（体质修炼 007）。"""
+    cont = accept == "open" and cfg.exec_model is not None
+    ceiling = OPEN_SHIFT_CEILING if accept == "open" and not cont else None
+    return spans_fault(scope, spans_refusal(cfg, cont)) or shape_fault(scope) or ceiling_fault(scope, ceiling)
+
+
+def ceiling_fault(rules: Sequence[ScopeRule], ceiling: str | None) -> Reject | None:
+    """开题时写下的规则里风险高于这道题会话上限的（ceiling 是 work.open_ceiling 那一档；None 即不查）：拒，
+    写明该怎么写。不在开题时拒的话，题开得出来，规则永远连不上，智能体申请拿到的是“开不了”（cz 2026-12-06）。"""
+    if ceiling is None:
+        return None
+    for r in rules:
+        if RISK_RANK[r["risk"]] > RISK_RANK[ceiling]:
+            return Reject(
+                "schema_error",
+                f"{r['resource']} {r['pattern']!r} 写的是 {r['risk']}：这道题的会话只开 {ceiling} 及以下的规则，"
+                f"写进来也连不上。写成 {ceiling}，或走起草按风险表定档；非用 {r['risk']} 不可，"
+                "就在设置里把执行模型换成做到做完为止（lanes.exec_model = continuous）再开",
+            )
     return None
 
 

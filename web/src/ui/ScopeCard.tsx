@@ -2,6 +2,8 @@
 // - 差异视图：新增规则与现有范围并排，不让人读整份 scope；风险的来源照写（风险表第几条，或未命中按缺省 r2）。
 // - 批准绑定 card_hash，与审批卡同法：卡片在打开期间变了，标出差异并要求重新确认；服务端以 stale_view 兜底。
 // - 风险只可上调：可选的档位由服务端给（display.risk_choices），前端不自己算下限。
+// - 这个任务的会话只开到哪一档（display.ceiling，体质修炼 007）：高于它的规则批了也连不上，在决定处照实写明；
+//   批准照旧可以（卡上写明，不拦）。上调到它以上的选项也标出来。
 // - 原文对照只是字面查找，帮人读，不替人判；理由是申请方（模型）写的，不作证据。
 import { useEffect, useRef, useState } from "react";
 import { ApiError } from "../api/client";
@@ -86,6 +88,7 @@ export function ScopeCard({ pid, requestId, head, canWrite, statementRef }: { pi
   const patterns = outs.map((o, k) => ("pattern" in o ? o.pattern : f.rules[k].pattern));
   const isWide = patterns.some((x, k) => x !== f.rules[k].pattern);
   const setW = (k: number, w: Widen) => setWide(wides.map((x, j) => (j === k ? w : x)));
+  const above = (x: Risk) => d.ceiling !== undefined && Number(x[1]) > Number(d.ceiling[1]);
   const who = d.role ? `${ROLE[d.role] ?? d.role}${d.session ? ` ${d.session}` : ""}` : d.session ? `会话 ${d.session}` : d.by;
 
   return (
@@ -178,12 +181,22 @@ export function ScopeCard({ pid, requestId, head, canWrite, statementRef }: { pi
               {f.rules.map((r, k) => (
                 <label key={k}>{r.pattern} 风险
                   <select data-action="risk" value={chosen[k]} disabled={blocked} onChange={(e) => { const next = [...chosen]; next[k] = e.target.value as Risk; setRisks(next); }}>
-                    {d.risk_choices.filter((x) => Number(x[1]) >= Number(r.risk[1])).map((x) => <option key={x} value={x}>{x}{x === r.risk ? "" : "（上调）"}</option>)}
+                    {d.risk_choices.filter((x) => Number(x[1]) >= Number(r.risk[1])).map((x) => {
+                      const note = [...(x === r.risk ? [] : ["上调"]), ...(above(x) ? ["这个任务里连不上"] : [])];
+                      return <option key={x} value={x}>{x}{note.length ? `（${note.join("；")}）` : ""}</option>;
+                    })}
                   </select>
                 </label>
               ))}
               <span className="t2">只可上调</span>
             </div>
+            {f.rules.map((r, k) => above(chosen[k]) && (
+              <p key={k} className="scope-ceiling" data-above-ceiling={k}>
+                {chosen[k] === r.risk
+                  ? <>这个任务的会话只开 {d.ceiling} 及以下的规则，<span className="k-mono"><Plain text={r.pattern} /></span>（{r.risk}）批了也连不上，智能体会收到“开不了”。{d.risk_rows?.[k] === null ? `它在风险表里没有登记，按缺省 r2 算；要让以后的任务连得上，在设置的风险表里给它登记一行 ${d.ceiling}。` : ""}</>
+                  : <>上调到 {chosen[k]} 后，这个任务的会话连不上 <span className="k-mono"><Plain text={r.pattern} /></span>：它只开 {d.ceiling} 及以下的规则。</>}
+              </p>
+            ))}
             {d.widen && f.rules.map((r, k) => {
               if (r.resource !== "net" || !r.pattern.includes(":")) return null; // 只有 主机:端口 的规则有“改宽”这回事
               const w = wides[k];

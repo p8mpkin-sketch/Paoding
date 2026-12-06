@@ -36,6 +36,7 @@ from typing import Any, Protocol
 from paoding_executor.contract import WAIT_MAX_S, WAIT_S, ExecPort, NoSuchJob, TaskEnvPort
 from paoding_fenjue.contract import View, current
 from paoding_graph.contract import (
+    OPEN_SHIFT_CEILING,
     BadBody,
     BlobPort,
     GraphPort,
@@ -1292,12 +1293,13 @@ def solve_reach(lease: Mapping[str, Any] | None, problem: Mapping[str, Any] | No
     那些规则，碰不到更多。
     做完模型的题（带 exec_model，体质修炼 006-9）：批了就开。授权范围里没撤销的规则都出自人——题面里写明的、
     扩权卡上批的、人登记的只读白名单命中的——一律编入，风险标注只作记录。
-    problem 不给即照旧：调用方在 AdapterConfig.approved_open 关着时不给（执行环境还连不上任意目标）。"""
+    problem 不给即照旧：调用方在 AdapterConfig.approved_open 关着时不给（执行环境还连不上任意目标）。
+    班次模型开放道求解会话的上限与内核同一个数（OPEN_SHIFT_CEILING）：内核开题时拒高于它的规则（体质修炼 007）。"""
     if lease is None or lease.get("kind") not in ("solve", "verify"):
         return "r0", False
     if problem is not None and problem.get("exec_model") == "continuous":
         return "r2", True
-    return "r1", False
+    return OPEN_SHIFT_CEILING, False
 
 
 def _same(a: Mapping[str, Any], b: Mapping[str, Any]) -> bool:

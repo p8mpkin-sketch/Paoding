@@ -934,6 +934,8 @@ def card(state: State, pid: str, kind: str, target: str, cfg: Config | None = No
             # 人只可上调风险（runtime-grants §7.1），可选的下限是申请里最高的那一档
             "risk_choices": [k for k in ("r0", "r1", "r2") if int(k[1]) >= int(top[1])],
             "approve_enabled": x["status"] == "pending" and not x.get("intent") and not p.get("closed"),
+            # 体质修炼 007：这道题的会话只开到哪一档风险（班次模型的开放道题）。风险高于它的规则批了也连不上，卡上写明
+            **({"ceiling": c} if (c := wk.open_ceiling(state, pid)) is not None else {}),
             # 体质修炼 006-8：做完模型的题、形状开关开着时，人可以在这张卡上把端口改宽；不可以时不出现
             **(
                 {"widen": True}

@@ -616,6 +616,8 @@ function card(s: State, pid: string, kind: CardKind, id: string): { card: { kind
         via: r.decided.via ?? null, policy_version: r.decided.policy_version ?? null, reason: tag("human_reason", r.decided.reason ?? ""),
         ...(r.decided.patterns ? { patterns: r.decided.patterns } : {}),
       } : null,
+      // 班次模型的开放道任务：会话只开 r1 及以下（体质修炼 007，与真图服务的 work.open_ceiling 同规则）
+      ...(s.problem!.goal.accept === "open" && s.problem!.exec_model !== "continuous" ? { ceiling: "r1" as Risk } : {}),
       // 做到做完为止的任务上，人可以在卡上把申请的端口改宽（真图服务另看形状开关；假服务按开着算）
       ...(s.problem!.exec_model === "continuous" && r.status === "pending" && !r.intent && !closed(s) ? { widen: true } : {}),
     };

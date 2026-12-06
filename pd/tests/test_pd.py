@@ -406,6 +406,48 @@ def test_scope_list_grant_revoke(home):
     assert f"规则 {k} net q7.lab:8443 connect r2（已撤销）" in out
 
 
+def test_scope_card_says_a_rule_above_the_session_ceiling_cannot_connect(tmp_path):
+    """体质修炼 007：班次模型的开放道题，会话只开 r1 及以下。扩权卡上 r2 的那条写明批了也连不上、要怎么做；
+    r0、r1 的那条写明上调到 r1 以上就连不上。做完模型的题没有这两句。"""
+    from paoding_graph.contract import Config, GraphService, TokenRegistry
+
+    def card(exec_model):
+        reg = TokenRegistry()
+        reg.issue({"kind": "human", "id": "cz"}, "tok")
+        row = {"resource": "net", "pattern": "ok.lab:*", "actions": ["connect"], "risk": "r1"}
+        cfg = Config(
+            grants_runtime=True, external_resources=frozenset({"net"}), exec_model=exec_model, risk_table=(row,)
+        )
+        g = GraphService(tmp_path / f"{exec_model}.sqlite", cfg, reg, iter(range(1000, 10**6)).__next__)
+        art = {"size": 1, "media_type": "text/plain", "class": "input", "hash": hashlib.sha256(b"s").hexdigest()}
+        body = {
+            "title": "t",
+            "origin": {"statement_ref": "$0", "materials": []},
+            "goal": {"statement": "连评测台", "accept": "open"},
+            "scope": [{"resource": "workspace", "pattern": "", "actions": ["read", "write"], "risk": "r0"}],
+            "budget": {"usd_milli": 500, "wall_s": 1800, "verify_share": 0.2, "bootstrap_share": 0.3},
+            "env": {"base": "basic", "baseline_ref": "basic@1"},
+            "judges": [],
+        }
+        assert g.submit(
+            "tok", "p1", "open", [{"op": "register_artifact", "body": art}, {"op": "open_problem", "body": body}]
+        )["ok"]
+        rules = [
+            {"resource": "net", "pattern": "relay.lab:8810", "actions": ["connect"]},  # 风险表没有：r2
+            {"resource": "net", "pattern": "ok.lab:443", "actions": ["connect"]},  # 风险表第 1 条：r1
+        ]
+        out = g.submit("tok", "p1", "ask", [{"op": "request_scope", "body": {"rules": rules, "why": "连评测台"}}])
+        assert out["ok"], out
+        return render.scope_card(g.state, "p1", out["results"][0]["id"])
+
+    out = card(None)
+    assert well_formed(out)
+    assert "注意：这道题的会话只开 r1 及以下的规则，relay.lab:8810（r2）批了也连不上" in out
+    assert "要用它，在风险表里给它登记 r1 后新开任务" in out and "ok.lab:443（r1）批了也连不上" not in out
+    assert "这道题的会话只开 r1 及以下的规则：批准时风险上调到 r1 以上就连不上" in out
+    assert "批了也连不上" not in card("continuous")
+
+
 # ---------- 人工验收（设计 02 §3.3） ----------
 
 HUMAN_PROBLEM = PROBLEM.replace(

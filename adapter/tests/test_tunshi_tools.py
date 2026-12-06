@@ -367,8 +367,16 @@ def test_fetch_has_a_per_session_download_cap(trig, monkeypatch):  # noqa: F811
 def test_an_approved_address_above_the_sessions_risk_ceiling_is_not_fetched(trig):  # noqa: F811
     rig = trig(cases.recording("alpha", "code"))
     source = {"no": 1, "form": "code", "via": "repo_url", "url": "http://127.0.0.1:9/a.tar.gz"}
-    scope = [{"resource": "net", "pattern": "127.0.0.1:9", "actions": ["connect"], "risk": "r2"}]
-    rig.open(intake={**cases.intake("alpha", "code"), "sources": [source]}, scope=scope)
+    rig.open(intake={**cases.intake("alpha", "code"), "sources": [source]})
+    # 开题时写 r2 会被拒（体质修炼 007）。还能进范围的路是运行时申请：
+    # 人批准时在卡上把风险上调到 r2（卡上写明连不上，不拦）
+    rule = {"resource": "net", "pattern": "127.0.0.1:9", "actions": ["connect"]}
+    ask = {"op": "request_scope", "body": {"rules": [rule], "why": "下载"}}
+    out = rig.graph.submit("tok-human", "p1", "ask", [ask])
+    assert out["ok"], out
+    rig.decide(out["results"][0]["id"], risk=["r2"])
+    got = rig.graph.state["problems"]["p1"]["scope"][-1]
+    assert got["pattern"] == "127.0.0.1:9" and got["risk"] == "r2"
     h, _ = host_for(rig)
     out = h.call("fetch", {"source": 1})
     assert out["status"] == "failed" and "风险" in out["detail"] and rig.executor.calls == []
