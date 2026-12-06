@@ -126,6 +126,7 @@
 | 1e（第二份：求解会话的做完形态） | 不碰体质路径。改动在适配层（`adapter/src/` 的 `session.py`、`tools.py`、`package.py`、`fakecli.py`，新文件 `situation.py`；新提示词 `adapter/prompts/solve-continuous.md`）与功法（`h1.solo@3` 与存档；引擎的原子表与剖面随之一改） | 见第十四节 |
 | 1e（第三份：司南的故障退避） | 不碰体质路径。改动在司南（`sinan/src/paoding_sinan/loop.py`）、适配层（`SessionRecord.tool_calls`）、组装根（`scripts/stack.py` 给钟、两个端点）与功法（`h2.sinan@3` 与存档；引擎的原子表与剖面随之一改） | 见第十五节 |
 | 1e（第四份：接线与打开） | 体质一处：`graph/src/paoding_graph/reducer/intent.py` 加 5 行（`add_intent` 的 `needs_scope` 里三种形状都不是的地址当场拒，16.10 第四条）。其余不碰体质路径：改动在组装根（`scripts/stack.py`、`scripts/settings_hub.py`）、本机开题（`pd/src/paoding_pd/kaiti.py` 一处）、司南（`loop.py` 一处）、适配层（`backend.py` 给 CLI 的工具调用上限、`fakecli.py` 认它，16.8）、设置页（`web/`）；契约原文 01 §3 的 T2 一行 | 见第十六节 |
+| full 镜像登记与摘要 | 加 8 行、减 1 行（`qicao/src/` 两个文件：`policy.py` 加 3，`Settings` 多一个带缺省 None 的字段 `continuous_env`；`vet.py` 加 5 减 1，开题 `env` 那一处） | 没给 `continuous_env`、班次模型、有判据的题，`vet` 的输出与原来逐字相同（有测试）。内核、执行层、判官没动：`env` 的线格式本来就是两个字符串，内核只抄不解释。其余在组装根（新文件 `scripts/image_registry.py`、`stack.py`、`kaiti_hub.py`）与适配层（`session.py`：按摘要起、清单按实际起的镜像查） | 见第十七节 |
 
 ## 五、否决的做法
 
@@ -726,7 +727,7 @@ W1（01 §7 第 2 条的原文）、W5（人批过的规则一律编入，修订
 - **不钉版本。** 建镜像时实际装上的版本写进镜像里的 `/etc/paoding/full/manifest.txt`；镜像的摘要定了这一版。钉版本要人跟着升，清单是数据，跟得上的是镜像摘要。cz 2026-12-02 同意。
 - **基础镜像** `python:3.12-slim-trixie`（带 pip；执行层的虚拟环境用镜像里的 pip，12.4）。审读前是 bookworm，cz 在 ARM64 的电脑上建不出来：z3-solver 近来的版本在 ARM64 上只有要 glibc 2.38 的轮子，bookworm 的 glibc 是 2.36，pip 退回从源码编译、编不出。换成 trixie（glibc 2.41）后 cz 那边 66 秒建成、1.39 GB，库全装上。随之 `apt.txt` 里的 `dnsutils` 改成 `bind9-dnsutils`：trixie 里前者只是过渡用的名字，装上之后查回来是“没装”，镜像测试有两条红在这里。
 - **CI 里单独一个流程建它**（`.github/workflows/image-full.yml`，清单、执行环境或这个测试改了才跑），**x86 与 ARM64 两种运行器上各建一遍、各验一遍**（审读后加的：某种架构上没有现成轮子的库，在 CI 里就红，不用等那台电脑），在任务级环境里验：清单里每个库从工作区的虚拟环境里 import 得到、每个系统包装着、清单写进了镜像、编得了跑得了一个 C 程序、pip 装的落在工作区不动镜像（`tests/integration/test_image_full.py`）。那里镜像不在即失败；平时的 ci 里没有建，跳过。云端这台够不到系统包源，镜像是 CI 第一次建的。
-- **登记与进事件。** 组装配置里登记成基础规格名 `full`（`executor.bases.full`），做完模型的题缺省用它、`env.baseline_ref` 带上镜像摘要，都随 1e。
+- **登记与进事件。** 组装配置里登记成基础规格名 `full`（`executor.bases.full`），做完模型的题缺省用它、`env.baseline_ref` 带上镜像摘要，都随 1e。（后来单独一份，见第十七节。）
 
 ### 12.8 还欠的，照实写
 
@@ -971,7 +972,7 @@ W1（01 §7 第 2 条的原文）、W5（人批过的规则一律编入，修订
 
 ### 16.3 本机开题（`pd kaiti`）
 
-本机这条路原先硬关着题面地址开题即批，理由与组装根相同（11.9）。这一份把硬关去掉，改由设置文件说话（`--settings` 里的 `grants.statement`；四个条件照旧，其中要 `lanes.exec_model` 指到做完模型）。**请你看一眼：** 本机这条路不知道跑会话的那个部署有没有执行层。设置文件里把执行模型指到做完模型的，本来就是给有执行层的部署用的；没有执行层又这样设置的，这一份合入后题面地址会进授权范围、求解会话起不来（按故障退避）。要更稳，可以给 `pd kaiti` 加一个参数，缺省关；你定。
+本机这条路原先硬关着题面地址开题即批，理由与组装根相同（11.9）。#217 把硬关去掉、改由设置文件说话，并请 cz 看一眼：本机这条路不知道跑会话的那个部署有没有执行层。**定下（cz 2026-12-06）：** `pd kaiti` 加一个参数 `--statement-grants`，缺省关。题面地址开题即批只在接了执行层的部署上成立，这是一条部署事实，本机这条路不知道；内核的形状开关在这条路上本来就是关着的。缺省不批题面地址（设置文件里四个条件都成立也不批，开题零出站）；给了参数才按设置文件的 `grants.statement` 说话；参数说明里写明只给接了执行层的部署用。测试 `pd/tests/test_pd_kaiti.py`：`test_without_the_flag_the_address_in_the_statement_is_not_granted_at_open`（四个条件都成立、不给参数，授权范围只有工作区）、`test_with_the_flag_the_settings_file_decides`（给了参数，题面地址进范围并带来源；`grants.statement: false` 时照旧不批）。改动在 `pd/src/paoding_pd/kaiti.py`，不碰体质路径；单独一份，不占次序。
 
 ### 16.4 契约原文：01 §3 的 T2
 
@@ -1007,7 +1008,7 @@ W1（01 §7 第 2 条的原文）、W5（人批过的规则一律编入，修订
 
 ### 16.9 还欠的，照实写
 
-- **`executor.bases.full` 的登记与镜像摘要**（12.7）：做完模型的题缺省用 `full`、`env.baseline_ref` 带上镜像摘要、`base_notes`（处境里那一句镜像清单）由组装根给。要动起草的开题环境那一段（`qicao/src`，体质路径），单独一份。在那之前做完模型的题用开题时写的基础规格（缺省 `basic`，即 `python:3.12-slim`）。
+- **`executor.bases.full` 的登记与镜像摘要**（12.7）：**第十七节做了（cz 2026-12-06 定的次序里的第一份）。** 原来写的是：做完模型的题缺省用 `full`、`env.baseline_ref` 带上镜像摘要、`base_notes`（处境里那一句镜像清单）由组装根给。要动起草的开题环境那一段（`qicao/src`，体质路径），单独一份。在那之前做完模型的题用开题时写的基础规格（缺省 `basic`，即 `python:3.12-slim`）。
 - **资源上限由设置层给**（17 §6.5 的表）：现在一律是执行层的缺省（4 核、8192 MB、1024 进程，宿主不够时取一半并照实说）。
 - **体质试炼 T2 的做完模型一套**（006-8、006-9、006-10、006-11 的末尾）：量具，单独一份。
 - **用户命名空间映射的部署说明**（12.8）：随部署文档。
@@ -1025,3 +1026,67 @@ W1（01 §7 第 2 条的原文）、W5（人批过的规则一律编入，修订
 **四、`add_intent` 的 `needs_scope` 里三种形状都不是的地址当场拒。** 体质改动，`graph/src/paoding_graph/reducer/intent.py` 加 5 行：与开题同一道检查（`shape_fault`），理由里写明三种写法与原文。原来照收，图服务替它申请时形状不对被拒，这条 Intent 一直等着（10.9 记的那一处）。测试 `graph/tests/test_scope_spans.py::test_an_address_that_is_none_of_the_three_shapes_is_refused_in_needs_scope`（七种写错的写法 × 三种部署 × 会话与人；写对的照收），旧代码上七格全红。校验只在提交时做，旧日志的重放不受影响。
 
 **核对清单那一条：全栈上真的走完“退避 → 恢复”。** `tests/integration/test_stack_wiring.py::test_an_environment_that_cannot_start_backs_off_two_steps_then_recovers_and_delivers`。这道题的基础规格指向一个写法不对的镜像（容器服务当场拒，不去拉），求解会话起执行环境就失败、一次工具都没调；司南记第 1 次退避（2 秒，原因里写着执行环境），钟不拨就不起新会话（真等 3 秒核过）；钟拨 2 秒，第 2 个会话同样失败，第 2 次退避 4 秒；把基础规格指回能用的镜像，钟拨 4 秒，第 3 个会话起来、跑命令、交付，退避清零。等待用的是可拨的钟：组装根给司南的钟换成了 `Stack.sinan_clock`（缺省 `time.monotonic`），测试换成可拨的。本机 14 秒。
+
+## 十七、实现时定下的细化（full 镜像登记与摘要），等 cz 点头
+
+cz 2026-12-06 定的次序里的第一份（16.9 欠的第一条；其后是 1f、T2 试火集的做完模型一套）。合入即生效：有执行层的部署上，做完模型的题缺省开在能力完整的镜像 `full` 上，开题时记下镜像摘要；处境里那句镜像清单从实际起的镜像里读。
+
+### 17.1 落点
+
+- **起草**（体质，`qicao/src/`）：`Settings.continuous_env`，`{base, baseline_ref}`。它是部署事实，不从设置文档里读（设置里写了也不作数，有测试）。给了、`lanes.exec_model = continuous`、这道题进开放道时，开题的 `env` 用它，出处账多一行 `env`（注“做完模型的题：部署登记的镜像，摘要取开题这一刻的”）。
+- **组装根**（新文件 `scripts/image_registry.py`；`stack.py`、`kaiti_hub.py`）：登记与缺省、撤回开关、起草时查摘要、读镜像里的清单、`/healthz` 一项。只在有执行层的部署上接（与第十六节的放行同一个条件）。
+- **适配层**（`adapter/src/paoding_adapter/session.py`）：按摘要起（`image_of`），处境里的镜像名（`image_label`）与那句清单（`AdapterConfig.image_note`，换掉了按基础规格名登记的 `base_notes`）按实际起的镜像。
+
+### 17.2 摘要是什么、什么时候取、起的是哪一版
+
+- **摘要取容器服务给的镜像 Id**（`docker image inspect -f '{{.Id}}'`，`sha256:` 加 64 位）。本机建的镜像没有仓库摘要（`RepoDigests` 要推送或拉取之后才有），Id 是本机唯一能拿来起容器的那个：`docker run sha256:…` 起的就是这一版，不在即报“No such image”（本机核过）。经典存储与 containerd 存储下 Id 都是这个形状；不带前缀的（有的容器服务这样给）补上前缀。
+- **起草时取，写进开题批次**：`env = {base: full, baseline_ref: full@sha256:<64 位>}`。每次起草问一次容器服务，几秒内的重复询问用上一次的结果（一次起草要问好几次设置）。`baseline_ref` 是开题事件体里的字段，进了事件账就是“这道题开在哪一版上”的记录，事后查得到（17 §6.3）。
+- **适配层按摘要起**：`baseline_ref` 写成 `<基础规格名>@sha256:<64 位>`、名字与 `base` 相同时，起那个摘要；别的写法（旧的 `basic@1`、摘要记在别的名字上、摘要不完整）照旧按 `bases` 映射。所以 `paoding-full:1` 后来指向重建的一版，已经开的题不跟着换，环境重建时起的仍是开题那一版；之后开的题记新的摘要。复核会话（按租约的沙箱）同样按摘要起。
+- 为什么在起草时取、不在环境起来时取：取在开题时，记录与执行是同一个值；取在环境起来时，开题事件里就没有它，要另找地方记。
+
+### 17.3 处境里那句清单：从实际起的镜像里读
+
+- 原来是组装配置里按基础规格名登记一句话（`base_notes`），写的人说装了什么，与镜像实际装了什么是两个来源。现在适配层把实际起的那个镜像（摘要或名字）交给组装根，组装根在这个镜像里跑一条只读、不联网的命令（`image_registry.LIST_CMD`），读它自己带的清单：`/etc/paoding/<名>/apt.txt`、`pip.txt`（建镜像时拷进去的那两份）与 `manifest.txt` 的系统一节，拼成一句：系统与 python 版本；系统包；装进系统 python 的库。只写名字，版本全表用 `env` 看。按镜像 Id 缓存，同一版只读一次；读不到这一次不写，下次再读。真镜像上这句话约 380 字（24 个系统包、12 个库）。
+- 处境里镜像那一处写 `full@sha256:<前 12 位>`，全文在 `env status` 的 `image` 与 `baseline_ref` 里；按名字起的照旧写名字。没有清单文件的镜像（`basic`）不写那句清单，处境与这一份之前逐字相同。
+
+### 17.4 登记、缺省、撤回
+
+| 配置项 | 缺省 | 说明 |
+| --- | --- | --- |
+| `executor.bases` | `basic: python:3.12-slim`、`full: paoding-full:1` | 配置里写的、组装根参数给的，都逐项盖在缺省上（原来是整张替换），所以只写了 `basic` 的旧配置也登记了 `full` |
+| `executor.continuous_base` | `full` | 做完模型的题开在哪个基础规格上。写 `basic` 即撤回；写没登记的名字，启动即报错 |
+
+- **撤回**：组装配置里写 `executor.continuous_base: basic`，重启。之后开的题回到模板缺省 `basic@1`，开题批次与这一份之前逐字相同，不问容器服务（有测试）。**已经开在 full 上的题照旧起开题时那一版**（摘要在事件账里）；要它们也回到 basic 只能关题重开。没有放进设置页：这台机器上有没有这个镜像是部署事实，与 `executor.system_packages` 同类。
+- **镜像没建**：起草时查不到，这一次开在 `basic@1` 上；日志在状态变了时记一条（怎么建、怎么撤回），`/healthz` 的执行层一项写 `continuous: {base, image, missing: true, using: basic}`，不算故障（执行层照常能用）。建好之后下一次起草就用上，不用重启。
+- **开题时记下的那一版后来被删了**（`docker image rm`、清理）：环境起不来，会话一次工具都没调就失败，司南按故障退避，原因“镜像不存在或拉不到”。重建同名镜像通常得到别的 Id，救不回这道题，只能关题重开。删旧版之前先看有没有题还开在它上面。这一条也写进对照准备文档。
+- **本机 `pd kaiti`** 不知道部署的镜像，开在模板缺省上（与 16.3 同理）。
+
+### 17.5 证据
+
+- **真执行环境**（`tests/integration/test_image_full_open.py`；CI 的 image-full 流程，x86 与 ARM64 两种运行器各一遍，那里镜像不在即失败）。全栈、真容器、真出口网关：一句话开题，开题批次的 `env` 带着镜像此刻的 Id，出处账有那一行，`/healthz` 写着；**开题之后把登记的名字改指别的镜像**，求解会话的环境照旧起开题时那一版（`env status` 的 `image` 就是那个 Id，环境里有 `/etc/paoding/full/manifest.txt`）；镜像自己那份清单里的每个系统包都装着、每个库从工作区的虚拟环境里 import 得到；处境里那句清单与从镜像里读出来的逐字相同；交付时抓的环境清单里有镜像的系统一节。云端这台够不到系统包源、建不了真镜像，本地用一个替身跑过（`python:3.12-slim` 加清单文件，清单只列它本来就有的几样；`PD_FULL_IMAGE` 指向它），11 秒；真镜像在 CI 上跑。
+- **全栈**（`tests/integration/test_stack_wiring.py::test_run_to_completion_tasks_open_on_the_digest_of_the_registered_image_and_basic_rolls_it_back`，平时的 ci，不许跳过）：登记一个在的镜像为 `full`，开题批次记下它的 Id、`/healthz` 写着；`continuous_base: basic` 回到 `basic@1`、没有出处行；登记一个没建的名字，开在 `basic`、`/healthz` 写 `missing`。
+- **起草**（`qicao/tests/test_continuous_env.py`）：开在登记的镜像上并有出处行；没给、班次模型时输出与之前逐字相同；有判据的题照旧；设置文档里写了不作数。
+- **组装根**（`tests/integration/test_image_registry.py`，容器服务用替身）：清单拼成一句；重建之后记新的摘要；镜像不在时开在模板缺省、日志只在状态变了时记、建好之后下一次就用上；撤回时不问容器服务；几秒内只问一次；不带前缀的 Id；清单按 Id 缓存、读不到不记住。`tests/integration/test_stack_config.py`：两个配置项的缺省、逐项盖上去、写错即报错。
+- **适配层**（`adapter/tests/test_continuous_session.py`）：开在摘要上的题起的就是那一版、清单按实际起的镜像查、处境里写 `full@sha256:<前 12 位>`；`image_of` 的五种写法。
+
+### 17.6 重录与量具
+
+- 内核没动，黄金日志不用重录：`tests/fenjue/record_goldens.py --check` 的输出与 main 上逐字相同（curate、knowledge、open_lane 三道各有几份“重录不出来”，main 上同样，与这一份无关；冻结的日志由 `test_t4_zhang.py` 逐份重放，过）。
+- 功法、提示词、引擎都没动，引擎的录音不用重录。
+- 量具零行：`ci/check_liangju.py HEAD^1 HEAD` 不启动（量具没有改动）。按它的分区数这一份的改动行数：量具 0、量具（可随引擎）0、体质 9（加 8 减 1，即第四节那一行）、被量 228（适配层与组装根）、其他 551（测试与文档），没有没归类的文件。
+
+### 17.7 请你看的
+
+1. **撤回只管之后开的题**（17.4）。已经开在 full 上的题要回 basic 只能关题重开；推荐就这样，不另做“按题改镜像”（那要在事件账里改开题时定下的东西）。
+2. **记下的那一版被删了救不回**（17.4）。也可以让适配层在摘要不在时退回登记的名字并照实说；推荐不退：退了，事件账里记的与实际起的就不是一版了。
+3. **处境里那句清单的长度**：全列名字，约 380 字。要短可以只列库与几样主要命令，你定。
+
+### 17.8 还欠的，照实写
+
+- 1f（状态条、“立即重试”按钮等界面），然后 T2 试火集的做完模型一套（量具，单独一份），次序照 cz 2026-12-06 定的。
+- 16.9 里其余几条（资源上限由设置层给、用户命名空间映射的部署说明、真的公网）没动。
+
+### 17.9 审读后的改动（cz 2026-12-06）
+
+- **三处都照推荐定**：撤回只管之后开的题，不做按题改镜像；记下的那一版被删了不退回登记的名字（账上记的必须就是实际起的），原因照旧写“镜像不存在或拉不到”、按故障退避，对照准备文档里写“删旧版之前先看有没有题开在它上面”；处境里那句清单全列（cz 用真镜像量过，378 字，一段会话只付一次）。
+- **改了一处**：`StackConfig.load` 的参数给 `bases` 时还是整张替换，与配置文件“逐项盖在缺省上”不一个规矩；“登记了没有”的检查排在参数盖完之后，参数里没写 `full`、`continuous_base` 缺省又是 `full`，启动即报错。打红的是 `test_stack_wiring.py::test_an_environment_that_cannot_start_backs_off_two_steps_then_recovers_and_delivers`（它只给了 `basic` 与 `broken`）。现在参数给的也逐项盖上去（缺省 ← 配置文件 ← 参数），检查仍在，写没登记的名字照旧启动即报错。那条测试原样过：本机没有 `paoding-full:1` 与打上替身之后（开题记下 `full@<摘要>`，测试把基础规格改成 `broken`，按名字对不上就按登记的名字起）各跑一遍，都过。新加 `test_stack_config.py::test_bases_given_as_a_parameter_follow_the_same_rule_as_the_config_file`。体质行数不变（改的是组装根与测试）。

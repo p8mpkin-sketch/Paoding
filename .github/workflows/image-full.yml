@@ -1,6 +1,7 @@
 name: image-full
 # 能力完整的执行环境镜像（scripts/images/full/，执行模型重做 17 §6.3）：清单或执行环境改了时建一次，并在任务级环境里
-# 验它（tests/integration/test_image_full.py）。单独一个流程：建这个镜像要装编译器与一批库，不拖慢每一次的 ci。
+# 验它（tests/integration/test_image_full.py）；再在全栈上开一道做完模型的题，看它开在这个镜像上、清单里的都在
+# （test_image_full_open.py，变更表 006 第十七节）。单独一个流程：建这个镜像要装编译器与一批库，不拖慢每一次的 ci。
 on:
   pull_request:
     paths:
@@ -8,6 +9,8 @@ on:
       - "executor/src/paoding_executor/taskenv.py"
       - "executor/src/paoding_executor/gateway.Dockerfile"
       - "tests/integration/test_image_full.py"
+      - "tests/integration/test_image_full_open.py"
+      - "scripts/image_registry.py"
       - ".github/workflows/image-full.yml"
   push:
     branches: [main]
@@ -16,6 +19,8 @@ on:
       - "executor/src/paoding_executor/taskenv.py"
       - "executor/src/paoding_executor/gateway.Dockerfile"
       - "tests/integration/test_image_full.py"
+      - "tests/integration/test_image_full_open.py"
+      - "scripts/image_registry.py"
       - ".github/workflows/image-full.yml"
 
 jobs:
@@ -42,4 +47,4 @@ jobs:
       - name: 在任务级环境里验它（镜像不在即失败）
         env:
           PD_IMAGE_FULL: required
-        run: uv run --frozen pytest -q -p no:cacheprovider tests/integration/test_image_full.py
+        run: uv run --frozen pytest -q -p no:cacheprovider tests/integration/test_image_full.py tests/integration/test_image_full_open.py

@@ -48,6 +48,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 from analysis_hub import AnalysisHub, default_bang  # noqa: E402
 from connector_hub import ConnectorHub  # noqa: E402
+from image_registry import CONTINUOUS_BASE, DEFAULT_BASES, Images  # noqa: E402
 from kaiti_hub import KaitiHub, kaiti_config, practice_doc  # noqa: E402
 from knowledge_hub import KnowledgeHub, knowledge_config  # noqa: E402
 from memory_hub import MemoryHub, memory_config  # noqa: E402
@@ -151,7 +152,10 @@ class StackConfig:
     model: str = ""  # real：传给 CLI 的 --model
     usage: dict | None = None  # 假上游每个请求回报的 usage
     executor: str = "docker"  # docker | none（none：没有 exec，只适合看界面）
-    bases: dict = field(default_factory=lambda: {"basic": "python:3.12-slim"})
+    # 基础规格名 → 镜像（配置里写的逐项盖在缺省上）；做完模型的题开在 continuous_base 上，写 basic 即撤回
+    # （变更表 006 第十七节，见 image_registry.py）
+    bases: dict = field(default_factory=lambda: dict(DEFAULT_BASES))
+    continuous_base: str = CONTINUOUS_BASE
     gateway_image: str = ""  # 任务级执行环境的出口网关的镜像（python3 加 nft）；空即执行层的缺省
     # 任务级执行环境里装得了系统包（17 §6.4，体质修炼 006-11）：执行容器以管理员身份、带装包要的几项能力运行。
     # 写 false 即撤回：能力全丢、只许 pip，只对之后建起来的环境起作用（executor.system_packages）
@@ -164,7 +168,9 @@ class StackConfig:
     ttl_s: int = 600
     max_sessions: int = 3  # 每道题同时在途的会话上限（司南的线程池大小）；1 即串行
     renew_s: float = 60.0
-    stall_s: float = 120.0
+    # 一次模型请求多久没有任何输出算停滞（17 §4.4：600 秒；工具调用在途时不计）。与适配层 AdapterConfig 的缺省同一个数。
+    # 会话的 CLI 不带分块输出，一次长回应写完之前流上什么都没有：取得太短，长思考会被中断、白花一次
+    stall_s: float = 600.0
     # 运维（P2-3）。log：level（debug|info|warning|error）、format（stderr 的格式 json|text）、
     # file（相对 home；空串即不写文件）、access（HTTP 访问日志，缺省关）
     log: dict = field(
@@ -223,7 +229,8 @@ class StackConfig:
             },
             **({"program": _program(be["program"])} if be.get("program") else {}),
             executor=ex.get("kind", "docker"),
-            **({"bases": ex["bases"]} if "bases" in ex else {}),
+            **({"bases": {**DEFAULT_BASES, **ex["bases"]}} if "bases" in ex else {}),
+            **({"continuous_base": _base(ex["continuous_base"])} if "continuous_base" in ex else {}),
             **({"gateway_image": str(ex["gateway_image"])} if ex.get("gateway_image") else {}),
             **(
                 {"env_system_packages": _flag(ex["system_packages"], "executor.system_packages")}
@@ -257,8 +264,10 @@ class StackConfig:
             cfg.analyses_dir = (base / str(raw["analyses_dir"])).resolve()
         cfg.analysis = analysis_config(raw.get("analysis"))
         for k, v in over.items():
-            if v is not None:
-                setattr(cfg, k, v)
+            if v is not None:  # 参数给的 bases 与配置文件里写的一个规矩：逐项盖上去，缺省的 full 不会被丢
+                setattr(cfg, k, {**cfg.bases, **v} if k == "bases" else v)
+        if cfg.continuous_base not in cfg.bases:
+            raise ValueError(f"executor.continuous_base 写的 {cfg.continuous_base!r} 没有在 executor.bases 里登记")
         return cfg
 
     def log_file(self) -> Path | None:
@@ -527,6 +536,12 @@ class Stack:
         # （executor: none）没有任务级环境，这几样照旧关着：规则进了授权范围也没有出口执行它
         self.live = self.taskenvs is not None
         self.kaiti.stated = self.live
+        # 做完模型的题开在能力完整的镜像上（变更表 006 第十七节）：起草时记下镜像摘要，处境里的清单从实际起的镜像里读。
+        # 启动时先问一次：镜像不在就在日志里说清楚（之后建好，下一次起草就用上）
+        self.images = Images(cfg.bases, cfg.continuous_base) if self.live else None
+        if self.images is not None:
+            self.kaiti.continuous_env = self.images.continuous_env
+            self.images.continuous_env()
         self.packages_live = self.live
 
         # Adapter：上游（假上游或真模型端点）→ 端点代理 → 工具端点 → 会话运行器
@@ -628,6 +643,7 @@ class Stack:
             approved_open=self.live,
             packages=lambda: packages_of(self.settings.store.settings),
             soft_line=SOFT_LINE,
+            image_note=self.images.note if self.images is not None else None,
         )
         self.runner = SessionRunner(
             self.adapter_cfg,
@@ -1000,6 +1016,8 @@ class Stack:
         else:
             ok = self._docker_ok()
             out["executor"] = {"ok": ok, "kind": "docker", **({} if ok else {"last_error": "docker info 失败"})}
+            if self.images is not None:  # 做完模型的题开在哪个镜像上；镜像不在时写明这会儿开在哪（不算故障）
+                out["executor"]["continuous"] = self.images.state
         return out
 
     # ---------- 事件流：每条落盘事件一行日志 ----------
@@ -1271,6 +1289,12 @@ def _gist(ev: dict) -> str:
     if k == "request_judge":
         return f"（{b.get('target')} ← {b.get('judge_id')}）"
     return ""
+
+
+def _base(v: Any) -> str:
+    if not isinstance(v, str) or not v:
+        raise ValueError(f"executor.continuous_base 是一个基础规格名（executor.bases 里登记的），不是 {v!r}")
+    return v
 
 
 def _flag(v: Any, name: str) -> bool:

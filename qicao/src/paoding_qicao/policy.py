@@ -113,6 +113,9 @@ class Settings:
     # grants.statement 是它的回滚开关，设置里没写这一项时按开
     statement_grants: bool = True
     exec_model: str | None = None
+    # 做完模型的题起在哪个镜像上（17 §6.3，变更表 006 第十七节）：{base, baseline_ref}，baseline_ref 带开题这一刻的
+    # 镜像摘要。不是设置项，是部署事实：组装根按登记的镜像给；None 即模板缺省
+    continuous_env: Mapping[str, str] | None = None
 
     def stated_ok(self, accept: str) -> bool:
         """这道题上，题面里写明的地址开题时进不进授权范围：开题零出站、做完模型、会进开放道、开关开着。"""

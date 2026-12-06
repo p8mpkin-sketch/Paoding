@@ -981,7 +981,7 @@ M0 的后端绑定（瘦基线所用的同一个 CLI）[证据：该 CLI 2.1 版
 | --- | --- |
 | 无交互运行与事件流 | `-p --output-format stream-json --verbose`；首个事件 `system/init`，末行 `result` |
 | 可复现的启动与鉴权 | `--bare`：跳过宿主的钩子、插件同步、自动记忆与项目说明文件的自动发现；鉴权只认 API 密钥。端点地址可配置，所以容器内只有任务令牌，端点指向代理 [假设：D4 核对] |
-| 去掉命令执行能力 | `--tools` 只列文件读写与检索工具；`--restricted` 把文件工具限制在工作目录内，并忽略用户、项目与本地的设置文件 |
+| 去掉命令执行能力 | `--tools` 只列文件工具；`--restricted` 去掉跑命令的工具、把文件工具限制在工作目录内，并忽略用户、项目与本地的设置文件。**注意**：`--bare` 同时设 `CLAUDE_CODE_SIMPLE=1`，自带工具只剩 Bash、Read、Edit 三样，`--tools` 只在这三样里筛，再加 `--restricted` 实际只剩 Read、Edit；列了 Write、Glob、Grep 也不给（2026-12-06 在 2.1.337 上用假上游录请求核过，cz 在 2.1.311 上看到同样的报错）。所以 `--tools` 只写 Read、Edit，提示词照实说：新建文件用 Edit（old_string 留空），找文件、搜内容用 exec |
 | 挂载代理工具 | `--mcp-config` 指向 Adapter 的工具端点，`--strict-mcp-config` 排除其它来源 |
 | 工具放行 | `--allowedTools` 列出文件工具与三个代理工具；`--permission-prompts none` 让其余需要人批的调用直接被拒 |
 | 注入任务包 | `--append-system-prompt-file` 放①到⑤，提示词放⑥⑦ |

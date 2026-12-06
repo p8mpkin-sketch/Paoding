@@ -506,6 +506,7 @@ OPTIONAL_LEAVES = frozenset(
         "lanes.idle_close_days",
         "lanes.review",
         "lanes.exec_model",
+        "models.routes.solve",
         "net.packages",
     }
 )

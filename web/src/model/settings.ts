@@ -8,7 +8,16 @@ export const ROLES: { role: ModelRole; word: string }[] = [
   { role: "reason", word: "Reason" },
   { role: "explore", word: "Explore" },
   { role: "verify", word: "Verify" },
+  { role: "solve", word: "Solve" },
 ];
+
+/** 角色此刻指向哪个档案。solve 是后加的（scripts/settings_hub.py 的 route_of 同一个规矩）：旧快照里缺，
+ * 缺即 default 档案，没有 default 档案时跟 reason 走。页面存一次就写实了。 */
+export function routeOf(models: Settings["models"], role: ModelRole): string {
+  const r = models.routes[role as keyof Settings["models"]["routes"]];
+  if (r !== undefined) return r;
+  return models.profiles.some((p) => p.name === "default") ? "default" : models.routes.reason;
+}
 export const TIERS = [
   { tier: "strong", word: "强" },
   { tier: "mid", word: "中" },
@@ -48,7 +57,7 @@ export function settingsIssues(s: Settings): string[] {
   if (names.some((n) => !n)) out.push("模型档案名不能空");
   if (new Set(names).size !== names.length) out.push("模型档案不能重名");
   for (const p of s.models.profiles) if (!SLOT_RE.test(p.key_slot)) out.push(`档案 ${p.name || "（未命名）"} 的密钥槽名只取小写字母、数字、- 与 _`);
-  for (const { role, word } of ROLES) if (!names.includes(s.models.routes[role])) out.push(`角色 ${word} 指向的档案不存在`);
+  for (const { role, word } of ROLES) if (!names.includes(routeOf(s.models, role))) out.push(`角色 ${word} 指向的档案不存在`);
   s.risk.forEach((r, i) => {
     if (!r.resource.trim() || !r.pattern.trim() || r.actions.length === 0) out.push(`风险表第 ${i + 1} 行要写资源、模式和动作`);
   });

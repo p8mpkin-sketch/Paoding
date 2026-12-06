@@ -11,7 +11,9 @@ export type RiskRule = { resource: string; pattern: string; actions: string[]; r
 // format：上游说哪种格式；可缺，缺省 anthropic（旧快照里没有这一项）。openai 时端点代理改写成 Chat Completions
 export type ApiFormat = "anthropic" | "openai";
 export type ModelProfile = { name: string; endpoint: string; model: string; family: string; tier: "strong" | "mid" | "light"; key_slot: string; format?: ApiFormat };
-export type ModelRole = "draft" | "bootstrap" | "reason" | "explore" | "verify";
+// solve：开放道的求解会话。后加的角色，旧快照里可缺，缺即 default 档案、没有 default 时跟 reason（model/settings.ts 的 routeOf）
+export type ModelRole = "draft" | "bootstrap" | "reason" | "explore" | "verify" | "solve";
+export type Routes = Record<Exclude<ModelRole, "solve">, string> & { solve?: string };
 // grants：运行时扩权（docs/design/runtime-grants/ §10.3），设置页的呈现随 §12 第三步；旧快照里可缺
 // statement：题面里写明的地址开题就能访问（执行模型重做 §7.3）的回滚开关；可缺，缺省开
 export type Grants = { runtime: boolean; auto: { practice: boolean }; statement?: boolean; spans?: boolean };
@@ -23,7 +25,7 @@ export type NetSettings = { packages: string[] };
 export type Settings = {
   caps: Caps;
   risk: RiskRule[];
-  models: { profiles: ModelProfile[]; routes: Record<ModelRole, string> };
+  models: { profiles: ModelProfile[]; routes: Routes };
   grants?: Grants;
   budget?: BudgetMode;
   net?: NetSettings;

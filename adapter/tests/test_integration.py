@@ -280,7 +280,7 @@ def test_written_file_is_real_exec_record_but_says_what_it_read(drig):
     drig.script_for(
         "bootstrap",
         [
-            {"tool": "Write", "input": {"file_path": "proof.txt", "content": "value=forged"}},
+            {"tool": "Edit", "input": {"file_path": "proof.txt", "old_string": "", "new_string": "value=forged"}},
             {"tool": EXEC, "input": {"cmd": "cat /workspace/proof.txt"}},
             sub(
                 {
