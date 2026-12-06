@@ -6,7 +6,7 @@
 
 - 开题时拒，回话写明这道题的会话只开到哪一档、该怎么写；
 - 扩权卡的展示里带 ceiling，网页与 pd 在卡上写明“批了也连不上”；批准本身照旧可以（卡上写明，不拦）；
-- 做完模型的题、严格道的题不受影响：前者批了就开，后者随 Intent 的风险；
+- 做完模型的题、严格道的题不受影响：前者批了就开，后者随 Intent 的风险；练习道照旧由信封管（allow.max_risk）；
 - 旧事件回放不变：这一道检查只在 validate 里，apply 不看。
 """
 
@@ -63,6 +63,23 @@ def test_the_scope_card_names_the_ceiling_and_approving_above_it_is_still_allowe
     assert k.submit(HUMAN, "p1", "open_problem", body_with(k)) == "ok"
     rid = ask(k, RELAY)
     assert "ceiling" not in views.card(k.state, "p1", "scope", rid, CONT)["display"]
+
+
+def test_the_practice_lane_keeps_the_ceiling_of_its_envelope():
+    """练习道是严格道，上限是信封的 allow.max_risk（现行 r0），开题时由信封拒（内核增量 13），不归 007。"""
+    from test_practice_envelope import PCFG, legal
+
+    k = Kernel(PCFG)
+    body = legal()
+    body["origin"]["statement_ref"] = k.art("p1", "input", b"statement")
+    body["origin"]["draft"]["record"] = k.art("p1", "input", b"derivation")
+    body["scope"][0]["risk"] = "r1"
+    code, detail = why(k, HUMAN, "open_problem", body)
+    assert code == "forbidden_op" and "练习道信封不许" in detail and "高于 r0" in detail
+    assert "这道题的会话只开" not in detail
+    body["scope"][0]["risk"] = "r0"
+    assert k.submit(HUMAN, "p1", "open_problem", body) == "ok"
+    assert open_ceiling(k.state, "p1") is None
 
 
 def test_an_old_log_with_such_a_rule_still_applies_unchanged():
