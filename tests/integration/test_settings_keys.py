@@ -193,6 +193,20 @@ def test_pd_settings_and_keys(stack, monkeypatch):
     assert not stack.keyring.ready("default")
 
 
+def test_pd_sets_the_solve_route_on_a_snapshot_written_before_it_existed(stack, monkeypatch):
+    """routes.solve 是后加的：在它之前写的设置快照里没有这一项，pd settings set 照样能写上（不报“没有设置项”）。"""
+    monkeypatch.setenv("PD_TOKEN", stack.human_token)
+    _, doc = req(stack.url, "GET", "/v1/settings")
+    s = doc["settings"]
+    s["models"]["routes"].pop("solve")
+    code, _ = req(stack.url, "PUT", "/v1/settings", {"base_digest": doc["digest"], "settings": s}, stack.human_token)
+    assert code == 200 and "solve" not in stack.settings.store.settings["models"]["routes"]
+    out = io.StringIO()
+    assert pd(["--url", stack.url, "settings", "set", "models.routes.solve", "default"], out=out) == 0, out.getvalue()
+    assert stack.settings.store.settings["models"]["routes"]["solve"] == "default"
+    assert pd(["--url", stack.url, "settings", "set", "models.routes.solve", "nope"], out=io.StringIO()) == 1
+
+
 def _grep_tree(root: Path, needle: bytes) -> list[str]:
     return [str(f) for f in root.rglob("*") if f.is_file() and needle in f.read_bytes()]
 
