@@ -29,6 +29,18 @@ def test_no_config_file_means_empty_config(tmp_path):
     assert cfg.backend == "fake" and cfg.scripts == {} and cfg.executor == "docker"
 
 
+def test_the_stall_threshold_defaults_to_the_designed_600_seconds_and_the_config_can_set_it(tmp_path):
+    """一次模型请求多久没有输出算停滞：缺省 600 秒（17 §4.4），与适配层 AdapterConfig 的缺省同一个数；配置照旧能改。"""
+    import dataclasses
+
+    from paoding_adapter.session import AdapterConfig
+
+    adapter_default = next(f.default for f in dataclasses.fields(AdapterConfig) if f.name == "stall_s")
+    assert StackConfig.load(tmp_path).stall_s == adapter_default == 600
+    (tmp_path / "config.yaml").write_text("stall_s: 90\n")
+    assert StackConfig.load(tmp_path).stall_s == 90
+
+
 def test_home_config_yaml_is_the_default(tmp_path):
     (tmp_path / "config.yaml").write_text("backend: fake\nexecutor:\n  kind: fake\npoll_s: 2\n")
     cfg = StackConfig.load(tmp_path)
