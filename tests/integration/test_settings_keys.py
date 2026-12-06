@@ -44,7 +44,7 @@ from settings_hub import (  # noqa: E402
 from settings_hub import validate as validate_settings  # noqa: E402
 from stack import Stack, StackConfig  # noqa: E402
 
-from paoding_adapter.activity import END_FILE  # noqa: E402
+from paoding_adapter.activity import read_end  # noqa: E402
 from paoding_pd.cli import main as pd  # noqa: E402
 from paoding_qicao.contract import Settings as QicaoSettings  # noqa: E402
 
@@ -405,7 +405,11 @@ def test_a_solve_session_runs_on_the_profile_its_route_names_without_a_warning(t
                     break
                 time.sleep(0.2)
             (lease,) = done
-            end = json.loads((s.adapter_cfg.root / lease["id"] / END_FILE).read_text(encoding="utf-8"))
+            # 释放先入账，会话目录里的结束文件随后才写（会话收尾时）：照引擎自己的读法，读不出来就再读，另给几秒
+            sdir, until = s.adapter_cfg.root / lease["id"], time.monotonic() + 10
+            while (end := read_end(sdir)) is None and time.monotonic() < until:
+                time.sleep(0.1)
+            assert end is not None, f"{sdir} 里的结束文件 10 秒内没有读出来"
         assert lease["kind"] == "solve" and end["model"] == "light-1", end
         assert not [r for r in caplog.records if "模型档案解析不到" in r.getMessage()]
     finally:

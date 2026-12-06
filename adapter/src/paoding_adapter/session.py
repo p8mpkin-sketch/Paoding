@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import json
 import logging
@@ -705,10 +706,15 @@ class SessionRunner:
             "elapsed_s": max(0, int(time.time() - lv["started"])),
             "spent_usd_milli": t.spent_usd_milli if t else 0,
         }
-        try:
-            (sdir / act.END_FILE).write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
-        except OSError:
-            pass
+        # 一步到位：先写在同目录的临时文件里，再换成正式名字。按“文件在了”行事的读端（释放入账在这之前）
+        # 要么看不到它，要么看到写完整的一份，读不到先建出来的空文件
+        tmp = sdir / f".{act.END_FILE}.tmp"
+        with contextlib.suppress(OSError):  # 写不成就没有这个文件（读端当它还没写）：会话的收尾照常往下走
+            try:
+                tmp.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+                os.replace(tmp, sdir / act.END_FILE)
+            finally:
+                tmp.unlink(missing_ok=True)
 
     def _relay(self, pid: str, lease_id: str, ws: Path, how: bool | str = True) -> None:
         """开放道的接力（open-lane §3.2）：把本题上一个求解会话的工作区（含它的 NOTES.md）拷进新会话的工作区。
