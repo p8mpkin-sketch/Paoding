@@ -218,13 +218,17 @@ class TaskEnvs:
         resolvers: list[str] | None = None,
         system_packages: bool = True,
         keep_s: int | None = None,
+        companions: tuple[str, ...] = (),
     ):
         """gateway_image：出口网关的镜像。wan：网关够到外面用的那张网络；不给就每个环境自己建一张（`<sid>-out`，
         只在有本机容器之外的目标时才建）。resolvers：网关向上游解析时问谁；不给就用容器服务配给它的。
         后两项是给已经有专用出口网络的部署与测试用的。
         system_packages：执行容器以管理员身份、带装系统包的七项能力运行（缺省）；关掉即能力全丢、只许 pip
         （体质变更 006-11 的撤回办法）。改了只对之后建起来的环境起作用。
-        keep_s：名字解析出的地址放行多久（秒），不给是网关的缺省（6 小时）；测试“地址换了，旧地址到期不通”时给短的。"""
+        keep_s：名字解析出的地址放行多久（秒），不给是网关的缺省（6 小时）；测试“地址换了，旧地址到期不通”时给短的。
+        companions：伴随服务，部署登记的本机容器名（例如连评测台的中继）。规则里写到它时按本机容器办，不论那一刻它
+        在不在；建环境时它还没起、或后来被删了同名重建（旧容器连同它在任务网络上的那一头一起没了），`tend`
+        每轮把它接回需要它的环境。授权照旧只看规则：登记了不等于放行。"""
         self.ex = ex
         self.realm = re.sub(r"[^A-Za-z0-9]", "", realm)[:16]
         if not self.realm:
@@ -236,6 +240,7 @@ class TaskEnvs:
         self.gateway_image, self.wan, self.resolvers = gateway_image, wan, resolvers
         self.system_packages = system_packages
         self.keep_s = keep_s
+        self.companions = frozenset(c.lower() for c in companions)
         self.reserved: tuple[int, ...] = ()  # 焚决自己的服务口（组装层起完服务之后填）：到私网地址的这些口硬拒
         etc = self.state_dir or Path(tempfile.mkdtemp(prefix="pd-te-"))
         self._resolv = etc / "resolv.conf"  # 所有环境共用一份，只读挂进执行容器
@@ -579,7 +584,8 @@ class TaskEnvs:
         local = sorted(
             h
             for h in hosts
-            if not _IPV4.fullmatch(h) and _docker("inspect", "--type", "container", h, check=False).returncode == 0
+            if not _IPV4.fullmatch(h)
+            and (h in self.companions or _docker("inspect", "--type", "container", h, check=False).returncode == 0)
         )
         packages = set()
         for addr in spec.packages:  # 包源：一律按外面的名字解析，不当本机容器；只认写明端口的
@@ -648,6 +654,13 @@ class TaskEnvs:
         fmt = "{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}"
         p = _docker("inspect", "--type", "container", "--format", fmt, name, check=False)
         return set(p.stdout.decode().split()) if p.returncode == 0 else set()
+
+    @staticmethod
+    def _networks(name: str) -> set[str] | None:
+        """容器接着的网络；None：容器不在（或容器服务没答）。"""
+        fmt = "{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}"
+        p = _try("inspect", "--type", "container", "--format", fmt, name, timeout=LIST_S)
+        return set(p.stdout.decode().split()) if p is not None and p.returncode == 0 else None
 
     def _host_side(self, gw: str) -> list[str]:
         """网关接着的每张网络在宿主那一头的地址。缺省路由上的那一个网关自己认得出，其余的认不出，
@@ -796,6 +809,7 @@ class TaskEnvs:
         if self._adopted_at is None or now - self._adopted_at >= ADOPT_EVERY_S:
             self._adopted_at = now
             self.adopt()
+        self._mend()
         out: list[str] = []
         for pid, env in sorted(self._envs.items()):
             try:
@@ -814,6 +828,34 @@ class TaskEnvs:
                         out.append(env.sid)
             except Exception as e:  # noqa: BLE001  一个环境没办成不耽误别的，也不带倒巡查
                 LOG.warning("任务级环境 %s 这一轮没有料理成（%s）", env.sid, type(e).__name__)
+        return out
+
+    def _mend(self) -> list[str]:
+        """伴随服务不在它该在的任务网络上（建环境时还没起；后来被删了同名重建）：接回去，别名还是它的名字。
+        只看在跑、规则里写到它的环境；正在建、休眠、对齐的环境（拿着锁）这一轮跳过，它们自己会对齐。
+        每轮每个伴随服务至多问一次容器服务。不抛。返回接回的“网络 服务名”。"""
+        if not self.companions:
+            return []
+        nets: dict[str, set[str] | None] = {}  # 伴随服务 → 它现在接着的网络；None：容器现在不在，等它起来
+        out: list[str] = []
+        for _, env in sorted(self._envs.items()):
+            if not env.lock.acquire(blocking=False):
+                continue
+            try:
+                live = self.ex._live.get(env.sid) or {}
+                for host in sorted(set(live.get("local", [])) & self.companions):
+                    if host not in nets:
+                        nets[host] = self._networks(host)
+                    have = nets[host]
+                    if have is None or live["net"] in have:
+                        continue
+                    p = _try("network", "connect", "--alias", host, live["net"], host, timeout=CLEAN_S)
+                    if p is not None and p.returncode == 0:
+                        have.add(live["net"])
+                        LOG.info("伴随服务 %s 不在 %s 上（建环境时还没起，或后来重建过）：已接回", host, live["net"])
+                        out.append(f"{live['net']} {host}")
+            finally:
+                env.lock.release()
         return out
 
     def close(self) -> None:
