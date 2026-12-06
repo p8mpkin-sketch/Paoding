@@ -197,7 +197,7 @@ export function buildViewModel(pid: string, p: Projections, ticks: readonly Wire
     prefs: status.problem.prefs ?? null,
     execModel: status.problem.exec_model ?? null,
     run: status.run ?? null,
-    runClock: status.run_clock ?? null,
+    runClock: budget.run_clock ?? null,
     asks: [...(g.asks ?? [])].sort((a, b) => a.seq - b.seq),
     nowTs: status.problem.now_ts,
     ticks: ticksOf(ticks, seq),

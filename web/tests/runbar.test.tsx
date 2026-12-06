@@ -375,10 +375,9 @@ describe("任务页：读不到、回放、断开", () => {
     lease(r);
     const strip: typeof fetch = async (input, init) => {
       const res = await r.fetch(input, init);
-      if (!/\/v1\/problems\/[^/]+\/(status|snapshot)/.test(String(input))) return res;
+      if (!/\/v1\/problems\/[^/]+\/(status|budget|snapshot)/.test(String(input))) return res;
       const b = await res.json();
-      const st = b.status ?? b;
-      delete st.run; delete st.run_clock;
+      delete (b.status ?? b).run; delete (b.budget ?? b).run_clock;
       return new Response(JSON.stringify(b), { status: res.status, headers: res.headers });
     };
     const cfg = { ...r.cfg, fetch: strip };

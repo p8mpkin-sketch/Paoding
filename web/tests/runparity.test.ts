@@ -50,7 +50,8 @@ describe("假后端的 run 与内核逐步相同", () => {
         const want = step.run && step.run.seq !== undefined ? { ...(remap(step.run) as RunState), seq: seqOf.get(step.run.seq) } : remap(step.run);
         expect({ what: step.what, run: st.run ?? null }).toEqual({ what: step.what, run: want });
         expect({ what: step.what, human }).toEqual({ what: step.what, human: remap(step.human) });
-        expect(st.run_clock === undefined, step.what).toBe(st.run === undefined);
+        // 状态条的钟在账本里，与 run 同在同不在
+        expect((await r.api.budget(pid, at)).run_clock === undefined, step.what).toBe(st.run === undefined);
       }
     }
   });

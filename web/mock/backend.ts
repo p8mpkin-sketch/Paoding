@@ -478,8 +478,8 @@ function statusView(s: State, pid: string): Omit<StatusView, "as_of" | "head" | 
     facts: bySeq(s.facts).map((f) => factNode(s, f)), intents: bySeq(s.intents).map((i) => intentNode(s, i)), hints: bySeq(s.hints).map(hintNode),
     leases, requests: bySeq(s.requests).map((r) => ({ id: r.id, seq: r.seq, target: r.target, judge_id: r.judge_id, candidate: r.candidate ?? null, verdict_seq: r.verdict_seq ?? null })),
     review: false, closeout: closeoutItems(s),
-    // 做完模型的题此刻的状态与状态条要的钟：没关的做完模型任务才有
-    ...((rs) => (rs ? { run: rs, run_clock: runClock(s) } : {}))(runState(s)),
+    // 做完模型的题此刻的状态：没关的做完模型任务才有
+    ...((rs) => (rs ? { run: rs } : {}))(runState(s)),
   };
 }
 
@@ -513,6 +513,8 @@ function budgetView(s: State): Omit<BudgetResponse, "as_of" | "head" | "view_has
     mark_lines: [50, 80], mark_seqs: s.marks.map((m) => m.seq), verify_share: p.budget.verify_share, bootstrap_share: p.budget.bootstrap_share,
     wall: { cap_s: p.budget.wall_s, elapsed_s: Math.max(0, Math.floor((s.now - p.opened_ts) / 1000)) }, review: false,
     by_lease: byLease(s),
+    // 状态条的钟：与状态视图的 run 同在同不在（内核放在账本里：状态视图的摘要随黄金日志冻结）
+    ...(runState(s) ? { run_clock: runClock(s) } : {}),
   };
 }
 

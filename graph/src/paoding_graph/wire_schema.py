@@ -572,10 +572,7 @@ define(
                 "review": BOOL,
                 "closeout": arr(ANY),
             },
-            {
-                "run": doc(ref("RunState"), "做完模型的题此刻的状态（体质修炼 006-4）；关了的题、别的题没有"),
-                "run_clock": doc(ref("RunClock"), "顶部状态条要的钟（体质修炼 006 第十八节）；与 run 同在同不在"),
-            },
+            {"run": doc(ref("RunState"), "做完模型的题此刻的状态（体质修炼 006-4）；关了的题、别的题没有")},
         )
     ),
 )
@@ -792,7 +789,14 @@ define(
                 "wall": obj({"cap_s": INT, "elapsed_s": INT}),
                 "review": BOOL,
             },
-            {"by_lease": doc(arr(ref("LeaseCost")), "按会话的花费（地图 Q15）；各行之和等于 spent")},
+            {
+                "by_lease": doc(arr(ref("LeaseCost")), "按会话的花费（地图 Q15）；各行之和等于 spent"),
+                "run_clock": doc(
+                    ref("RunClock"),
+                    "顶部状态条要的钟（体质修炼 006 第十八节）；与状态视图的 run 同在同不在。"
+                    "不放状态视图：那里的摘要随黄金日志冻结（焚决 R1）",
+                ),
+            },
         )
     ),
 )

@@ -655,8 +655,8 @@ def status(state: State, pid: str) -> View:
             ),
         },
         # 体质修炼 006-4：做完模型的题此刻的状态，由内核从账里派生；任务页顶部只显示它，不自己推断。
-        # 关了的题、别的题没有这一项。run_clock 是同一条状态条要的钟（006 第十八节），与 run 同在同不在
-        **({"run": rs, "run_clock": _run_clock(state, pid)} if (rs := wk.run_state(state, pid)) is not None else {}),
+        # 关了的题、别的题没有这一项
+        **({"run": rs} if (rs := wk.run_state(state, pid)) is not None else {}),
         "facts": [_fact(state, pid, f, ctx, "summary") for f in _facts(state, pid)],
         "intents": [_intent(state, pid, i, ctx, "summary") for i in _intents(state, pid)],
         "hints": [
@@ -788,6 +788,10 @@ def budget(state: State, pid: str) -> View:
     b["wall"] = {"cap_s": p["budget"]["wall_s"], "elapsed_s": max(0, end - p["opened_ts"]) // 1000}
     b["review"] = wk.in_review(state, pid)
     b["by_lease"] = _by_lease(state, pid)
+    # 状态条的钟（006 第十八节）：与状态视图的 run 同在同不在。放在账本里而不放状态视图：状态视图的摘要随黄金日志冻结
+    # （焚决 R1），做完模型那一份的每一步都会变；墙钟本来也是账本的一项
+    if wk.run_state(state, pid) is not None:
+        b["run_clock"] = _run_clock(state, pid)
     return b
 
 

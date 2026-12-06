@@ -299,8 +299,6 @@ export type StatusView = Envelope & {
   closeout: unknown[];
   /** 做完模型的题此刻的状态（体质修炼 006-4）；关了的题、别的题没有 */
   run?: RunState;
-  /** 顶部状态条要的钟（体质修炼 006 第十八节）；与 run 同在同不在 */
-  run_clock?: RunClock;
 };
 /** 做完模型（17 §3.1 的 I-run）：没关的任务任何时刻恰好处在这七种状态之一，由内核从事件账派生。working 在做；scheduling 正在安排；retrying 出了故障、正在重试；asked 智能体停了、在等你；halted 你叫停了；exhausted 预算或时间用完；delivered 已交付。 */
 export type RunState = {
@@ -443,6 +441,8 @@ export type BudgetResponse = Envelope & {
   review: boolean;
   /** 按会话的花费（地图 Q15）；各行之和等于 spent */
   by_lease?: LeaseCost[];
+  /** 顶部状态条要的钟（体质修炼 006 第十八节）；与状态视图的 run 同在同不在。不放状态视图：那里的摘要随黄金日志冻结（焚决 R1） */
+  run_clock?: RunClock;
 };
 export type ArtifactView = Envelope & {
   id: ArtifactId;
