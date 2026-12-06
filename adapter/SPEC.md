@@ -5,6 +5,7 @@
 ## 实现的契约接口
 
 - 模型容器：CLI 后端只有文件工具与三个代理工具 `exec` / `submit` / `show`，无命令执行能力。
+  文件工具照 CLI 实际给的写：`--bare` 下自带工具只剩 Bash、Read、Edit，`--tools` 只在里面筛，`--restricted` 再去掉 Bash，所以只有 Read、Edit（`backend.FILE_TOOLS`；新建文件用 Edit，old_string 留空）。会话每一轮起来时核对 CLI 报的工具清单，提示词说有、清单里没有的记一条警告并写进会话记录的 `tools_missing`。
 - 端点代理：换密钥、逐请求计量、超额拒绝；50%/80% 预算标记（§3.5.2）。密钥只在容器外。
 - 工具端点（MCP）与十项后端绑定；任务包渲染与留档（登记为 authored 类）。任务包前缀字节稳定（CI 黄金测试）。
 - `exec` 回显 8KB 截断，返回 ArtifactId。
@@ -39,7 +40,7 @@
 
 ### 会话接管沙箱（组装）
 
-`SessionRunner.run` 在带 `exec` 的会话（bootstrap、explore）开始时按租约编译授权并起执行容器，结束时销毁；reason 会话不起容器。上限取所服务 Intent 的 `risk`，Bootstrap 取 r0，r2 规则只在该 Intent 已获批准时编入（规格 §3.6.2）。不服务于 Intent 的会话的上限在 `tools.solve_reach`：bootstrap 取 r0；开放道的求解与复核会话取 r1、标 r2 的不编；`AdapterConfig.approved_open` 开着时，做完模型的题（`Problem.exec_model = continuous`）上批了就开（体质修炼 006-9）：求解与复核会话编入授权范围里没撤销的全部规则，风险标注只作记录。这一项缺省关，组装根在把做完模型的题接到任务级环境的那一份打开：按租约的沙箱走闸门，只连得上本机的题目容器，别的目标编进去沙箱起不来。那里的规则都出自人：题面里写明的、扩权卡上批的、人登记的只读白名单命中的。调用方显式给 `sandbox_id` 时沿用旧行为（测试台的假执行层）。`Problem.env.base` 是基础规格名，经 `AdapterConfig.bases` 映射到镜像。
+`SessionRunner.run` 在带 `exec` 的会话（bootstrap、explore）开始时按租约编译授权并起执行容器，结束时销毁；reason 会话不起容器。上限取所服务 Intent 的 `risk`，Bootstrap 取 r0，r2 规则只在该 Intent 已获批准时编入（规格 §3.6.2）。不服务于 Intent 的会话的上限在 `tools.solve_reach`：bootstrap 取 r0；开放道的求解与复核会话取 r1、标 r2 的不编；`AdapterConfig.approved_open` 开着时，做完模型的题（`Problem.exec_model = continuous`）上批了就开（体质修炼 006-9）：求解与复核会话编入授权范围里没撤销的全部规则，风险标注只作记录。这一项缺省关，组装根在把做完模型的题接到任务级环境的那一份打开：按租约的沙箱走闸门，只连得上本机的题目容器，别的目标编进去沙箱起不来。那里的规则都出自人：题面里写明的、扩权卡上批的、人登记的只读白名单命中的。调用方显式给 `sandbox_id` 时沿用旧行为（测试台的假执行层）。`Problem.env.base` 是基础规格名，经 `AdapterConfig.bases` 映射到镜像；开题时记下了镜像摘要的题（`env.baseline_ref` 写成 `<基础规格名>@sha256:<摘要>`，做完模型的题开在 `full` 上时）起的就是那一版，不查映射（`session.image_of`，变更表 006 第十七节）。
 
 对外契约（`contract.py`）：`SessionPort`（司南按租约启动会话的入口）、`SessionRunner`、`AdapterConfig`、`SessionRecord`、`EndpointProxy`、`ProxyConfig`、`PriceTable`、`ToolEndpoint`、`CliBinding`、`fake_program`、`ContainerLauncher`、`local_launcher`。
 
@@ -77,7 +78,7 @@
 | 随工具返回 | `crossed`（钱按预留、时间按墙钟上限，越过 50%、75%、90% 那一次）、`hint`（同一签名连续失败 3 次）、`guidance`（会话开始后人给的指导，只送一次） |
 | 交付 | 成功后在环境里跑 `tools.MANIFEST_CMD`，留档编号放在返回的 `environment`；抓不到不影响交付 |
 
-`AdapterConfig` 为此多三项：`soft_line`（哮天犬的收尾线，缺省 0.9）、`base_notes`（基础规格名 → 镜像的一句话清单）、`wall_clock`（毫秒，与事件账同一把钟）。
+`AdapterConfig` 为此多三项：`soft_line`（哮天犬的收尾线，缺省 0.9）、`image_note`（实际起的镜像 → 一句话清单；组装根从镜像自己带的清单文件里读，变更表 006 第十七节换掉了按基础规格名登记的 `base_notes`）、`wall_clock`（毫秒，与事件账同一把钟）。处境里的镜像写实际起的那个：按摘要起的写基础规格名与摘要的前 12 位（`session.image_label`），全文在 `env status` 里。
 
 测试：`tests/test_continuous_session.py`；与别的组件同源的三个值在 `tests/integration/test_situation_sources.py`。
 
@@ -127,7 +128,7 @@
 
 ### 已知缺口
 
-1. **3.4.5 的 5 后半（缓存读 > 0）与 7 的真机部分**要真模型，D4 真机验。假 CLI 对 `--tools`、`--restricted` 的模拟只证明绑定参数被传到了，不证明真 CLI 照做。模型容器路径同理：容器、网络、中继都用假 CLI 验过，真 CLI 镜像（HOME 布局、只读根文件系统下它还要写哪里）没有验过。
+1. **3.4.5 的 5 后半（缓存读 > 0）与 7 的真机部分**要真模型，D4 真机验。假 CLI 对 `--tools`、`--restricted` 的模拟只证明绑定参数被传到了，不证明真 CLI 照做（`--bare` 收窄自带工具这一条就是假 CLI 没模拟、真机才看到的，2026-12-06）。模型容器路径同理：容器、网络、中继都用假 CLI 验过，真 CLI 镜像（HOME 布局、只读根文件系统下它还要写哪里）没有验过。
 2. **判官 30 秒内的裁决随 submit 返回**：判官运行器还没有（D10），`submit` 目前只返回 id。
 3. **3.4.5 的 3**（中途杀 CLI → 租约到期 → Intent 重开）的 reducer 侧已在 graph 测试里；端到端要哮天犬，下一个 PR。
 4. **`check.inputs`** 拒绝：按异议 002 裁决，inputs 属于 JudgeRequest（勘误 E1）。

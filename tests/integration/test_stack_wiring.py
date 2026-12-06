@@ -76,6 +76,36 @@ def test_with_task_environments_the_assembly_root_opens_what_the_earlier_parts_l
         s.http.close()
 
 
+def opened_env(tmp_path, name, **over) -> tuple[dict, dict, dict]:
+    """在一个部署上起一次草（做完模型）：开题批次里的 env、出处账里 env 那一行（没有即空）、/healthz 里的那一项。"""
+    s = Stack(config(tmp_path / name, **over))
+    continuous(s)
+    url = s.http.serve()
+    try:
+        out = call(url, "/v1/drafts", {"text": "把日志按时间排好，写一份说明。"}, token=s.human_token)
+        row = next((r for r in out["derivation"] if r["field"] == "env"), {})
+        return out["ops"][-1]["body"]["env"], row, s.health()["executor"]["continuous"]  # 循环没起：直接读那一项
+    finally:
+        s.http.close()
+
+
+def test_run_to_completion_tasks_open_on_the_digest_of_the_registered_image_and_basic_rolls_it_back(tmp_path):
+    """变更表 006 第十七节：做完模型的题开在 executor.continuous_base（缺省 full）登记的镜像上，开题批次记下镜像
+    此刻的摘要；写 basic 即撤回，回到模板缺省；镜像没建时先开在 basic，/healthz 照实写。这里把一个在的镜像登记成
+    full（能力完整的那一版在 test_image_full_open.py，要先建好）。"""
+    iid = subprocess.run(
+        ["docker", "image", "inspect", "-f", "{{.Id}}", IMAGE], capture_output=True, text=True, check=True
+    ).stdout.strip()
+    env, row, hz = opened_env(tmp_path, "on", bases={"basic": IMAGE, "full": IMAGE})
+    assert env == {"base": "full", "baseline_ref": f"full@{iid}"} and row["value"] == f"full@{iid}"
+    assert hz == {"base": "full", "image": IMAGE, "digest": iid}
+    env, row, hz = opened_env(tmp_path, "back", bases={"basic": IMAGE, "full": IMAGE}, continuous_base="basic")
+    assert env == {"base": "basic", "baseline_ref": "basic@1"} and row == {} and hz == {"base": "basic"}
+    env, row, hz = opened_env(tmp_path, "unbuilt", bases={"basic": IMAGE, "full": "paoding-unbuilt:0"})
+    assert env == {"base": "basic", "baseline_ref": "basic@1"} and row == {}
+    assert hz == {"base": "full", "image": "paoding-unbuilt:0", "missing": True, "using": "basic"}
+
+
 def transcript(s: Stack, lid: str) -> dict:
     lease = s.graph.state["leases"][lid]
     art = s.graph.state["artifacts"][lease["transcript_ref"]]
