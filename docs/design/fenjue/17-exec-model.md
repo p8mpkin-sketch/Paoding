@@ -271,7 +271,8 @@
 - request_access：要访问“已经可以访问”之外的地址时申请。
 - ask_human：卡住了、需要人时用。它不是交付，任务不会结束。
 - deliver：交付最终答案。进度、求助、换会话都不是交付。
-- Read、Write、Edit、Glob、Grep：读写工作区里的文件。
+- Read、Edit：读、改工作区里的文件。新建文件用 Edit，old_string 留空、new_string 写全文（也可以用 exec）。
+  找文件、搜内容用 exec（find、grep）。（`--bare` 下 CLI 自带的文件工具只有这两样，见 base-layer-spec-v1 的十项表）
 
 怎么做（题目简报里如果有“人的追问”，这一轮就是回答最新那条追问：上一轮的结果与工作区都在，
 接着改，不要从头再来）

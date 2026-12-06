@@ -967,7 +967,7 @@ export function createMock(opts: { autoplayMs?: number } = {}) {
         { name: "default", endpoint: "", model: "main-1", family: "", tier: "strong", key_slot: "default" },
         { name: "light", endpoint: "", model: "light-1", family: "", tier: "light", key_slot: "default" },
       ],
-      routes: { draft: "default", bootstrap: "default", reason: "default", explore: "default", verify: "default" },
+      routes: { draft: "default", bootstrap: "default", reason: "default", explore: "default", verify: "default", solve: "default" },
     },
     grants: { runtime: true, auto: { practice: true } },
   };

@@ -1,7 +1,8 @@
 """request_access 工具（设计 docs/design/runtime-grants/ §6；§12 第二步）。真图服务，执行层用进程内替身。
 
 申请不是授权：练习道白名单内当场自动批并立即对齐沙箱；其余挂进人的待办，批下来后 exec 的返回里带 access；
-人拒过的地址再申请即 denied；风险高于任务上限的规则批了也不进本任务的沙箱；开关关着时会话里没有这个工具。
+人拒过的地址再申请即 denied；风险高于会话上限的规则批了也不进本任务的沙箱，
+回话只给一个结论 unavailable 与要人做的下一步；开关关着时会话里没有这个工具。
 """
 
 import dataclasses
@@ -108,8 +109,17 @@ def test_outside_whitelist_waits_for_human_then_exec_reports(tmp_path):
     seen = seen_card(g.state, "p1", "scope", rid)
     human(g, "grant_scope", {"request": rid, "decision": "approve", "seen": seen}, "g1")
     out = host.call("exec", {"cmd": "true"})
-    assert out["access"] == [{"request": rid, "status": "granted", "target": "api.example.com:443"}]
-    assert aligned == [1]
+    [news] = out["access"]
+    # 风险表没有它：按 r2；环境探查会话只开 r0。人批了，这一段会话照实只说开不了，不说“已批准”
+    assert {k: news[k] for k in ("request", "status", "target", "risk", "ceiling")} == {
+        "request": rid,
+        "status": "unavailable",
+        "target": "api.example.com:443",
+        "risk": "r2",
+        "ceiling": "r0",
+    }
+    assert "已批准" not in news["detail"] and "环境探查会话风险上限是 r0" in news["detail"]
+    assert aligned == [1]  # 批了照旧对齐一次闸门（开得了的那些照旧热加）
     assert "access" not in host.call("exec", {"cmd": "true"})  # 只报一次
 
 
@@ -124,13 +134,69 @@ def test_denied_is_reported_and_cannot_be_asked_again(tmp_path):
     assert r["status"] == "denied"
 
 
-def test_above_ceiling_is_granted_but_not_opened_here(tmp_path):
+def test_above_the_session_ceiling_the_reply_says_only_that_it_cannot_open(tmp_path):
+    """批了与开不开是两件事（cz 2026-12-06）：在授权范围里、风险高于这一段会话的上限时，回话只有一个结论——
+    unavailable，写明上限是多少、这一段会话里为什么连不上、接下来怎么办，不再说“已批准”。"""
     g, host, _ = make(tmp_path)
     rid = host.call("request_access", {"target": "hot.lab:9000", "why": "x"})["request"]  # 风险表：r1，不自动批
     seen = seen_card(g.state, "p1", "scope", rid)
     human(g, "grant_scope", {"request": rid, "decision": "approve", "seen": seen}, "g1")
     r = host.call("request_access", {"target": "hot.lab:9000", "why": "x"})
-    assert r["status"] == "granted" and r["risk"] == "r1" and "风险上限" in r["detail"]
+    assert (r["status"], r["risk"], r["ceiling"]) == ("unavailable", "r1", "r0")
+    assert "已批准" not in r["detail"] and "这一段会话里连不上" in r["detail"]
+
+
+def open_lane_host(tmp_path, risk, cfg=ON):
+    """开放道的一道题，开题批次手写、范围里带一条中继的规则（风险照写），一段求解会话。组装根开着 approved_open。"""
+    reg = TokenRegistry()
+    reg.issue({"kind": "human", "id": "cz"}, "tok-human")
+    reg.issue({"kind": "sinan", "id": "sn1"}, "tok-sinan")
+    g = GraphService(tmp_path / "g.sqlite", cfg, reg, iter(range(1000, 10**6)).__next__)
+    art = {"size": 1, "media_type": "text/plain", "class": "input", "hash": hashlib.sha256(b"s").hexdigest()}
+    body = {
+        "title": "t",
+        "origin": {"statement_ref": "$0", "materials": []},
+        "goal": {"statement": "curl 评测台首页", "accept": "open"},
+        "scope": [
+            {"resource": "net", "pattern": "relay.lab:8810", "actions": ["connect"], "risk": risk},
+            {"resource": "workspace", "pattern": "", "actions": ["read", "write"], "risk": "r0"},
+        ],
+        "budget": {"usd_milli": 500, "wall_s": 1800, "verify_share": 0.2, "bootstrap_share": 0.3},
+        "env": {"base": "basic", "baseline_ref": "basic@1"},
+        "judges": [],
+    }
+    ops = [{"op": "register_artifact", "body": art}, {"op": "open_problem", "body": body}]
+    assert g.submit("tok-human", "p1", "open", ops)["ok"]
+    lease = {"kind": "solve", "holder": "sn1", "reserve": {"usd_milli": 100, "wall_s": 600}, "ttl_s": 600}
+    out = g.submit("tok-sinan", "p1", "lease", [{"op": "lease", "body": lease}])
+    assert out["ok"], out
+    lid = out["results"][0]["id"]
+    tok = g.tokens.issue({"kind": "adapter", "id": "ad1", "session": lid, "role": "solve"})
+    blobs = BlobStore(tmp_path / "blobs")
+    s = Session("p1", lid, "solve", tok, tmp_path, ("exec", "request_access"), "sbx-1")
+    return g, ToolHost(
+        s, g, g, blobs, FakeExec(g, blobs), access=lambda: {"added": [], "removed": []}, approved_open=True
+    )
+
+
+def test_a_hand_written_r2_rule_on_a_shift_model_task_is_reported_as_unavailable_with_the_fix(tmp_path_factory):
+    """12-06 真实发生的：班次模型的开放道题，开题批次手写、范围里中继那行写成 r2。求解会话上限 r1，编不进。
+    原来回“已批准，但它的风险高于本任务的风险上限”；现在只说开不了，写明上限 r1、要人把这道题重开、这一条写成 r1。"""
+    g, host = open_lane_host(tmp_path_factory.mktemp("r2"), "r2")
+    r = host.call("request_access", {"target": "relay.lab:8810", "why": "连评测台"})
+    assert (r["status"], r["risk"], r["ceiling"]) == ("unavailable", "r2", "r1")
+    assert "request" not in r and not g.state.get("scope_requests")  # 已在范围里：不再提申请
+    assert "这道题的求解会话风险上限是 r1" in r["detail"] and "本任务里连不上" in r["detail"]
+    assert "把这道题重开、把这一条的风险写成 r1" in r["detail"] and "已批准" not in r["detail"]
+
+    _, host = open_lane_host(tmp_path_factory.mktemp("r1"), "r1")  # 照 r1 写：开
+    r = host.call("request_access", {"target": "relay.lab:8810", "why": "连评测台"})
+    assert r["status"] == "granted" and "detail" not in r
+
+    # 做完模型的题：人批过的规则一律编入（006-9），r2 也开
+    _, host = open_lane_host(tmp_path_factory.mktemp("cont"), "r2", dataclasses.replace(ON, exec_model="continuous"))
+    r = host.call("request_access", {"target": "relay.lab:8810", "why": "连评测台"})
+    assert r["status"] == "granted" and "detail" not in r
 
 
 def test_what_a_session_without_an_intent_may_reach():

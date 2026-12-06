@@ -17,6 +17,7 @@ import { Kbd, Mark, SectionHead, btnClass } from "../kit";
 import {
   circled, fieldWord, goalSentences, GROUPS, groupOf, segments, SOURCE, spanNumbers, usdOf, valueText, wallOf, wizardDraftOf,
 } from "../model/kaiti";
+import { routeOf } from "../model/settings";
 import { draftFromTemplate } from "../model/wizard";
 import { Link, Recent } from "./Problems";
 import { pending, recorded, rejected } from "../ui/feedback";
@@ -94,7 +95,7 @@ function Source({ r, nums }: { r: KaitiRow; nums: Map<string, number> }) {
   );
 }
 
-const SESSION_ROLES = [["bootstrap", "Bootstrap"], ["reason", "Reason"], ["explore", "Explore"], ["verify", "Verify"]] as const;
+const SESSION_ROLES = [["bootstrap", "Bootstrap"], ["reason", "Reason"], ["explore", "Explore"], ["verify", "Verify"], ["solve", "Solve"]] as const;
 
 /** 05 模型（宪章 02 §3.2、03 §3.1，Q10、Q12）：起草用哪个档案（改了即重新起草）；执行用哪个档案（缺省按角色路由，
  * 另选即写进任务的 prefs.model，会话开起时按它解析一次）。两处都只列设置页登记过的档案。 */
@@ -137,7 +138,7 @@ function ModelBlock({ v, models, busy, onPick, onRun, nums }: {
             {run ? (runRow && <Source r={runRow} nums={nums} />) : (
               <>
                 <span className="kt-val" data-session-routes>
-                  {models ? SESSION_ROLES.map(([k, w]) => `${w} → ${models.routes[k]}`).join(" · ") : "读取中…"}
+                  {models ? SESSION_ROLES.map(([k, w]) => `${w} → ${routeOf(models, k)}`).join(" · ") : "读取中…"}
                 </span>
                 <Mark ch={SOURCE.table.ch} tone={SOURCE.table.tone} label="查设置页的角色路由" />
               </>

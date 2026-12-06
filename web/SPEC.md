@@ -138,7 +138,7 @@
 
 ## 模型页（前端重新设计 v5 第二期）
 
-- `/models` 单独成页：一张档案表（模型、接口、密钥槽、连接、档位、用在哪些角色），添加与编辑在右侧抽屉；默认分配（五个角色）即改即存，仍是 `PUT /v1/settings` 带 `base_digest`。
+- `/models` 单独成页：一张档案表（模型、接口、密钥槽、连接、档位、用在哪些角色），添加与编辑在右侧抽屉；默认分配（六个角色；Solve 是开放式任务的求解会话，后加的，旧快照里缺即 default 档案、没有 default 时跟 Reason）即改即存，仍是 `PUT /v1/settings` 带 `base_digest`。
 - 测试连接走 `POST /v1/models/test`（只认人的令牌）：服务端按档案实际调一次上游 `/v1/messages`（`max_tokens: 1`），密钥只从钥匙环取；回 `{ok, latency_ms, status, code, message}`，说明里不带密钥。抽屉里“测通了才能存”，测过之后改了地址、模型 ID 或密钥槽要重测。
 - 抽屉里填的密钥先 `PUT /v1/keys/{slot}` 再测，输入框随即清空，页面不留它。默认分配里还在用的档案删不掉。
 - 接口格式两种（档案的可选字段 `format`，缺省 `anthropic`；存 Anthropic 格式时不写这一项，旧快照摘要不变）：
