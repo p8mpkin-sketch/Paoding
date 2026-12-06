@@ -14,6 +14,7 @@ import json
 import logging
 import secrets
 import sys
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -26,21 +27,24 @@ sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "scripts" / "e2e"))
 
 import oplog  # noqa: E402
-from drive import open_problem  # noqa: E402
+from drive import call, open_problem  # noqa: E402
 from settings_hub import (  # noqa: E402
     KEY_NOTE,
     PACKAGE_SOURCES,
     BadBody,
+    SettingsStore,  # noqa: E402
     defaults,
     digest_of,
     exec_model_of,
     grants_of,
     packages_of,
     readonly_of,
+    route_of,
 )
 from settings_hub import validate as validate_settings  # noqa: E402
 from stack import Stack, StackConfig  # noqa: E402
 
+from paoding_adapter.activity import END_FILE  # noqa: E402
 from paoding_pd.cli import main as pd  # noqa: E402
 from paoding_qicao.contract import Settings as QicaoSettings  # noqa: E402
 
@@ -322,6 +326,76 @@ def test_grants_section_is_optional_and_checked():
     for bad in ({"runtime": "yes", "auto": {"practice": True}}, {"runtime": True}, {"runtime": True, "auto": {}}):
         with pytest.raises(BadBody):
             validate_settings({**d, "grants": bad})
+
+
+def test_solve_sessions_have_their_own_route_and_old_snapshots_without_it_stay_valid(tmp_path):
+    """开放道的求解会话（租约 kind solve）按 models.routes.solve 取档案；任务里选的档案照样优先。这一项是后加的：
+    没有它的旧快照照旧有效、摘要不变，缺即 default 档案，没有 default 档案时跟 reason 走。"""
+    d = defaults(model="main-1")
+    assert d["models"]["routes"]["solve"] == "default"
+    light = {**d["models"]["profiles"][0], "name": "light", "model": "light-1"}
+    two = {**d, "models": {"profiles": [*d["models"]["profiles"], light], "routes": {**d["models"]["routes"]}}}
+    two["models"]["routes"]["solve"] = "light"
+    store = SettingsStore(tmp_path / "s1", two)
+    assert store.resolve("solve")["model"] == "light-1"
+    assert store.resolve("solve", "default")["model"] == "main-1"  # 任务里选的优先
+    with pytest.raises(KeyError, match="没有角色"):
+        store.resolve("idler")
+
+    routes = {r: v for r, v in two["models"]["routes"].items() if r != "solve"}
+    old = {**two, "models": {**two["models"], "routes": routes}}
+    assert validate_settings(old) == old and digest_of(validate_settings(old)) == digest_of(old)
+    assert (
+        route_of(old, "solve") == "default"
+        and SettingsStore(tmp_path / "s2", old).resolve("solve")["model"] == "main-1"
+    )
+    renamed = {**old, "models": {"profiles": [light], "routes": dict.fromkeys(routes, "light")}}
+    assert route_of(renamed, "solve") == "light"
+    for bad in ({**routes, "solve": "nope"}, {**routes, "solve": "light", "judge": "light"}, {"solve": "light"}):
+        with pytest.raises(BadBody):
+            validate_settings({**two, "models": {**two["models"], "routes": bad}})
+
+
+def test_a_solve_session_runs_on_the_profile_its_route_names_without_a_warning(tmp_path, caplog):
+    """全栈：开放道的求解会话按 routes.solve 取档案（原来没有这个角色，每个会话都记一条“解析不到”的警告，
+    退回 CLI 的缺省模型）。"""
+    script = tmp_path / "solve.json"
+    deliver = {"tool": "mcp__paoding__deliver", "input": {"outcome": "blocked", "needs": ["要人给报表系统的地址"]}}
+    script.write_text(json.dumps({"steps": [deliver], "resume_steps": []}), encoding="utf-8")
+    p = tmp_path / "config.yaml"
+    p.write_text(yaml.safe_dump({"backend": {"kind": "fake", "scripts": {"solve": str(script)}}, "executor": "none"}))
+    s = Stack(StackConfig.load(tmp_path / "home", p, port=0, static_dir=None, poll_s=0.1))
+    store = s.settings.store
+    light = {**store.settings["models"]["profiles"][0], "name": "light", "model": "light-1"}
+    routes = {**store.settings["models"]["routes"], "solve": "light"}
+    store.settings = {
+        **store.settings,
+        "models": {"profiles": [*store.settings["models"]["profiles"], light], "routes": routes},
+    }
+    url = s.start()
+    try:
+        with caplog.at_level(logging.WARNING):
+            tok = s.human_token
+            out = call(url, "/v1/drafts", {"text": "登录公司内网的报表系统，告诉我上个月的销售额。"}, token=tok)
+            assert out["lane"] == "open", out
+            for b in out["blobs"]:
+                call(url, "/v1/blobs", token=tok, raw=b["text"].encode())
+            pid = out["pid"]
+            assert call(url, "/v1/problems", {"id": pid, "idem_key": "w1", "ops": out["ops"]}, token=tok)["ok"]
+            deadline = time.monotonic() + 60
+            while time.monotonic() < deadline:
+                done = [
+                    l for l in s.graph.state["leases"].values() if l["problem_id"] == pid and l.get("transcript_ref")
+                ]
+                if done:
+                    break
+                time.sleep(0.2)
+            (lease,) = done
+            end = json.loads((s.adapter_cfg.root / lease["id"] / END_FILE).read_text(encoding="utf-8"))
+        assert lease["kind"] == "solve" and end["model"] == "light-1", end
+        assert not [r for r in caplog.records if "模型档案解析不到" in r.getMessage()]
+    finally:
+        s.stop()
 
 
 def test_profile_format_is_optional_and_checked():

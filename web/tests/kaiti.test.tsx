@@ -123,7 +123,7 @@ describe("输入框与确认卡", () => {
     const block = () => container.querySelector("[data-model-block]")!;
     const sel = await waitFor(() => { const el = block().querySelector<HTMLSelectElement>('[data-action="pick-draft-profile"]'); expect(el).not.toBeNull(); return el!; });
     expect([...sel.options].filter((o) => !o.disabled).map((o) => o.value)).toEqual(["default", "light"]);
-    expect(block().querySelector("[data-session-routes]")!.textContent).toBe("Bootstrap → default · Reason → default · Explore → default · Verify → default");
+    expect(block().querySelector("[data-session-routes]")!.textContent).toBe("Bootstrap → default · Reason → default · Explore → default · Verify → default · Solve → default");
     fireEvent.change(sel, { target: { value: "default" } });
     await waitFor(() => expect(block().querySelector('[data-field="draft.model"] [data-source]')?.getAttribute("data-source")).toBe("human"));
     const posts = r.fetch.calls.filter((c) => c.method === "POST" && c.url === "/v1/drafts");

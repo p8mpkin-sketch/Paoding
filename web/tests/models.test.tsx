@@ -109,7 +109,7 @@ describe("模型页", () => {
     expect(btn("delete-model").disabled).toBe(true);
     fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
     await waitFor(() => expect($("[data-model-sheet]")).toBeNull());
-    for (const role of ["draft", "bootstrap", "reason", "explore", "verify"]) {
+    for (const role of ["draft", "bootstrap", "reason", "explore", "verify", "solve"]) {
       fireEvent.change($(`[data-field="route.${role}"]`)!, { target: { value: "light" } });
       await waitFor(async () => expect((await r.api.settings()).settings.models.routes[role as "draft"]).toBe("light"));
     }
