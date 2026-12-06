@@ -112,6 +112,7 @@ from paoding_graph.contract import (  # noqa: E402
     views,
     waiting_since,
 )
+from paoding_pd.contract import WriterBusy, WriterLock  # noqa: E402
 from paoding_qicao.contract import catalog_of  # noqa: E402
 from paoding_sinan.contract import Sinan, SinanConfig  # noqa: E402
 
@@ -437,6 +438,7 @@ class Stack:
         self.crashed: list[dict] = []  # 因缺陷退出的组件线程（_thread_died 记下）
         self._prev_hook = threading.excepthook
         self._stopped = False
+        self.writer: WriterLock | None = None  # 数据目录的写者锁：start 拿、stop 放（paoding_pd/live.py）
         home = cfg.home
         home.mkdir(parents=True, exist_ok=True)
 
@@ -890,8 +892,11 @@ class Stack:
 
     def start(self) -> str:
         """按次序起：图服务 → 判官运行器 → 司南 → 哮天犬。返回图服务的地址。"""
+        self._take_writer()
         threading.excepthook = self._thread_died
         self.url = self.http.serve()
+        assert self.writer is not None
+        self.writer.announce(self.url)  # pd 照这个地址把写交给本进程
         self._own_ports(int(self.url.rsplit(":", 1)[1]))
         log("graph").info(
             "HTTP + SSE 在 %s（链头 seq=%d，题 %d 道；人的令牌在 %s）",
@@ -926,6 +931,19 @@ class Stack:
             "" if self.executor else "（执行层 none，不清扫容器）",
         )
         return self.url
+
+    def _take_writer(self) -> None:
+        """拿住数据目录的写者锁：本进程是这份日志唯一的写者，pd 看见锁在这里就经 HTTP 把写交过来，
+        不在运行中的图服务背后写（那样要重启才看得见）。锁在建图服务之后才拿：这之间有人写了日志，
+        内存里的状态就缺了那几条，照实报错，重起一次即可。"""
+        try:
+            self.writer = WriterLock(self.cfg.home)
+        except WriterBusy as e:
+            raise StackError(f"数据目录 {self.cfg.home} 已经有写者（{e}）：同一个数据目录只能起一套全栈") from None
+        if self.graph.events(after=self.graph.head(), limit=1):
+            self.writer.release()
+            self.writer = None
+            raise StackError(f"建图服务之后、起服务之前有人写了 {self.cfg.home} 的日志：重起一次即可")
 
     def _spawn(self, name: str, fn) -> None:
         t = threading.Thread(target=fn, name=name, daemon=True)
@@ -1246,6 +1264,8 @@ class Stack:
         self.knowledge.close()
         if threading.excepthook == self._thread_died:
             threading.excepthook = self._prev_hook
+        if self.writer is not None:
+            self.writer.release()  # 服务都关了才放：放了之后 pd 就在本机写
         L.info("已停：链头 seq=%d", self.graph.head())
         if self.crashed:
             L.error("有组件线程因缺陷退出：%s", self.crashed)
