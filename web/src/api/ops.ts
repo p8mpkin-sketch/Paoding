@@ -12,6 +12,8 @@ export const HUMAN_OPS: ReadonlySet<HumanOpKind> = new Set<HumanOpKind>([
 export const ops = {
   registerInput: (hash: string, size: number, media_type: string): Op => ({ op: "register_artifact", body: { class: "input", hash, size, media_type } }),
   hintAdd: (text: string, about?: string): Op => ({ op: "hint", body: about ? { text, about } : { text } }),
+  /** 答复智能体的求助（体质修炼 006-5）：hint 带 answers。答了之后它带着这句话接着做。 */
+  hintAnswer: (text: string, asks: string[]): Op => ({ op: "hint", body: { text, answers: asks } }),
   hintClose: (id: string): Op => ({ op: "hint", body: { close: id } }),
   /** seen 绑定所见卡片（H2）。M0 的图服务还不校验它，M1 起不等即 stale_view；两种情况下发出的字段相同。 */
   approve: (intent: string, seen: Seen): Op => ({ op: "approve", body: { intent, decision: "approve", seen } }),
@@ -49,6 +51,7 @@ export const ops = {
   // —— 体质修炼 003 T4-4：在跑的任务改钉到存档里更低的一版能力配置，下一次派工起生效（与 pd repin 同一组字段）——
   repin: (to: { jie: number; digest: string }, reason: string): Op => ({ op: "repin", body: { to, reason } }),
   /** 采纳或不采纳交付并关题：终态由图服务算（开放道即 delivered）；有四顾项时带 closeout 与 seen。 */
-  closeWithFeedback: (feedback: "adopted" | "rejected", reason: string, closeout?: { items: string[]; seen: Seen }): Op =>
+  /** none：没有交付、或不表态就关（做完模型停在等人的几种状态时的“关闭”）。 */
+  closeWithFeedback: (feedback: "adopted" | "rejected" | "none", reason: string, closeout?: { items: string[]; seen: Seen }): Op =>
     ({ op: "close_problem", body: { reason, feedback, ...(closeout ? { closeout: closeout.items, seen: closeout.seen } : {}) } }),
 } as const;

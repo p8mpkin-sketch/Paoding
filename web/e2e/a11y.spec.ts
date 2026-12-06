@@ -3,6 +3,7 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test } from "@playwright/test";
 import { KAITI } from "../mock/kaiti";
+import { runTask, type RunScene } from "./run-task";
 import { WIDEN_PID, widenTask } from "./widen-task";
 
 const TOKEN = "mock-human-token";
@@ -328,8 +329,8 @@ for (const theme of THEMES) {
     await widenTask(request);
     await page.goto(`/p/${WIDEN_PID}`);
     await expect(page.locator("[data-conn-label]")).toHaveText("实时");
-    await page.locator('[data-banner="scope"]').click();
-    const card = page.locator('[data-card="scope"]');
+    await page.locator('[data-action="run-requests"]').click();
+    const card = page.locator('[data-runbar-body] [data-card="scope"]');
     await expect(card.locator("[data-widen]")).toBeVisible();
     await scan("只这个端口");
     await card.locator('[data-widen-mode="span"]').check();
@@ -498,3 +499,40 @@ for (const theme of THEMES) {
     });
   }
 }
+
+// 顶部状态条（17 §9.1；1f）：每种状态、展开的表单与扩权卡，三套主题各扫一遍；手机宽度上吸顶的那一行另扫。
+const SCENES: RunScene[] = ["working", "asked", "exhausted", "retrying", "requests", "delivered"];
+for (const theme of THEMES) {
+  test(`axe：任务页顶部状态条（${theme}）`, async ({ page, request }) => {
+    await page.addInitScript((t) => localStorage.setItem("paoding.theme", t), theme);
+    const scan = async (what: string) => {
+      await page.waitForTimeout(200);
+      const r = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"]).analyze();
+      expect(r.violations.map((v) => `${what} ${v.id}（${v.impact}）× ${v.nodes.length}：${v.nodes.slice(0, 3).map((n) => n.target.join(" ")).join(" | ")}`)).toEqual([]);
+    };
+    for (const scene of SCENES) {
+      await runTask(request, `run-${scene}`, scene);
+      await page.goto(`/p/run-${scene}`);
+      await expect(page.locator("[data-conn-label]")).toHaveText("实时");
+      await expect(page.locator("section[data-runbar]")).toHaveAttribute("data-runbar", scene === "requests" ? "working" : scene);
+      if (scene === "working") await expect(page.locator('[data-run-doing="ok"]')).toBeVisible();
+      if (scene === "retrying") await expect(page.locator('[data-run-retry="ok"]')).toBeVisible();
+      await scan(scene);
+      if (scene === "requests") {
+        await page.locator('[data-action="run-requests"]').click();
+        await expect(page.locator('[data-runbar-body] [data-card="scope"]')).toBeVisible();
+        await scan("条上展开的扩权卡");
+      }
+      if (scene === "asked") {
+        await page.locator('[data-field="ask-answer"]').fill("用 reader");
+        await scan("写了回答");
+      }
+    }
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto("/p/run-asked");
+    await expect(page.locator("section[data-runbar]")).toHaveAttribute("data-runbar", "asked");
+    await page.mouse.wheel(0, 600);
+    await scan("手机上吸顶");
+  });
+}
+

@@ -7,7 +7,7 @@ import type { ActCall, ActSay } from "../api/activity-types";
 import type { BudgetResponse, BudgetSeriesResponse, HumanWorkItem, ProblemItem } from "../api/types";
 import { useServices } from "../app/context";
 
-const SUMMARY_ONLY = 1_000_000_000; // 活动端点的游标：比任何序号都大，应答里只剩摘要
+export const SUMMARY_ONLY = 1_000_000_000; // 活动端点的游标：比任何序号都大，应答里只剩摘要
 const NO_ACTIVITY = new Set(["judge", "rejudge"]);
 export const AGENT_POLL_MS = 5000;
 export const MAX_LIVE = 12;

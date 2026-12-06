@@ -2,8 +2,8 @@
 // 入参全部是图服务对同一序号给出的投影；这里只做排版前的整理：
 // 不读本机时钟（时间取事件的 ts），排序只用 seq 与 id，不算等级，不解释事件体的语义。
 import type {
-  AcceptanceItem, AcceptRecord, Authority, Badge, BudgetResponse, Delivery, FollowUp, GraphView, IntentState, LeaseCost, LeaseRow, Level, Predicate, Profile, ProfileOverride, Risk, ScopeRule,
-  SelfCheckItem, StatusView, Tagged, TaskPrefs, Terminal, WireTick, WorkItem, WorkView,
+  AcceptanceItem, AcceptRecord, Ask, Authority, Badge, BudgetResponse, Delivery, FollowUp, GraphView, IntentState, LeaseCost, LeaseRow, Level, Predicate, Profile, ProfileOverride, Risk, ScopeRule,
+  RunClock, RunState, SelfCheckItem, StatusView, Tagged, TaskPrefs, Terminal, WireTick, WorkItem, WorkView,
 } from "../api/types";
 import { layout, type Layout } from "./layout";
 import { levelWord } from "./levels";
@@ -85,6 +85,15 @@ export type ViewModel = {
   budget: BudgetVM;
   open: OpenLaneVM;
   prefs: TaskPrefs | null;
+  /** 执行方式（17 §9.5）：continuous 即做到做完为止；null 即分段执行（旧）。 */
+  execModel: "continuous" | null;
+  /** 做完模型的题此刻的状态（内核派生，17 §4.6）与状态条要的钟；班次模型的题、关了的题为 null。前端不推断它。 */
+  run: RunState | null;
+  runClock: RunClock | null;
+  /** 做完模型的求助（智能体的求助），按 seq。 */
+  asks: Ask[];
+  /** 视图所在序号的事件时钟（毫秒）：时限还剩多久从它算，不读本机时钟。 */
+  nowTs: number;
   ticks: Tick[];
   layout: Layout;
 };
@@ -186,6 +195,11 @@ export function buildViewModel(pid: string, p: Projections, ticks: readonly Wire
       halted: g.halted ?? null, feedback: g.feedback ?? null, selfChecks: g.self_checks ?? [], idleCloseAt: g.idle_close_at ?? null,
     },
     prefs: status.problem.prefs ?? null,
+    execModel: status.problem.exec_model ?? null,
+    run: status.run ?? null,
+    runClock: status.run_clock ?? null,
+    asks: [...(g.asks ?? [])].sort((a, b) => a.seq - b.seq),
+    nowTs: status.problem.now_ts,
     ticks: ticksOf(ticks, seq),
     layout: layout({
       nodes: rows.map((r) => ({ id: r.id, kind: r.kind, created_seq: r.created_seq, premises: r.premises })),

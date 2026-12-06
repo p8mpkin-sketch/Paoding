@@ -9,7 +9,7 @@ import type { HumanWorkItem } from "../api/types";
 import { useAgents, useCosts, useTodos, MAX_LIVE, type Agent } from "../ui/live";
 import { useRowKeys } from "../ui/keys";
 import { VBars } from "../ui/Charts";
-import { WHY } from "../ui/Todo";
+import { ON_BAR, WHY, whyWord } from "../ui/Todo";
 import { LEASE_WORD } from "../ui/Sessions";
 import { tok } from "../model/trace";
 import { LEVEL_GLYPH, terminalWord } from "../model/levels";
@@ -45,7 +45,7 @@ export function Dashboard({ now }: { now: number }) {
 }
 
 /** 待办类别的单字印（与待办页同一套）。 */
-const WHY_MARK: Record<string, string> = { needs_human: "批", extension: "续", dispute: "裁", closeout: "验", acceptance: "验", stalled: "停", scope_request: "权", delivered: "看", blocked: "补" };
+const WHY_MARK: Record<string, string> = { needs_human: "批", extension: "续", dispute: "裁", closeout: "验", acceptance: "验", stalled: "停", scope_request: "权", delivered: "看", blocked: "补", asked: "答", exhausted: "额", halted: "停" };
 
 function DashboardView({ view, now, error }: { view: ProblemsView; now: number; error: string | null }) {
   const running = runningOf(view.items);
@@ -99,8 +99,8 @@ function DashboardView({ view, now, error }: { view: ProblemsView; now: number; 
                           <ul className="ask-items">
                             {items.map((x) => (
                               <li key={`${x.why}:${x.target}`} data-ask-item={`${x.why}:${x.target}`}>
-                                <span>{WHY[x.why] ?? x.why}</span> <span className="k-mono t2">{x.target}</span>
-                                <Link to={{ page: "problem", pid: p.id, asOf: null, node: x.why === "delivered" || x.why === "blocked" ? null : x.target }} className="k-link" data-krow="">去处理</Link>
+                                <span>{whyWord(x)}</span> <span className="k-mono t2">{x.target}</span>
+                                <Link to={{ page: "problem", pid: p.id, asOf: null, node: x.why === "delivered" || x.why === "blocked" || ON_BAR.has(x.why) ? null : x.target }} className="k-link" data-krow="">去处理</Link>
                               </li>
                             ))}
                           </ul>
