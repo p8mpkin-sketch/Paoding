@@ -5,7 +5,8 @@
 #
 #   docker build -t paoding-full:1 scripts/images/full
 #
-# 组装配置里把它登记成一个基础规格名：executor.bases.full: paoding-full:1。
+# 组装配置里它缺省就登记成基础规格名 full（executor.bases.full: paoding-full:1），做完模型的题缺省开在它上面，
+# 开题时记下这一刻的镜像摘要（executor.continuous_base，写 basic 即撤回；变更表 006 第十七节）。
 # 库装在系统 python 里：任务级环境在工作区里建的虚拟环境带 --system-site-packages，看得见它们；
 # 智能体 pip 装的落在虚拟环境里（工作区），不动这里装的。
 # BASE 要是 Debian 系、带 python3 与 pip 的（执行层的虚拟环境用镜像里的 pip，见 executor/SPEC.md）。

@@ -19,7 +19,8 @@ def test_sample_config_is_yaml_and_resolves_relative_paths(tmp_path):
     cfg = StackConfig.load(tmp_path, E2E / "config.yaml")
     assert cfg.backend == "fake" and cfg.executor == "docker"
     assert cfg.scripts == {k: str(E2E / f"{k}.json") for k in ("bootstrap", "reason", "explore", "solve")}
-    assert cfg.bases == {"basic": "python:3.12-slim"}
+    assert cfg.bases == {"basic": "python:3.12-slim", "full": "paoding-full:1"}  # 写了的盖上去，full 缺省就登记了
+    assert cfg.continuous_base == "full"
     assert cfg.poll_s == 0.3 and cfg.dog_interval_s == 1.0
 
 
@@ -66,3 +67,30 @@ def test_system_packages_in_task_environments_is_on_unless_the_config_says_false
     (tmp_path / "config.yaml").write_text("executor:\n  kind: docker\n  system_packages: 'no'\n")
     with pytest.raises(ValueError, match="executor.system_packages"):
         StackConfig.load(tmp_path)
+
+
+def test_run_to_completion_tasks_open_on_full_unless_the_config_says_basic(tmp_path):
+    """executor.continuous_base（变更表 006 第十七节）：缺省 full；写 basic 即撤回；只认 executor.bases 里登记的名字。
+    executor.bases 逐项盖在缺省上：只写了 basic 的配置不会把 full 丢掉。"""
+    cfg = StackConfig.load(tmp_path)
+    assert cfg.continuous_base == "full" and cfg.bases == {"basic": "python:3.12-slim", "full": "paoding-full:1"}
+    (tmp_path / "config.yaml").write_text("executor:\n  bases:\n    full: lab/full:7\n  continuous_base: basic\n")
+    cfg = StackConfig.load(tmp_path)
+    assert cfg.continuous_base == "basic" and cfg.bases == {"basic": "python:3.12-slim", "full": "lab/full:7"}
+    for bad in ("math", "''", "[full]"):
+        (tmp_path / "config.yaml").write_text(f"executor:\n  continuous_base: {bad}\n")
+        with pytest.raises(ValueError, match="executor.continuous_base"):
+            StackConfig.load(tmp_path)
+
+
+def test_bases_given_as_a_parameter_follow_the_same_rule_as_the_config_file(tmp_path):
+    """参数给的 bases 也是逐项盖在（缺省加配置文件的）表上：只给 basic 与别的名字，full 照旧在；参数里写没登记的
+    continuous_base 照旧启动即报错（cz 审 #219：退避 → 恢复那条全栈测试就是只给了 basic 与 broken）。"""
+    cfg = StackConfig.load(tmp_path, bases={"basic": "lab/py:1", "broken": "Paoding-Missing:0"})
+    assert cfg.continuous_base == "full"
+    assert cfg.bases == {"basic": "lab/py:1", "full": "paoding-full:1", "broken": "Paoding-Missing:0"}
+    (tmp_path / "config.yaml").write_text("executor:\n  bases:\n    full: lab/full:7\n")
+    cfg = StackConfig.load(tmp_path, bases={"basic": "lab/py:1"})
+    assert cfg.bases == {"basic": "lab/py:1", "full": "lab/full:7"}
+    with pytest.raises(ValueError, match="executor.continuous_base"):
+        StackConfig.load(tmp_path, bases={"basic": "lab/py:1"}, continuous_base="broken")

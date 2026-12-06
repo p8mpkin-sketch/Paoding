@@ -25,7 +25,7 @@ from test_task_env_session import ASK, DELIVER, EXEC, FakeEnvs, make, results
 
 from paoding_adapter import backend as be
 from paoding_adapter import situation as sit
-from paoding_adapter.session import STALL_ROUNDS, AdapterConfig
+from paoding_adapter.session import STALL_ROUNDS, AdapterConfig, image_label, image_of
 from paoding_adapter.tools import MANIFEST_CMD
 from paoding_executor.contract import WAIT_MAX_S, WAIT_S, Limits
 
@@ -101,7 +101,7 @@ def test_changing_a_value_the_system_runs_with_changes_what_the_agent_reads(rig)
     r.cfg.stall_s = 600
     r.cfg.soft_line = 0.8
     r.cfg.env_limits = Limits(cpu=2.0, mem_mb=3000, pids=256, wall_s=0)
-    r.cfg.base_notes = {"basic": "python、编译器、curl"}
+    r.cfg.image_note = {"basic": "python、编译器、curl"}.get  # 按实际起的镜像查（这里没登记 bases：起的就叫 basic）
     r.envs.system_packages = False
     r.script([ANSWER])
     lease = lease_solve(g)
@@ -112,6 +112,46 @@ def test_changing_a_value_the_system_runs_with_changes_what_the_agent_reads(rig)
     assert "2 核，内存 3000 MB" in text
     assert "（python、编译器、curl；全表用 env 看）" in text
     assert "系统包装不了（这个部署关掉了）" in text
+
+
+DIGEST = "sha256:" + "ab" * 32
+
+
+def test_a_task_opened_on_an_image_digest_runs_that_image_and_reads_its_list_from_it(tmp_path, upstream):  # noqa: F811
+    """开题时记下了镜像摘要（变更表 006 第十七节）：起的就是那一版，处境里的那句清单按实际起的镜像查。
+    登记的名字后来指向了新建的一版，这道题不跟着换。"""
+    g, r = make(tmp_path, upstream, env={"base": "full", "baseline_ref": f"full@{DIGEST}"})
+    try:
+        r.cfg.wall_clock = lambda: g.state["now"]
+        r.cfg.bases = {"basic": "python:3.12-slim", "full": "paoding-full:1"}
+        seen: list[str] = []
+        r.cfg.image_note = lambda image: seen.append(image) or "Debian 13、python 3.12；系统包 gcc、git"
+        r.script([ANSWER])
+        lease = lease_solve(g)
+        assert r.run(lease).release["outcome"] == "done"
+        ((_, spec),) = r.envs.specs
+        assert spec.image == DIGEST and spec.baseline_ref == f"full@{DIGEST}"
+        assert seen == [DIGEST]
+        text = system_md(r, lease)
+        assert "镜像 full@sha256:abababababab（Debian 13、python 3.12；系统包 gcc、git；全表用 env 看）" in text
+    finally:
+        r.close()
+
+
+@pytest.mark.parametrize(
+    ("env", "image"),
+    [
+        ({"base": "full", "baseline_ref": f"full@{DIGEST}"}, DIGEST),  # 记了摘要：起那一版
+        ({"base": "basic", "baseline_ref": "basic@1"}, "python:3.12-slim"),  # 旧写法：按登记的名字
+        ({"base": "full", "baseline_ref": f"basic@{DIGEST}"}, "paoding-full:1"),  # 摘要记在别的名字上：不认
+        ({"base": "full", "baseline_ref": "full@sha256:abc"}, "paoding-full:1"),  # 不是完整的摘要：不认
+        ({"base": "math", "baseline_ref": "math@2"}, "math"),  # 没登记的名字按原名用
+    ],
+)
+def test_which_image_a_task_runs(env, image):
+    bases = {"basic": "python:3.12-slim", "full": "paoding-full:1"}
+    assert image_of(env, bases) == image
+    assert image_label(env, image) == (f"full@{DIGEST[:19]}" if image == DIGEST else image)
 
 
 def test_situation_text_follows_its_fields():

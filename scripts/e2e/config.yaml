@@ -11,9 +11,10 @@ backend:
 
 executor:
   kind: docker               # docker：本机 Docker；fake：替身执行层（只供测试）
-  bases:
+  bases:                     # 基础规格名 → 镜像；这里写的逐项盖在缺省（basic、full 两项）上
     basic: python:3.12-slim  # 执行容器的基础镜像，不是题目容器
-    # full: paoding-full:1   # 能力完整的镜像（17 §6.3；做完模型的缺省，接线在 1e）：docker build -t paoding-full:1 scripts/images/full
+    # full: paoding-full:1   # 能力完整的镜像（17 §6.3），缺省就登记了：docker build -t paoding-full:1 scripts/images/full
+  # continuous_base: full    # 做完模型的题开在哪个基础规格上，缺省 full（开题时记下镜像摘要）；写 basic 即撤回。镜像没建时先开在 basic
   # system_packages: true    # 任务级环境里装得了系统包（以管理员身份、带装包的几项能力）；false 即只许 pip，缺省 true
   # gateway_image: paoding-gateway:1  # 任务级执行环境的出口网关的镜像（python3 加 nft）：docker build -t paoding-gateway:1 - < executor/src/paoding_executor/gateway.Dockerfile
 

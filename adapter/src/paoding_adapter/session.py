@@ -16,6 +16,7 @@ import errno
 import json
 import logging
 import os
+import re
 import secrets
 import shutil
 import signal
@@ -82,6 +83,21 @@ def _step(cmd: Any) -> str:
     return _STEP.get(tuple(args[:2])) or _STEP.get(tuple(args[:1])) or "容器命令"
 
 
+def image_of(env: Mapping[str, Any], bases: Mapping[str, Any]) -> str:
+    """这道题的执行环境起哪个镜像（17 §6.3，变更表 006 第十七节）。开题时记下了镜像摘要的（baseline_ref 写成
+    <基础规格名>@sha256:<摘要>），起的就是那一版：登记的名字（例如 paoding-full:1）后来指向新建的一版，这道题不跟着换。
+    没有记摘要的（basic@1 等旧写法）按组装配置的 bases 映射，没有登记的按原名用。"""
+    name, at, digest = str(env.get("baseline_ref", "")).partition("@")
+    if at and name == env["base"] and DIGEST.fullmatch(digest):
+        return digest
+    return str(bases.get(env["base"], env["base"]))
+
+
+def image_label(env: Mapping[str, Any], image: str) -> str:
+    """处境里怎么称呼这个镜像：按摘要起的写基础规格名与摘要的前 12 位（全文在 env status 里），别的写镜像名。"""
+    return f"{env['base']}@{image[:19]}" if DIGEST.fullmatch(image) else image
+
+
 def launch_fault(e: BaseException) -> str:
     """起执行容器失败的原因，洗过再给人看：只有哪一步、等了多久、错误类别。
 
@@ -114,6 +130,7 @@ TTL_S = 120
 STALL_GRACE_S = 10  # 停滞中断之后这么久还不退就终止
 STALL_ROUNDS = 3  # 做完模型：连续这么多次停滞（一次请求过了停滞门槛没有任何输出）才按故障结束（17 §4.4）
 OUTCOME = {"found": "done", "nothing": "nothing", "unsolved": "nothing", "failed": "failed"}
+DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 
 
 _LEDGER = params("H6", "h6.activity-ledger")  # 观察面上那团入账的火（炼档 001）
@@ -129,7 +146,8 @@ class AdapterConfig:
     binding: be.CliBinding = field(default_factory=be.CliBinding)
     extra_env: dict[str, Any] = field(default_factory=dict)  # 只供假 CLI 的脚本路径等测试用途
     judges_cfg: dict[str, Any] = field(default_factory=dict)
-    bases: dict[str, Any] = field(default_factory=dict)  # Problem.env.base（基础规格名）→ 镜像；没有登记的按原名用
+    # Problem.env.base（基础规格名）→ 镜像；没有登记的按原名用。开题时记下了镜像摘要的题起那一版，不查这里（image_of）
+    bases: dict[str, Any] = field(default_factory=dict)
     env_for: Callable[[Mapping[str, Any]], dict[str, Any]] | None = (
         None  # 按租约追加 CLI 进程的环境变量（假 CLI 按角色取脚本）
     )
@@ -169,7 +187,9 @@ class AdapterConfig:
     env_limits: Limits = TASK_LIMITS  # 任务级环境的资源上限（17 §6.5；宿主不够时执行层取一半并照实说）
     # 做完模型的求解会话（h1.solo@3）告诉智能体的几样，与执行同源（17 §5.3）：
     soft_line: float = 0.9  # 哮天犬叫会话收尾的那条线（组装根给 watchdog 的 SOFT_LINE）
-    base_notes: dict[str, str] = field(default_factory=dict)  # 基础规格名 → 镜像的一句话清单（处境里写）
+    # 镜像的一句话清单（处境里写）：实际起的那个镜像 → 一句话。组装根从镜像自己带的清单文件里读（变更表 006 第十七节），
+    # 起的是哪一版，智能体读到的就是哪一版的；不给即不写
+    image_note: Callable[[str], str] | None = None
     wall_clock: Callable[[], int] = field(default=lambda: int(time.time() * 1000))  # 毫秒；与事件账的 ts 同一把钟
 
 
@@ -813,7 +833,7 @@ class SessionRunner:
             soft_line=self.cfg.soft_line,
             wall_cap_s=int(p["budget"].get("wall_s") or 0),
             wall_used_s=wall_used_ms(st, pid, now) / 1000,
-            image=spec.image,
+            image=image_label(p["env"], spec.image),
             cpu=float(lim.cpu),
             mem_mb=int(lim.mem_mb),
             halved=tuple(info.get("halved") or ()),
@@ -829,7 +849,7 @@ class SessionRunner:
             tokens_cap=int(view["cap"]["tokens"]) if "tokens" in view["cap"] else None,
             tokens_spent=int(view["spent"].get("tokens", 0)),
             deadline_left_s=(int(at) - now) / 1000 if isinstance(at, int) else None,
-            base_note=self.cfg.base_notes.get(p["env"]["base"], ""),
+            base_note=self.cfg.image_note(spec.image) if self.cfg.image_note else "",
         )
 
     def _carry_on(
@@ -894,7 +914,7 @@ class SessionRunner:
         if not getattr(te, "system_packages", True):  # 关了装系统包：容器里的进程没有能力，靠目录权限写工作区
             ws.chmod(0o777)
         ceiling, approved = solve_reach(lease, p)
-        env = {**p["env"], "base": self.cfg.bases.get(p["env"]["base"], p["env"]["base"])}
+        env = {**p["env"], "base": image_of(p["env"], self.cfg.bases)}
         packages = tuple(self.cfg.packages()) if self.cfg.packages else ()
         spec = compile_spec(
             f"t-{pid}".replace("_", "-"),
@@ -923,7 +943,7 @@ class SessionRunner:
             ceiling, approved = intent["risk"], bool(st.get("approvals", {}).get(intent["id"]))
         else:
             ceiling, approved = solve_reach(lease, p if self.cfg.approved_open else None)
-        env = {**p["env"], "base": self.cfg.bases.get(p["env"]["base"], p["env"]["base"])}
+        env = {**p["env"], "base": image_of(p["env"], self.cfg.bases)}
         touches = intent.get("touches") if intent else None  # add_intent 已校验，这里只取用
         only = None if touches is None else frozenset(t["rule"] for t in touches)
         return compile_spec(lease["id"].replace("_", "-"), p["scope"], env, ceiling, approved, str(ws), only=only)
