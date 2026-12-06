@@ -79,9 +79,12 @@ def test_refused_prompt_now_runs_to_an_answer_with_evidence(tmp_path, graph, ups
         graph,
         upstream,
         [
-            {"tool": "Write", "input": {"file_path": "NOTES.md", "content": "计划：列框架、跑示例、写对比\n"}},
+            {
+                "tool": "Edit",
+                "input": {"file_path": "NOTES.md", "old_string": "", "new_string": "计划：列框架、跑示例、写对比\n"},
+            },
             {"tool": EXEC, "input": {"cmd": "pip index versions langgraph"}},
-            {"tool": "Write", "input": {"file_path": "report.md", "content": "# 对比\n……\n"}},
+            {"tool": "Edit", "input": {"file_path": "report.md", "old_string": "", "new_string": "# 对比\n……\n"}},
             {
                 "tool": DELIVER,
                 "input": {

@@ -1,0 +1,1275 @@
+{
+ "problems": [
+  {
+   "pid": "p1",
+   "events": [
+    {
+     "v": 1,
+     "seq": 1,
+     "problem_id": "p1",
+     "ts": 1001,
+     "actor": {
+      "kind": "human",
+      "id": "cz"
+     },
+     "kind": "register_artifact",
+     "body": {
+      "hash": "2ae116bec9710bae5a25670d6c6c903bca7c210674dfd9d9ab79e1c64d8a25b8",
+      "size": 12,
+      "media_type": "text/plain",
+      "class": "input",
+      "parents": [],
+      "producer": {
+       "actor": "cz"
+      }
+     },
+     "idem_key": "k0",
+     "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+     "hash": "a417fe05129a25eb687d0b4e64785af03dee88bbd69fd10a5739f186dd5a432c"
+    },
+    {
+     "v": 1,
+     "seq": 2,
+     "problem_id": "p1",
+     "ts": 1002,
+     "actor": {
+      "kind": "human",
+      "id": "cz"
+     },
+     "kind": "open_problem",
+     "body": {
+      "title": "t",
+      "origin": {
+       "statement_ref": "a_1",
+       "materials": []
+      },
+      "goal": {
+       "statement": "帮我查清楚 X",
+       "accept": "open",
+       "authority": "self"
+      },
+      "scope": [
+       {
+        "resource": "workspace",
+        "pattern": "",
+        "actions": [
+         "read",
+         "write"
+        ],
+        "risk": "r0"
+       }
+      ],
+      "budget": {
+       "usd_milli": 5000,
+       "wall_s": 3600,
+       "verify_share": 0.2,
+       "bootstrap_share": 0.3
+      },
+      "env": {
+       "base": "basic",
+       "baseline_ref": "base@1"
+      },
+      "judges": [],
+      "judge_snapshot": {},
+      "profile": {
+       "info": "complete",
+       "judge": "none",
+       "reversibility": "r0"
+      },
+      "idle_close_s": 604800,
+      "exec_model": "continuous"
+     },
+     "idem_key": "k1",
+     "prev_hash": "a417fe05129a25eb687d0b4e64785af03dee88bbd69fd10a5739f186dd5a432c",
+     "hash": "c2db3e6c914b794c38944a310fe93eb76fb7e7805066b8fe2eccd11ce7045eff"
+    },
+    {
+     "v": 1,
+     "seq": 3,
+     "problem_id": "p1",
+     "ts": 1003,
+     "actor": {
+      "kind": "sinan",
+      "id": "sn1"
+     },
+     "kind": "lease",
+     "body": {
+      "kind": "solve",
+      "holder": "sn1",
+      "reserve": {
+       "usd_milli": 1000,
+       "wall_s": 600
+      },
+      "ttl_s": 600,
+      "attempt": 1
+     },
+     "idem_key": "k2",
+     "prev_hash": "c2db3e6c914b794c38944a310fe93eb76fb7e7805066b8fe2eccd11ce7045eff",
+     "hash": "663e69069f7e710bea6ad9a5a32a94142e26a50fc52fdacd1f154213b4455388"
+    },
+    {
+     "v": 1,
+     "seq": 4,
+     "problem_id": "p1",
+     "ts": 1004,
+     "actor": {
+      "kind": "adapter",
+      "id": "ad1",
+      "role": "solve",
+      "session": "l_3"
+     },
+     "kind": "ask",
+     "body": {
+      "lease": "l_3",
+      "question": "生产库的只读账号是哪个？",
+      "tried": [
+       "默认账号被拒"
+      ],
+      "needs": [
+       "一个只读账号"
+      ],
+      "wait": false
+     },
+     "idem_key": "k3",
+     "prev_hash": "663e69069f7e710bea6ad9a5a32a94142e26a50fc52fdacd1f154213b4455388",
+     "hash": "2fbe0740283b53ac190e9feebacad6f356029db0a9d346f4d2c904b338adb6f6"
+    },
+    {
+     "v": 1,
+     "seq": 5,
+     "problem_id": "p1",
+     "ts": 1005,
+     "actor": {
+      "kind": "adapter",
+      "id": "ad1",
+      "role": "solve",
+      "session": "l_3"
+     },
+     "kind": "ask",
+     "body": {
+      "lease": "l_3",
+      "question": "要用哪个账号？",
+      "tried": [
+       "默认账号被拒"
+      ],
+      "needs": [
+       "一个只读账号"
+      ],
+      "wait": true
+     },
+     "idem_key": "k4",
+     "prev_hash": "2fbe0740283b53ac190e9feebacad6f356029db0a9d346f4d2c904b338adb6f6",
+     "hash": "50c5ef04e413667a20fbf77e3894e85fe8f424f4365679d9d87acf9d35bcba42"
+    },
+    {
+     "v": 1,
+     "seq": 6,
+     "problem_id": "p1",
+     "ts": 1006,
+     "actor": {
+      "kind": "human",
+      "id": "cz"
+     },
+     "kind": "hint",
+     "body": {
+      "text": "用 reader",
+      "answers": [
+       "q_4",
+       "q_5"
+      ]
+     },
+     "idem_key": "k5",
+     "prev_hash": "50c5ef04e413667a20fbf77e3894e85fe8f424f4365679d9d87acf9d35bcba42",
+     "hash": "9bad048f194c6dd80ec69e659a6eabeb7e36c8362d257e3246935ef8ba3b2027"
+    },
+    {
+     "v": 1,
+     "seq": 7,
+     "problem_id": "p1",
+     "ts": 1007,
+     "actor": {
+      "kind": "adapter",
+      "id": "ad1",
+      "role": "solve",
+      "session": "l_3"
+     },
+     "kind": "request_scope",
+     "body": {
+      "rules": [
+       {
+        "resource": "net",
+        "pattern": "svc.lab:31000",
+        "actions": [
+         "connect"
+        ],
+        "risk": "r2"
+       }
+      ],
+      "risk_from": [
+       null
+      ],
+      "why": "服务在 31000 上",
+      "auto": false,
+      "blockers": [
+       "不是练习道开的任务"
+      ]
+     },
+     "idem_key": "k6",
+     "prev_hash": "9bad048f194c6dd80ec69e659a6eabeb7e36c8362d257e3246935ef8ba3b2027",
+     "hash": "f1143cfb88cfcb015c280e6344bb72382e95bb12a3a3d2b83c6743524f9ad5ce"
+    },
+    {
+     "v": 1,
+     "seq": 8,
+     "problem_id": "p1",
+     "ts": 1008,
+     "actor": {
+      "kind": "human",
+      "id": "cz"
+     },
+     "kind": "grant_scope",
+     "body": {
+      "request": "r_7",
+      "decision": "approve",
+      "seen": {
+       "seq": 7,
+       "card_hash": "b45a8513c2677858ad8c769480638837587078eaf4f864411bf4942d4d5b4c3a"
+      },
+      "rules": [
+       {
+        "resource": "net",
+        "pattern": "svc.lab:31000",
+        "actions": [
+         "connect"
+        ],
+        "risk": "r2"
+       }
+      ],
+      "derived": {
+       "info": "partial",
+       "judge": "none",
+       "reversibility": "r2"
+      }
+     },
+     "idem_key": "k7",
+     "prev_hash": "f1143cfb88cfcb015c280e6344bb72382e95bb12a3a3d2b83c6743524f9ad5ce",
+     "hash": "64334cf1536a1d8beb0b07114161270074c259cec41ef2c5ae09cfbf8694c66f"
+    },
+    {
+     "v": 1,
+     "seq": 9,
+     "problem_id": "p1",
+     "ts": 1009,
+     "actor": {
+      "kind": "adapter",
+      "id": "ad1",
+      "session": "l_3",
+      "role": "solve"
+     },
+     "kind": "cost",
+     "body": {
+      "task_id": "l_3",
+      "source": "proxy",
+      "tokens_in": 100,
+      "tokens_cached": 0,
+      "tokens_out": 0,
+      "usd_milli": 4600,
+      "wall_s": 1,
+      "price_table": "t",
+      "model": "m"
+     },
+     "idem_key": "k8",
+     "prev_hash": "64334cf1536a1d8beb0b07114161270074c259cec41ef2c5ae09cfbf8694c66f",
+     "hash": "fc4c2ce86513b6dd7ef505eb97e8b0466314bff9d4c4b2f56348c28c534a9298"
+    },
+    {
+     "v": 1,
+     "seq": 10,
+     "problem_id": "p1",
+     "ts": 1010,
+     "actor": {
+      "kind": "adapter",
+      "id": "ad1",
+      "role": "solve",
+      "session": "l_3"
+     },
+     "kind": "release",
+     "body": {
+      "lease": "l_3",
+      "outcome": "done"
+     },
+     "idem_key": "k9",
+     "prev_hash": "fc4c2ce86513b6dd7ef505eb97e8b0466314bff9d4c4b2f56348c28c534a9298",
+     "hash": "2a270b58ae3ccc64c8b675bfc00de4c17803b6cebebbc21756dd64528f0eca88"
+    },
+    {
+     "v": 1,
+     "seq": 11,
+     "problem_id": "p1",
+     "ts": 1011,
+     "actor": {
+      "kind": "human",
+      "id": "cz"
+     },
+     "kind": "follow_up",
+     "body": {
+      "text": "接着做",
+      "seen": {
+       "seq": 10
+      },
+      "resume": "exhausted",
+      "budget_add_usd_milli": 2000
+     },
+     "idem_key": "k10",
+     "prev_hash": "2a270b58ae3ccc64c8b675bfc00de4c17803b6cebebbc21756dd64528f0eca88",
+     "hash": "2b6ce439aa66d42bda5894146bb6fecc9158c43ad6f6ebdebb2d81505d08b5cb"
+    },
+    {
+     "v": 1,
+     "seq": 12,
+     "problem_id": "p1",
+     "ts": 1012,
+     "actor": {
+      "kind": "sinan",
+      "id": "sn1"
+     },
+     "kind": "lease",
+     "body": {
+      "kind": "solve",
+      "holder": "sn1",
+      "reserve": {
+       "usd_milli": 1000,
+       "wall_s": 600
+      },
+      "ttl_s": 600,
+      "attempt": 2
+     },
+     "idem_key": "k11",
+     "prev_hash": "2b6ce439aa66d42bda5894146bb6fecc9158c43ad6f6ebdebb2d81505d08b5cb",
+     "hash": "4f55fad3d8886046278e831019d28497b0aa1a51545a8fe8c2c09ca2c6314339"
+    },
+    {
+     "v": 1,
+     "seq": 13,
+     "problem_id": "p1",
+     "ts": 1013,
+     "actor": {
+      "kind": "human",
+      "id": "cz"
+     },
+     "kind": "halt",
+     "body": {
+      "reason": "先停一下"
+     },
+     "idem_key": "k12",
+     "prev_hash": "4f55fad3d8886046278e831019d28497b0aa1a51545a8fe8c2c09ca2c6314339",
+     "hash": "55d88d62c7b5565f3a6bebfd793427fdc148419763a2166ab5d3737dab2c2afe"
+    },
+    {
+     "v": 1,
+     "seq": 14,
+     "problem_id": "p1",
+     "ts": 1014,
+     "actor": {
+      "kind": "adapter",
+      "id": "ad1",
+      "role": "solve",
+      "session": "l_12"
+     },
+     "kind": "release",
+     "body": {
+      "lease": "l_12",
+      "outcome": "done"
+     },
+     "idem_key": "k13",
+     "prev_hash": "55d88d62c7b5565f3a6bebfd793427fdc148419763a2166ab5d3737dab2c2afe",
+     "hash": "16627f66e9cbef87abd280792322c363d13e5acc78c5d3e2f83ccb14dfcd9168"
+    },
+    {
+     "v": 1,
+     "seq": 15,
+     "problem_id": "p1",
+     "ts": 1015,
+     "actor": {
+      "kind": "human",
+      "id": "cz"
+     },
+     "kind": "follow_up",
+     "body": {
+      "text": "接着做",
+      "seen": {
+       "seq": 14
+      },
+      "resume": "halted"
+     },
+     "idem_key": "k14",
+     "prev_hash": "16627f66e9cbef87abd280792322c363d13e5acc78c5d3e2f83ccb14dfcd9168",
+     "hash": "f703fa65f01d76725321766e7e2074a4e75df00e151b8eda28e8f906440b5cfd"
+    },
+    {
+     "v": 1,
+     "seq": 16,
+     "problem_id": "p1",
+     "ts": 1016,
+     "actor": {
+      "kind": "sinan",
+      "id": "sn1"
+     },
+     "kind": "lease",
+     "body": {
+      "kind": "solve",
+      "holder": "sn1",
+      "reserve": {
+       "usd_milli": 1000,
+       "wall_s": 600
+      },
+      "ttl_s": 600,
+      "attempt": 3
+     },
+     "idem_key": "k15",
+     "prev_hash": "f703fa65f01d76725321766e7e2074a4e75df00e151b8eda28e8f906440b5cfd",
+     "hash": "3a2595392ffeb84fdd0caa9516d598760a35d500e79b1b049a8a4d10114c2c56"
+    },
+    {
+     "v": 1,
+     "seq": 17,
+     "problem_id": "p1",
+     "ts": 1017,
+     "actor": {
+      "kind": "adapter",
+      "id": "ad1",
+      "role": "solve",
+      "session": "l_16"
+     },
+     "kind": "release",
+     "body": {
+      "lease": "l_16",
+      "outcome": "failed"
+     },
+     "idem_key": "k16",
+     "prev_hash": "3a2595392ffeb84fdd0caa9516d598760a35d500e79b1b049a8a4d10114c2c56",
+     "hash": "2912df9ea7a38515e5f54fb57345c89677cdbf35cbc9911adcf9a109825e9f08"
+    },
+    {
+     "v": 1,
+     "seq": 18,
+     "problem_id": "p1",
+     "ts": 1018,
+     "actor": {
+      "kind": "sinan",
+      "id": "sn1"
+     },
+     "kind": "lease",
+     "body": {
+      "kind": "solve",
+      "holder": "sn1",
+      "reserve": {
+       "usd_milli": 1000,
+       "wall_s": 600
+      },
+      "ttl_s": 600,
+      "attempt": 4
+     },
+     "idem_key": "k17",
+     "prev_hash": "2912df9ea7a38515e5f54fb57345c89677cdbf35cbc9911adcf9a109825e9f08",
+     "hash": "379778d21aefa93e20b5abc25409ac39af3babfa2f392708b1db94457e862168"
+    },
+    {
+     "v": 1,
+     "seq": 19,
+     "problem_id": "p1",
+     "ts": 602019,
+     "actor": {
+      "kind": "watchdog",
+      "id": "wd"
+     },
+     "kind": "expire_lease",
+     "body": {
+      "lease": "l_18"
+     },
+     "idem_key": "k18",
+     "prev_hash": "379778d21aefa93e20b5abc25409ac39af3babfa2f392708b1db94457e862168",
+     "hash": "c8914ee11c32651af6bbc5dcab4c5ae36ce2a3f5957ccf5ce20eaf7f234f6c4b"
+    },
+    {
+     "v": 1,
+     "seq": 20,
+     "problem_id": "p1",
+     "ts": 602020,
+     "actor": {
+      "kind": "sinan",
+      "id": "sn1"
+     },
+     "kind": "lease",
+     "body": {
+      "kind": "solve",
+      "holder": "sn1",
+      "reserve": {
+       "usd_milli": 1000,
+       "wall_s": 600
+      },
+      "ttl_s": 600,
+      "attempt": 5
+     },
+     "idem_key": "k19",
+     "prev_hash": "c8914ee11c32651af6bbc5dcab4c5ae36ce2a3f5957ccf5ce20eaf7f234f6c4b",
+     "hash": "cd8bb45f8652571bd6f044dc41aec2ac5ed81c974110b8dd816b4014aa142868"
+    },
+    {
+     "v": 1,
+     "seq": 21,
+     "problem_id": "p1",
+     "ts": 36001003,
+     "actor": {
+      "kind": "watchdog",
+      "id": "wd"
+     },
+     "kind": "budget_mark",
+     "body": {
+      "mark": 100,
+      "axis": "wall_s"
+     },
+     "idem_key": "k20",
+     "prev_hash": "cd8bb45f8652571bd6f044dc41aec2ac5ed81c974110b8dd816b4014aa142868",
+     "hash": "775c5279986a5c571ce405b799c56a0c693c15100066689a14e22a3d2b753d78"
+    },
+    {
+     "v": 1,
+     "seq": 22,
+     "problem_id": "p1",
+     "ts": 36001004,
+     "actor": {
+      "kind": "adapter",
+      "id": "ad1",
+      "role": "solve",
+      "session": "l_20"
+     },
+     "kind": "release",
+     "body": {
+      "lease": "l_20",
+      "outcome": "done"
+     },
+     "idem_key": "k21",
+     "prev_hash": "775c5279986a5c571ce405b799c56a0c693c15100066689a14e22a3d2b753d78",
+     "hash": "74c287e6fe6e9a328f731e29ddd1ca9c5da64a76b737d1261fe6f71ed244c696"
+    },
+    {
+     "v": 1,
+     "seq": 23,
+     "problem_id": "p1",
+     "ts": 36001005,
+     "actor": {
+      "kind": "human",
+      "id": "cz"
+     },
+     "kind": "follow_up",
+     "body": {
+      "text": "接着做",
+      "seen": {
+       "seq": 22
+      },
+      "resume": "exhausted"
+     },
+     "idem_key": "k22",
+     "prev_hash": "74c287e6fe6e9a328f731e29ddd1ca9c5da64a76b737d1261fe6f71ed244c696",
+     "hash": "b9c2cc976f828fffc52f8d04205ae73c46f1d1a60cf2df431be9aa947084ebc6"
+    },
+    {
+     "v": 1,
+     "seq": 24,
+     "problem_id": "p1",
+     "ts": 36001006,
+     "actor": {
+      "kind": "sinan",
+      "id": "sn1"
+     },
+     "kind": "lease",
+     "body": {
+      "kind": "solve",
+      "holder": "sn1",
+      "reserve": {
+       "usd_milli": 1000,
+       "wall_s": 600
+      },
+      "ttl_s": 600,
+      "attempt": 6
+     },
+     "idem_key": "k23",
+     "prev_hash": "b9c2cc976f828fffc52f8d04205ae73c46f1d1a60cf2df431be9aa947084ebc6",
+     "hash": "768c17b42fc86504b1b70e938456961ef82f55769e33265f70c44937ecba42d7"
+    },
+    {
+     "v": 1,
+     "seq": 25,
+     "problem_id": "p1",
+     "ts": 36001007,
+     "actor": {
+      "kind": "adapter",
+      "id": "ad1",
+      "role": "solve",
+      "session": "l_24"
+     },
+     "kind": "register_artifact",
+     "body": {
+      "hash": "a7c9985d46ca5719357525cc365641e45d6882fb66949d4c08989883f8148c8b",
+      "size": 10,
+      "media_type": "text/plain",
+      "class": "authored",
+      "parents": [],
+      "producer": {
+       "actor": "ad1",
+       "session": "l_24"
+      }
+     },
+     "idem_key": "k24",
+     "prev_hash": "768c17b42fc86504b1b70e938456961ef82f55769e33265f70c44937ecba42d7",
+     "hash": "e5d5427a871724de60bb4bcfceca8752aa86619eba449e8e22f139125846eb0f"
+    },
+    {
+     "v": 1,
+     "seq": 26,
+     "problem_id": "p1",
+     "ts": 36001008,
+     "actor": {
+      "kind": "adapter",
+      "id": "ad1",
+      "role": "solve",
+      "session": "l_24"
+     },
+     "kind": "deliver",
+     "body": {
+      "outcome": "partial",
+      "lease": "l_24",
+      "answer": "a_25",
+      "claims": [],
+      "self_check": [],
+      "unverified": [],
+      "needs": []
+     },
+     "idem_key": "k25",
+     "prev_hash": "e5d5427a871724de60bb4bcfceca8752aa86619eba449e8e22f139125846eb0f",
+     "hash": "6ba08f0356d0e0019012a156707d7c355c3d01788874591b38db6666ecd90eff"
+    },
+    {
+     "v": 1,
+     "seq": 27,
+     "problem_id": "p1",
+     "ts": 36001009,
+     "actor": {
+      "kind": "adapter",
+      "id": "ad1",
+      "role": "solve",
+      "session": "l_24"
+     },
+     "kind": "release",
+     "body": {
+      "lease": "l_24",
+      "outcome": "done"
+     },
+     "idem_key": "k26",
+     "prev_hash": "6ba08f0356d0e0019012a156707d7c355c3d01788874591b38db6666ecd90eff",
+     "hash": "c790e325e7dbca7cf2cb949cb5eef06258d2e57a0f2468d2957dc98758ef4f7d"
+    },
+    {
+     "v": 1,
+     "seq": 28,
+     "problem_id": "p1",
+     "ts": 36001010,
+     "actor": {
+      "kind": "human",
+      "id": "cz"
+     },
+     "kind": "follow_up",
+     "body": {
+      "text": "接着做",
+      "seen": {
+       "seq": 27
+      },
+      "after_delivery": "d_26"
+     },
+     "idem_key": "k27",
+     "prev_hash": "c790e325e7dbca7cf2cb949cb5eef06258d2e57a0f2468d2957dc98758ef4f7d",
+     "hash": "6498d4bb54e63030d676382e665455c61c3ca028a952941f78c3123ffb2c8ef0"
+    },
+    {
+     "v": 1,
+     "seq": 29,
+     "problem_id": "p1",
+     "ts": 36001011,
+     "actor": {
+      "kind": "sinan",
+      "id": "sn1"
+     },
+     "kind": "lease",
+     "body": {
+      "kind": "solve",
+      "holder": "sn1",
+      "reserve": {
+       "usd_milli": 1000,
+       "wall_s": 600
+      },
+      "ttl_s": 600,
+      "attempt": 7
+     },
+     "idem_key": "k28",
+     "prev_hash": "6498d4bb54e63030d676382e665455c61c3ca028a952941f78c3123ffb2c8ef0",
+     "hash": "da887a5a3c0a64247f87ad2369edac39e730b4539c8c30e81caf3abc523025ee"
+    },
+    {
+     "v": 1,
+     "seq": 30,
+     "problem_id": "p1",
+     "ts": 36001012,
+     "actor": {
+      "kind": "adapter",
+      "id": "ad1",
+      "role": "solve",
+      "session": "l_29"
+     },
+     "kind": "register_artifact",
+     "body": {
+      "hash": "a7c9985d46ca5719357525cc365641e45d6882fb66949d4c08989883f8148c8b",
+      "size": 10,
+      "media_type": "text/plain",
+      "class": "authored",
+      "parents": [],
+      "producer": {
+       "actor": "ad1",
+       "session": "l_29"
+      }
+     },
+     "idem_key": "k29",
+     "prev_hash": "da887a5a3c0a64247f87ad2369edac39e730b4539c8c30e81caf3abc523025ee",
+     "hash": "2468fb1199381184f5cd924a286a0d40ff0fb4e2dc498e2a34df20251d4c3207"
+    },
+    {
+     "v": 1,
+     "seq": 31,
+     "problem_id": "p1",
+     "ts": 36001013,
+     "actor": {
+      "kind": "adapter",
+      "id": "ad1",
+      "role": "solve",
+      "session": "l_29"
+     },
+     "kind": "deliver",
+     "body": {
+      "outcome": "blocked",
+      "lease": "l_29",
+      "answer": "a_30",
+      "claims": [],
+      "self_check": [],
+      "unverified": [],
+      "needs": [
+       "一个只读账号"
+      ]
+     },
+     "idem_key": "k30",
+     "prev_hash": "2468fb1199381184f5cd924a286a0d40ff0fb4e2dc498e2a34df20251d4c3207",
+     "hash": "078697290fcab317dfe1395c7490c285465512f0fecdb1d716834336c6e2380e"
+    },
+    {
+     "v": 1,
+     "seq": 32,
+     "problem_id": "p1",
+     "ts": 36001014,
+     "actor": {
+      "kind": "adapter",
+      "id": "ad1",
+      "role": "solve",
+      "session": "l_29"
+     },
+     "kind": "release",
+     "body": {
+      "lease": "l_29",
+      "outcome": "done"
+     },
+     "idem_key": "k31",
+     "prev_hash": "078697290fcab317dfe1395c7490c285465512f0fecdb1d716834336c6e2380e",
+     "hash": "2bc5ac7527940a05165ce465580963b907d58d372bcb20bd7dba59105aee9779"
+    }
+   ]
+  },
+  {
+   "pid": "p1",
+   "events": [
+    {
+     "v": 1,
+     "seq": 1,
+     "problem_id": "p1",
+     "ts": 1001,
+     "actor": {
+      "kind": "human",
+      "id": "cz"
+     },
+     "kind": "register_artifact",
+     "body": {
+      "hash": "2ae116bec9710bae5a25670d6c6c903bca7c210674dfd9d9ab79e1c64d8a25b8",
+      "size": 12,
+      "media_type": "text/plain",
+      "class": "input",
+      "parents": [],
+      "producer": {
+       "actor": "cz"
+      }
+     },
+     "idem_key": "k0",
+     "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+     "hash": "a417fe05129a25eb687d0b4e64785af03dee88bbd69fd10a5739f186dd5a432c"
+    },
+    {
+     "v": 1,
+     "seq": 2,
+     "problem_id": "p1",
+     "ts": 1002,
+     "actor": {
+      "kind": "human",
+      "id": "cz"
+     },
+     "kind": "open_problem",
+     "body": {
+      "title": "t",
+      "origin": {
+       "statement_ref": "a_1",
+       "materials": []
+      },
+      "goal": {
+       "statement": "帮我查清楚 X",
+       "accept": "open",
+       "authority": "self"
+      },
+      "scope": [
+       {
+        "resource": "workspace",
+        "pattern": "",
+        "actions": [
+         "read",
+         "write"
+        ],
+        "risk": "r0"
+       }
+      ],
+      "budget": {
+       "usd_milli": 5000,
+       "wall_s": 3600,
+       "verify_share": 0.2,
+       "bootstrap_share": 0.3,
+       "tokens": 10000
+      },
+      "env": {
+       "base": "basic",
+       "baseline_ref": "base@1"
+      },
+      "judges": [],
+      "judge_snapshot": {},
+      "profile": {
+       "info": "complete",
+       "judge": "none",
+       "reversibility": "r0"
+      },
+      "idle_close_s": 604800,
+      "exec_model": "continuous"
+     },
+     "idem_key": "k1",
+     "prev_hash": "a417fe05129a25eb687d0b4e64785af03dee88bbd69fd10a5739f186dd5a432c",
+     "hash": "3374148db60a100c07d2b668f8021c2d9138e508b379a041f4dd2f0be4babb81"
+    },
+    {
+     "v": 1,
+     "seq": 3,
+     "problem_id": "p1",
+     "ts": 1003,
+     "actor": {
+      "kind": "sinan",
+      "id": "sn1"
+     },
+     "kind": "lease",
+     "body": {
+      "kind": "solve",
+      "holder": "sn1",
+      "reserve": {
+       "usd_milli": 1000,
+       "wall_s": 600
+      },
+      "ttl_s": 600,
+      "attempt": 1
+     },
+     "idem_key": "k2",
+     "prev_hash": "3374148db60a100c07d2b668f8021c2d9138e508b379a041f4dd2f0be4babb81",
+     "hash": "43c5f9a70cca96d278a912185a19129a3addb84bfbba5dbd0bddabb8d2fb3bac"
+    },
+    {
+     "v": 1,
+     "seq": 4,
+     "problem_id": "p1",
+     "ts": 1004,
+     "actor": {
+      "kind": "adapter",
+      "id": "ad1",
+      "session": "l_3",
+      "role": "solve"
+     },
+     "kind": "cost",
+     "body": {
+      "task_id": "l_3",
+      "source": "proxy",
+      "tokens_in": 9500,
+      "tokens_cached": 0,
+      "tokens_out": 0,
+      "usd_milli": 1,
+      "wall_s": 1,
+      "price_table": "t",
+      "model": "m"
+     },
+     "idem_key": "k3",
+     "prev_hash": "43c5f9a70cca96d278a912185a19129a3addb84bfbba5dbd0bddabb8d2fb3bac",
+     "hash": "747574e3d7539097b9ffa96d1887fd2d8aee1b60206c6a7c6727348dea395d09"
+    },
+    {
+     "v": 1,
+     "seq": 5,
+     "problem_id": "p1",
+     "ts": 1005,
+     "actor": {
+      "kind": "adapter",
+      "id": "ad1",
+      "role": "solve",
+      "session": "l_3"
+     },
+     "kind": "release",
+     "body": {
+      "lease": "l_3",
+      "outcome": "done"
+     },
+     "idem_key": "k4",
+     "prev_hash": "747574e3d7539097b9ffa96d1887fd2d8aee1b60206c6a7c6727348dea395d09",
+     "hash": "b7c34656d413f0e4edb9c61174bed9b105ee6645560fbf73138633fead921b49"
+    },
+    {
+     "v": 1,
+     "seq": 6,
+     "problem_id": "p1",
+     "ts": 1006,
+     "actor": {
+      "kind": "human",
+      "id": "cz"
+     },
+     "kind": "follow_up",
+     "body": {
+      "text": "接着做",
+      "seen": {
+       "seq": 5
+      },
+      "resume": "exhausted",
+      "budget_add_tokens": 5000
+     },
+     "idem_key": "k5",
+     "prev_hash": "b7c34656d413f0e4edb9c61174bed9b105ee6645560fbf73138633fead921b49",
+     "hash": "37e7e583e2cc9d77b611a57ff78d6158b1467868c815d1edc6eac2d9975ec01c"
+    }
+   ],
+   "as": "p2"
+  }
+ ],
+ "steps": [
+  {
+   "pid": "p1",
+   "seq": 2,
+   "what": "开题，还没派会话",
+   "run": {
+    "state": "scheduling"
+   },
+   "human": []
+  },
+  {
+   "pid": "p1",
+   "seq": 3,
+   "what": "派了求解会话",
+   "run": {
+    "state": "working",
+    "lease": "l_3"
+   },
+   "human": []
+  },
+  {
+   "pid": "p1",
+   "seq": 4,
+   "what": "不等的求助",
+   "run": {
+    "state": "working",
+    "lease": "l_3"
+   },
+   "human": [
+    {
+     "kind": "human",
+     "target": "q_4",
+     "why": "asked"
+    }
+   ]
+  },
+  {
+   "pid": "p1",
+   "seq": 5,
+   "what": "要等的求助",
+   "run": {
+    "state": "asked",
+    "ask": "q_5"
+   },
+   "human": [
+    {
+     "kind": "human",
+     "target": "q_4",
+     "why": "asked"
+    },
+    {
+     "kind": "human",
+     "target": "q_5",
+     "why": "asked",
+     "wait": true
+    }
+   ]
+  },
+  {
+   "pid": "p1",
+   "seq": 6,
+   "what": "两条一起答了",
+   "run": {
+    "state": "working",
+    "lease": "l_3"
+   },
+   "human": []
+  },
+  {
+   "pid": "p1",
+   "seq": 7,
+   "what": "有申请等你批",
+   "run": {
+    "state": "working",
+    "lease": "l_3",
+    "requests_pending": 1
+   },
+   "human": [
+    {
+     "kind": "human",
+     "target": "r_7",
+     "why": "scope_request"
+    }
+   ]
+  },
+  {
+   "pid": "p1",
+   "seq": 8,
+   "what": "批了",
+   "run": {
+    "state": "working",
+    "lease": "l_3"
+   },
+   "human": []
+  },
+  {
+   "pid": "p1",
+   "seq": 9,
+   "what": "钱快用完，会话还在",
+   "run": {
+    "state": "working",
+    "lease": "l_3"
+   },
+   "human": []
+  },
+  {
+   "pid": "p1",
+   "seq": 10,
+   "what": "预算用完",
+   "run": {
+    "state": "exhausted",
+    "axis": "usd_milli"
+   },
+   "human": [
+    {
+     "kind": "human",
+     "target": "p1",
+     "why": "exhausted",
+     "axis": "usd_milli"
+    }
+   ]
+  },
+  {
+   "pid": "p1",
+   "seq": 11,
+   "what": "追加预算继续",
+   "run": {
+    "state": "scheduling"
+   },
+   "human": []
+  },
+  {
+   "pid": "p1",
+   "seq": 13,
+   "what": "叫停，会话在收尾",
+   "run": {
+    "state": "halted",
+    "seq": 13
+   },
+   "human": []
+  },
+  {
+   "pid": "p1",
+   "seq": 14,
+   "what": "叫停，收完了",
+   "run": {
+    "state": "halted",
+    "seq": 13
+   },
+   "human": [
+    {
+     "kind": "human",
+     "target": "p1",
+     "why": "halted"
+    }
+   ]
+  },
+  {
+   "pid": "p1",
+   "seq": 15,
+   "what": "继续",
+   "run": {
+    "state": "scheduling"
+   },
+   "human": []
+  },
+  {
+   "pid": "p1",
+   "seq": 17,
+   "what": "一次故障",
+   "run": {
+    "state": "retrying",
+    "fails": 1
+   },
+   "human": []
+  },
+  {
+   "pid": "p1",
+   "seq": 19,
+   "what": "两次故障",
+   "run": {
+    "state": "retrying",
+    "fails": 2
+   },
+   "human": []
+  },
+  {
+   "pid": "p1",
+   "seq": 21,
+   "what": "到点了，会话还在",
+   "run": {
+    "state": "working",
+    "lease": "l_20"
+   },
+   "human": []
+  },
+  {
+   "pid": "p1",
+   "seq": 22,
+   "what": "时间用完",
+   "run": {
+    "state": "exhausted",
+    "axis": "wall_s"
+   },
+   "human": [
+    {
+     "kind": "human",
+     "target": "p1",
+     "why": "exhausted",
+     "axis": "wall_s"
+    }
+   ]
+  },
+  {
+   "pid": "p1",
+   "seq": 26,
+   "what": "交了一部分，会话还在",
+   "run": {
+    "state": "delivered",
+    "delivery": "d_26",
+    "outcome": "partial"
+   },
+   "human": [
+    {
+     "kind": "human",
+     "target": "p1",
+     "why": "delivered"
+    }
+   ]
+  },
+  {
+   "pid": "p1",
+   "seq": 27,
+   "what": "交了一部分",
+   "run": {
+    "state": "delivered",
+    "delivery": "d_26",
+    "outcome": "partial"
+   },
+   "human": [
+    {
+     "kind": "human",
+     "target": "p1",
+     "why": "delivered"
+    }
+   ]
+  },
+  {
+   "pid": "p1",
+   "seq": 28,
+   "what": "接着问",
+   "run": {
+    "state": "scheduling"
+   },
+   "human": []
+  },
+  {
+   "pid": "p1",
+   "seq": 32,
+   "what": "受阻了",
+   "run": {
+    "state": "delivered",
+    "delivery": "d_31",
+    "outcome": "blocked"
+   },
+   "human": [
+    {
+     "kind": "human",
+     "target": "p1",
+     "why": "blocked"
+    }
+   ]
+  },
+  {
+   "pid": "p2",
+   "seq": 5,
+   "what": "token 用完",
+   "run": {
+    "state": "exhausted",
+    "axis": "tokens"
+   },
+   "human": [
+    {
+     "kind": "human",
+     "target": "p1",
+     "why": "exhausted",
+     "axis": "tokens"
+    }
+   ]
+  },
+  {
+   "pid": "p2",
+   "seq": 6,
+   "what": "追加 token 继续",
+   "run": {
+    "state": "scheduling"
+   },
+   "human": []
+  }
+ ]
+}

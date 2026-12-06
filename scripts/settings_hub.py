@@ -38,7 +38,9 @@ from paoding_graph.contract import BadBody, GraphHttp, GraphService, MountError,
 
 KEY_NOTE = "密钥重启后失效，可用环境变量持久注入"  # 裁决附加 2：设置页常显
 CAP_KEYS = ("global_usd_milli", "open_usd_milli", "open_wall_s", "practice_usd_milli", "practice_wall_s")
-ROLES = ("draft", "bootstrap", "reason", "explore", "verify")
+ROLES = ("draft", "bootstrap", "reason", "explore", "verify", "solve")  # solve：开放道的求解会话（租约的 kind）
+# 后加的角色：这一项加进来之前写下的快照照旧有效、摘要不变，缺的那一项按 route_of 的规矩取
+LATE_ROLES = ("solve",)
 TIERS = ("strong", "mid", "light")
 RISKS = ("r0", "r1", "r2")
 SLOT_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
@@ -47,7 +49,7 @@ _SECRETISH = re.compile(r"(api_?key|secret|password|token)$", re.I)
 
 def defaults(*, endpoint: str = "", model: str = "", global_cap_usd_milli: int = 500_000) -> dict[str, Any]:
     """第一次启动时的设置：全局硬顶取今天写死的 500 美元；单题与练习的顶取占位值（与 qicao 的 DEFAULT_CAPS
-    同一组数，起草的默认预算与内核硬顶对得上），在设置页改。一个缺省模型档案，五个角色都指它，密钥槽 default。
+    同一组数，起草的默认预算与内核硬顶对得上），在设置页改。一个缺省模型档案，六个角色都指它，密钥槽 default。
     端点与模型 id 从 config.yaml 迁入（03 §7）。"""
     return {
         "caps": {
@@ -162,12 +164,16 @@ def validate(raw: object) -> dict[str, Any]:
     if not profiles:
         raise BadBody("models.profiles 至少一个档案")
     routes = models["routes"]
-    if not isinstance(routes, dict) or set(routes) != set(ROLES):
-        raise BadBody(f"models.routes 是 {list(ROLES)} 五个角色")
+    if not isinstance(routes, dict) or not set(ROLES) - set(LATE_ROLES) <= set(routes) <= set(ROLES):
+        raise BadBody(f"models.routes 是 {list(ROLES)} 六个角色（{'、'.join(LATE_ROLES)} 可缺）")
     for role in ROLES:
-        if routes[role] not in names:
+        if role in routes and routes[role] not in names:
             raise BadBody(f"models.routes.{role}={routes[role]!r} 不是已登记的档案")
-    out = {"caps": c, "risk": rules, "models": {"profiles": profiles, "routes": {r: routes[r] for r in ROLES}}}
+    out = {
+        "caps": c,
+        "risk": rules,
+        "models": {"profiles": profiles, "routes": {r: routes[r] for r in ROLES if r in routes}},
+    }
     if "grants" in raw:
         g = raw["grants"]
         if (
@@ -334,6 +340,17 @@ def budget_of(settings: dict[str, Any]) -> dict[str, Any]:
     return settings.get("budget") or dict(DEFAULT_BUDGET)
 
 
+def route_of(settings: dict[str, Any], role: str) -> str:
+    """角色 → 档案名。solve 可缺（加这一项之前写下的快照）：缺即 default 档案——第一次启动时按启动配置的端点与模型
+    建的那一个，通常就是加这一项之前求解会话实际用的；没有 default 档案时跟 reason 走。设置页存一次就写实了。"""
+    routes = settings["models"]["routes"]
+    if role in routes:
+        return str(routes[role])
+    if any(p["name"] == "default" for p in settings["models"]["profiles"]):
+        return "default"
+    return str(routes["reason"])
+
+
 def grants_of(settings: dict[str, Any]) -> dict[str, Any]:
     """设置里的 grants 节；缺省（旧快照）即运行时扩权关、练习道自动批准开。"""
     return settings.get("grants") or {"runtime": False, "auto": {"practice": True}}
@@ -411,7 +428,7 @@ class SettingsStore:
         """角色 → 模型档案（端点、模型 id、密钥槽）。override 是任务级覆盖：只能选已登记档案，不能填端点或密钥。"""
         if role not in ROLES:
             raise KeyError(f"没有角色 {role!r}")
-        name = override or self.settings["models"]["routes"][role]
+        name = override or route_of(self.settings, role)
         p = self.profile(name)
         if p is None:
             raise KeyError(f"没有模型档案 {name!r}：任务级只能从已登记档案里选")

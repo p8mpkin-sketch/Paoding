@@ -19,7 +19,11 @@ from typing import Any
 
 from paoding_executor.contract import WAIT_MAX_S
 
-FILE_TOOLS = ("Read", "Write", "Edit", "Glob", "Grep")  # 文件读写与检索；不含任何命令执行工具
+# 文件工具：照 CLI 实际给的写。--bare 设 CLAUDE_CODE_SIMPLE=1，自带工具只剩 Bash、Read、Edit 三样，--tools 只在
+# 这三样里筛，--restricted 再去掉 Bash：写成 Read,Write,Edit,Glob,Grep 时模型实际只有 Read、Edit，调 Write
+# 得到“No such tool available”（cz 2026-12-06 真机看到；2.1.337 上用假上游录请求核过）。保留 --bare（cz 定的）：
+# 新建文件用 Edit（old_string 留空），找文件、搜内容用 exec。会话起来时核对 CLI 报的工具清单（session.py）
+FILE_TOOLS = ("Read", "Edit")
 PROXY_TOOLS = ("exec", "submit", "show")  # 开放道的 solve 用 exec、show、deliver（session.py 按角色给）
 MCP_NAME = "paoding"
 CLOSING_PROMPT = (
@@ -88,7 +92,7 @@ class CliBinding:
             "--output-format",
             "stream-json",
             "--verbose",
-            "--bare",  # 2 可复现启动，鉴权只认 API 密钥
+            "--bare",  # 2 可复现启动，鉴权只认 API 密钥；自带工具随之只剩 Bash、Read、Edit（见 FILE_TOOLS）
             "--tools",
             ",".join(FILE_TOOLS),  # 3 去掉命令执行能力
             "--restricted",

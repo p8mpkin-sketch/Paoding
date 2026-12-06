@@ -11,9 +11,10 @@ import { createHash } from "node:crypto";
 import type {
   AcceptanceItem, AcceptCheck, AcceptRecord, ApprovalDisplay, Authority, ApprovalFields, ArtifactClass, ArtifactView, Badge, BudgetResponse, Budget, CardKind, Catalog, Event,
   ExecRecord, ExtensionFields, FactNode, GroundBrief, ScopeCardFields, ScopeDisplay, GraphView, HintNode, HintTrace, IntentNode, IntentState, JudgeEntry, KnowledgeRef, LeaseRow, Level,
-  OpResult, Predicate, ProblemInput, ProblemItem, Profile, ProposalResponse, RegisterName, Risk, ScopeRule, StatusView,
+  OpResult, Predicate, ProblemInput, ProblemItem, Profile, ProposalResponse, RegisterName, Risk, RunClock, RunState, ScopeRule, StatusView,
   Tagged, Terminal, WorkItem,
 } from "../src/api/types";
+import type { Backoff } from "../src/api/run-types";
 import { activityDemo, demoScript, reviewActivityDemo, staticScripts, type Script } from "./scenario";
 import { kaitiDraft, kaitiExtract, platformRoute } from "./kaiti";
 import { analysesMock } from "./analyses";
@@ -42,7 +43,7 @@ const LEVEL_WORDS: Record<Level, string> = { E3: "判定通过", E3d: "相符", 
 const REGISTER: Record<string, RegisterName> = {
   "artifact:exec": "证据", "artifact:judge": "证据", "artifact:input": "证据", "artifact:authored": "叙述", "artifact:knowledge": "人",
   title: "叙述", summary: "叙述", hint: "人", human_reason: "人", statement: "人", estimate: "估",
-  delivery: "叙述", follow_up: "人", review: "叙述",
+  delivery: "叙述", follow_up: "人", review: "叙述", ask: "叙述",
 };
 const tag = <T>(src: string, value: T): Tagged<T> => ({ src, register: REGISTER[src], value });
 
@@ -65,8 +66,10 @@ export const TEMPLATES: Catalog = { items: [{ name: "service-practice", hash: sh
 type Art = { id: string; problem_id: string; hash: string; size: number; media_type: string; class: ArtifactClass; parents: string[]; producer: { actor: string; session?: string }; exec?: ExecRecord; knowledge?: KnowledgeRef };
 type Fact = { id: string; seq: number; session?: string; title: string; summary: string; claim_type: "observation" | "inference"; check?: { judge_id: string; spec_ref?: string; expect?: Record<string, unknown>; sealed?: { vault: string; digest: string }[] }; premises: string[]; grounds: string[] };
 type Intent = { id: string; seq: number; session?: string; abandoned_seq?: number; title: string; summary: string; premises: string[]; risk: Risk; budget: Budget; done?: Fact["check"] & { max_attempts: number }; needs_scope?: ScopeRule[]; expected_gain?: number; rollback?: { text: string } };
-type Hint = { id: string; seq: number; ts: number; author: string; text: string; about?: string; closed_seq?: number };
-type Lease = { id: string; kind: string; target?: string; holder: string; reserve: Budget; issued_seq: number; expires_at: number; ended_seq?: number; outcome?: string };
+type Hint = { id: string; seq: number; ts: number; author: string; text: string; about?: string; closed_seq?: number; answers?: string[] };
+type Lease = { id: string; kind: string; target?: string; holder: string; reserve: Budget; issued_seq: number; issued_ts: number; expires_at: number; ended_seq?: number; ended_ts?: number; outcome?: string; why?: string };
+/** 做完模型的求助（体质修炼 006-5）：与图服务 reducer/ask.py 同形。 */
+type MockAsk = { id: string; seq: number; ts: number; lease: string; question: string; tried: string[]; needs: string[]; wait: boolean; answered?: { hint: string; seq: number; ts: number } };
 type Req = { id: string; seq: number; target: string; judge_id: string; candidate?: string; verdict_seq?: number };
 type Verdict = { seq: number; request: string; target: string; result: "pass" | "fail" | "inconclusive"; evidence: string[]; judge: string; version: string; grade: Predicate["grade"]; candidate?: string };
 /** 运行时扩权的申请（runtime-grants §4.1）；风险已由“图服务”查表填好，riskRows 是命中的行号（从 1 起）。 */
@@ -78,7 +81,9 @@ type ScopeReq = {
 type Problem = ProblemInput & { profile: Profile; derived_profile: Profile; opened_seq: number; opened_ts: number; closed_seq?: number; closed_ts?: number; terminal?: Terminal;
   shelf?: { state: "active" | "archived" | "trash"; seq: number; ts: number }; pinned?: boolean; renamed?: { seq: number; from: string }[];
   /** 执行模型：真图服务开题时由设置抄入事件；假服务里只有测试直接写进开题事件的任务带它。 */
-  exec_model?: "continuous" };
+  exec_model?: "continuous";
+  /** 时限（external-verdict §5.6）：从平台导入的题带；假服务里只有测试直接写进开题事件的任务带它。 */
+  deadline?: { source: "local" | "external"; at?: number } };
 // 整理（curate，v5 第三期软删）：与 graph/reducer/curate.py 同规则
 const TRASH_MS = 30 * 86_400_000;
 const trashUntil = (p: Problem) => (p.shelf?.state === "trash" ? p.shelf.ts + TRASH_MS : null);
@@ -90,20 +95,22 @@ type State = {
   leases: Map<string, Lease>; requests: Map<string, Req>; verdicts: Verdict[];
   decisions: Map<string, { decision: "approve" | "deny"; by: string; seq: number; reason: string }>;
   costs: { kind: string; lease: string; model?: string; usd_milli: number; tokens: number; wall_s: number }[];
-  capAdd: number; marks: { pct: number; seq: number }[]; extendedSeq: number;
+  capAdd: number; tokensAdd: number; marks: { pct: number; seq: number }[]; extendedSeq: number;
   scopeReqs: Map<string, ScopeReq>;
   acceptLog: AcceptRecord[]; accepted: boolean;
   /** 开放道（open-lane §3.4–§3.5；地图 v0.9 §3.2 ③ 草案）：与图服务同形 */
   deliveries: { id: string; seq: number; lease: string; outcome: "answered" | "partial" | "blocked"; answer?: string; claims: { text: string; refs: string[] }[]; self_check: { what: string; result: "pass" | "fail" | "skipped"; refs: string[]; item?: string }[]; unverified: string[]; needs: string[]; review?: MockReview }[];
-  followUps: { id: string; seq: number; text: string; after_delivery: string | null }[];
+  followUps: { id: string; seq: number; ts: number; text: string; after_delivery: string | null; resume?: "exhausted" | "halted" }[];
   halted: { seq: number } | null; feedback: "adopted" | "rejected" | "none" | null;
+  /** 做完模型（体质修炼 006）：求助与墙钟到点的标记 */
+  asks: MockAsk[]; limits: { seq: number; ts: number; axis: "wall_s" }[];
 };
 
 function project(events: Event[], pid: string, asOf: number): State {
   const s: State = {
     seq: asOf, now: 0, overrides: [], artifacts: new Map(), facts: new Map(), intents: new Map(), hints: new Map(), leases: new Map(),
-    requests: new Map(), verdicts: [], decisions: new Map(), costs: [], capAdd: 0, marks: [], extendedSeq: 0, scopeReqs: new Map(),
-    acceptLog: [], accepted: false, deliveries: [], followUps: [], halted: null, feedback: null,
+    requests: new Map(), verdicts: [], decisions: new Map(), costs: [], capAdd: 0, tokensAdd: 0, marks: [], extendedSeq: 0, scopeReqs: new Map(),
+    acceptLog: [], accepted: false, deliveries: [], followUps: [], halted: null, feedback: null, asks: [], limits: [],
   };
   for (const ev of events) {
     if (ev.seq > asOf) break;
@@ -118,10 +125,15 @@ function project(events: Event[], pid: string, asOf: number): State {
       case "abandon_intent": { const i = s.intents.get(b.intent); if (i) i.abandoned_seq = ev.seq; break; }
       case "hint":
         if ("close" in b) { const h = s.hints.get(b.close); if (h) h.closed_seq = ev.seq; }
-        else s.hints.set(`h_${ev.seq}`, { id: `h_${ev.seq}`, seq: ev.seq, ts: ev.ts, author: ev.actor.id, text: b.text, about: b.about });
+        else {
+          s.hints.set(`h_${ev.seq}`, { id: `h_${ev.seq}`, seq: ev.seq, ts: ev.ts, author: ev.actor.id, text: b.text, about: b.about, ...(b.answers ? { answers: b.answers } : {}) });
+          // 答复求助（体质修炼 006-5）：答了之后 /work 重新给 solve
+          for (const a of s.asks) if ((b.answers ?? []).includes(a.id)) a.answered = { hint: `h_${ev.seq}`, seq: ev.seq, ts: ev.ts };
+        }
         break;
-      case "lease": s.leases.set(`l_${ev.seq}`, { id: `l_${ev.seq}`, kind: b.kind, target: b.target, holder: b.holder, reserve: b.reserve, issued_seq: ev.seq, expires_at: ev.ts + b.ttl_s * 1000 }); break;
-      case "release": case "expire_lease": { const l = s.leases.get(b.lease); if (l) { l.ended_seq = ev.seq; l.outcome = b.outcome ?? "expired"; } break; }
+      case "ask": s.asks.push({ id: `q_${ev.seq}`, seq: ev.seq, ts: ev.ts, lease: b.lease ?? ev.actor.session ?? "", question: b.question, tried: b.tried ?? [], needs: b.needs ?? [], wait: !!b.wait }); break;
+      case "lease": s.leases.set(`l_${ev.seq}`, { id: `l_${ev.seq}`, kind: b.kind, target: b.target, holder: b.holder, reserve: b.reserve, issued_seq: ev.seq, issued_ts: ev.ts, expires_at: ev.ts + b.ttl_s * 1000 }); break;
+      case "release": case "expire_lease": { const l = s.leases.get(b.lease); if (l) { l.ended_seq = ev.seq; l.ended_ts = ev.ts; l.outcome = b.outcome ?? "expired"; if (b.why) l.why = b.why; } break; }
       case "request_judge": s.requests.set(`j_${ev.seq}`, { id: `j_${ev.seq}`, seq: ev.seq, target: b.target, judge_id: b.judge_id, candidate: b.candidate }); break;
       case "judge_verdict": {
         const r = s.requests.get(b.request);
@@ -130,7 +142,8 @@ function project(events: Event[], pid: string, asOf: number): State {
       }
       case "approve": s.decisions.set(b.intent, { decision: b.decision, by: ev.actor.id, seq: ev.seq, reason: b.reason ?? "" }); break;
       case "cost": s.costs.push({ kind: s.leases.get(b.task_id)?.kind ?? "other", lease: b.task_id, ...(b.model ? { model: b.model } : {}), usd_milli: b.usd_milli, tokens: b.tokens_in + (b.tokens_cached ?? 0) + b.tokens_out, wall_s: b.wall_s }); break;
-      case "budget_mark": s.marks.push({ pct: b.mark, seq: ev.seq }); break;
+      // 墙钟到点的标记（体质修炼 006-3）不进 50%、80% 的复盘线，单记一条
+      case "budget_mark": if (b.axis === "wall_s") s.limits.push({ seq: ev.seq, ts: ev.ts, axis: "wall_s" }); else s.marks.push({ pct: b.mark, seq: ev.seq }); break;
       case "budget_add": s.capAdd += b.usd_milli; break;
       case "extend": s.extendedSeq = ev.seq; break;
       case "profile_override": {
@@ -168,7 +181,12 @@ function project(events: Event[], pid: string, asOf: number): State {
       case "close_problem": if (s.problem) { s.problem.closed_seq = ev.seq; s.problem.closed_ts = ev.ts; s.problem.terminal = b.terminal; if (b.feedback) s.feedback = b.feedback; } break;
       case "deliver": s.deliveries.push({ id: `d_${ev.seq}`, seq: ev.seq, ...b }); break;
       case "review": { const d = s.deliveries.find((x) => x.id === b.delivery); if (d) d.review = { id: `rv_${ev.seq}`, seq: ev.seq, lease: ev.actor.session ?? "", claims: b.claims, reruns: b.reruns ?? [], counterexamples: b.counterexamples ?? [], summary: b.summary }; break; }
-      case "follow_up": s.followUps.push({ id: `u_${ev.seq}`, seq: ev.seq, text: b.text, after_delivery: s.deliveries.at(-1)?.id ?? null }); s.capAdd += b.budget_add_usd_milli ?? 0; break;
+      case "follow_up":
+        // 没有交付时的追问（体质修炼 006-3）带 resume、不带 after_delivery；剧本里的旧写法两样都不带，按最后一次交付算
+        s.followUps.push({ id: `u_${ev.seq}`, seq: ev.seq, ts: ev.ts, text: b.text, after_delivery: b.resume ? null : b.after_delivery ?? s.deliveries.at(-1)?.id ?? null, ...(b.resume ? { resume: b.resume } : {}) });
+        s.capAdd += b.budget_add_usd_milli ?? 0;
+        s.tokensAdd += b.budget_add_tokens ?? 0;
+        break;
       case "halt": s.halted = { seq: ev.seq }; break;
       case "curate":
         if (s.problem) {
@@ -246,7 +264,7 @@ function intentNode(s: State, i: Intent): IntentNode {
   };
 }
 
-const hintNode = (h: Hint): HintNode => ({ id: h.id, type: "hint", seq: h.seq, ts: h.ts, author: h.author, closed: h.closed_seq !== undefined, about: h.about ?? null, text: tag("hint", h.text) });
+const hintNode = (h: Hint): HintNode => ({ id: h.id, type: "hint", seq: h.seq, ts: h.ts, author: h.author, closed: h.closed_seq !== undefined, about: h.about ?? null, text: tag("hint", h.text), ...(h.answers ? { answers: h.answers } : {}) });
 const bySeq = <T extends { seq: number }>(m: Map<string, T>): T[] => [...m.values()].sort((a, b) => a.seq - b.seq);
 const zero = (): Budget => ({ usd_milli: 0, tokens: 0, wall_s: 0 });
 const closed = (s: State) => s.problem?.closed_seq !== undefined;
@@ -281,11 +299,101 @@ function acceptanceReady(s: State): number | null {
   return v && v.result === "pass" && v.seq > last ? v.seq : null;
 }
 
+// ---- 做完模型（体质修炼 006；17 §3.1、§4.6）：与图服务 work.run_state、_continuous_work、wall_used_ms 同一套判法 ----
+const RETRY_OUTCOMES = new Set(["failed", "expired"]);
+const continuous = (s: State) => s.problem?.exec_model === "continuous" && s.problem.goal.accept === "open";
+const lastFollowSeq = (s: State) => s.followUps.at(-1)?.seq ?? 0;
+const openRound = (s: State) => Math.max(s.problem!.opened_seq, lastFollowSeq(s));
+/** 叫停是否仍有效：叫停之后没有新的追问。 */
+const haltedNow = (s: State) => s.halted !== null && s.halted.seq > lastFollowSeq(s);
+/** 这一轮的求解租约、这一轮的交付、在途的那条求解租约（不限这一轮）。 */
+function roundOf(s: State) {
+  const start = openRound(s);
+  const every = [...s.leases.values()].filter((l) => l.kind === "solve").sort((a, b) => a.issued_seq - b.issued_seq);
+  return { solves: every.filter((l) => l.issued_seq > start), ds: s.deliveries.filter((d) => d.seq > start), busy: every.find((l) => l.ended_seq === undefined) ?? null };
+}
+const openAsks = (s: State) => { const start = openRound(s); return s.asks.filter((a) => a.seq > start && !a.answered); };
+const pendingScope = (s: State) => bySeq(s.scopeReqs).filter((r) => r.status === "pending" && !r.auto && !r.intent);
+/** 这一轮到了哪条界限：余量低于收尾保留（上限的一成）的金额或 token，或者这一轮里有墙钟到点的标记。 */
+function exhaustedAxis(s: State): "usd_milli" | "tokens" | "wall_s" | null {
+  const p = s.problem!;
+  const cap = p.budget.usd_milli + s.capAdd;
+  if (cap - s.costs.reduce((a, c) => a + c.usd_milli, 0) < Math.ceil(cap / 10)) return "usd_milli";
+  if (p.budget.tokens !== undefined) {
+    const tcap = p.budget.tokens + s.tokensAdd;
+    if (tcap - s.costs.reduce((a, c) => a + c.tokens, 0) < Math.ceil(tcap / 10)) return "tokens";
+  }
+  const start = openRound(s);
+  return s.limits.some((m) => m.seq > start) ? "wall_s" : null;
+}
+function runState(s: State): RunState | null {
+  if (!s.problem || closed(s) || !continuous(s)) return null;
+  const { solves, ds, busy } = roundOf(s);
+  const n = pendingScope(s).length;
+  const extra = n ? { requests_pending: n } : {};
+  const d = ds.at(-1);
+  if (d) return { state: "delivered", delivery: d.id, outcome: d.outcome, ...extra };
+  const axis = busy === null ? exhaustedAxis(s) : null;
+  if (axis !== null) return { state: "exhausted", axis, ...extra };
+  if (haltedNow(s)) return { state: "halted", seq: s.halted!.seq, ...extra };
+  const waits = openAsks(s).filter((a) => a.wait);
+  if (waits.length) return { state: "asked", ask: waits[0].id, ...extra };
+  if (busy) return { state: "working", lease: busy.id, ...extra };
+  let fails = 0;
+  for (const l of [...solves].reverse()) { if (!RETRY_OUTCOMES.has(l.outcome ?? "")) break; fails += 1; }
+  return fails ? { state: "retrying", fails, ...extra } : { state: "scheduling", ...extra };
+}
+type Span = [number, number];
+function merged(xs: Span[]): Span[] {
+  const out: Span[] = [];
+  for (const [a, b] of xs.filter((x) => x[1] > x[0]).sort((x, y) => x[0] - y[0] || x[1] - y[1])) {
+    const last = out.at(-1);
+    if (last && a <= last[1]) last[1] = Math.max(last[1], b); else out.push([a, b]);
+  }
+  return out;
+}
+/** spans 的并集里不落在 cuts 之内的总长。 */
+function minus(spans: Span[], cuts: Span[]): number {
+  const cut = merged(cuts);
+  return merged(spans).reduce((total, [a, b]) => total + (b - a) - cut.reduce((x, [c, d]) => x + Math.max(0, Math.min(b, d) - Math.max(a, c)), 0), 0);
+}
+/** 这一轮用掉的墙钟（毫秒）：从开题或最后一次追问算起，扣掉要等的求助等人的时段（其间会话还在途的部分照算）。 */
+function wallUsedMs(s: State, ts: number): number {
+  const p = s.problem!;
+  const t0 = s.followUps.at(-1)?.ts ?? p.opened_ts;
+  const start = openRound(s);
+  const waits: Span[] = s.asks.filter((a) => a.seq > start && a.wait).map((a) => [Math.max(t0, a.ts), Math.min(ts, a.answered?.ts ?? ts)]);
+  const busy: Span[] = [...s.leases.values()].filter((l) => l.kind === "solve").map((l) => [l.issued_ts, l.ended_ts ?? ts]);
+  return Math.max(0, ts - t0 - minus(waits, busy));
+}
+function runClock(s: State): RunClock {
+  const p = s.problem!;
+  const at = p.deadline?.at;
+  return { wall_used_s: Math.floor(wallUsedMs(s, s.now) / 1000), wall_cap_s: p.budget.wall_s, ...(at !== undefined ? { deadline_at: at, deadline_source: p.deadline!.source } : {}) };
+}
+/** 做完模型的 /work：每一种停都给人一条写明原因的项；scheduling 与 retrying 给 solve。 */
+function continuousWork(s: State, pid: string): WorkItem[] {
+  const rs = runState(s)!;
+  const items: WorkItem[] = [];
+  if (rs.state === "delivered") items.push({ kind: "human", target: pid, why: rs.outcome === "blocked" ? "blocked" : "delivered" });
+  else if (rs.state === "exhausted") items.push({ kind: "human", target: pid, why: "exhausted", axis: rs.axis });
+  else if (rs.state === "halted") { if (!roundOf(s).busy) items.push({ kind: "human", target: pid, why: "halted" }); }
+  else if (rs.state === "scheduling" || rs.state === "retrying") items.push({ kind: "solve" });
+  for (const a of openAsks(s)) items.push({ kind: "human", target: a.id, why: "asked", ...(a.wait ? { wait: true as const } : {}) });
+  for (const r of pendingScope(s)) items.push({ kind: "human", target: r.id, why: "scope_request" });
+  return items;
+}
+const askView = (a: MockAsk) => ({
+  id: a.id, seq: a.seq, ts: a.ts, lease: a.lease, question: tag("ask", a.question), tried: a.tried.map((x) => tag("ask", x)), needs: a.needs.map((x) => tag("ask", x)),
+  wait: a.wait, answered: a.answered ? { hint: a.answered.hint, seq: a.answered.seq } : null,
+});
+
 function work(s: State, pid: string): WorkItem[] {
   if (!s.problem || closed(s)) return [];
+  if (continuous(s)) return continuousWork(s, pid);
   const items: WorkItem[] = [];
   if (s.leases.size === 0) items.push({ kind: "bootstrap" });
-  if (s.problem.goal.accept === "open" && !s.halted && s.leases.size > 0 && ![...s.leases.values()].some((l) => l.ended_seq === undefined)) {
+  if (s.problem.goal.accept === "open" && !haltedNow(s) && s.leases.size > 0 && ![...s.leases.values()].some((l) => l.ended_seq === undefined)) {
     const last = s.deliveries.at(-1);
     if (!last || (s.followUps.at(-1)?.seq ?? 0) > last.seq) items.push({ kind: "solve" });
   }
@@ -347,7 +455,7 @@ function statusView(s: State, pid: string): Omit<StatusView, "as_of" | "head" | 
   const { spent_usd_milli: _s, cap_usd_milli: _c, closed_ts: _t, goal_level: _g, active: _a, human_todo: _h, wall: _w, authority: _au, shelf: _sh, pinned: _pn, trash_until: _tu, ...h } = head(s, pid);
   const leases: LeaseRow[] = bySeq(new Map([...s.leases].map(([k, l]) => [k, { ...l, seq: l.issued_seq }]))).map(({ seq: _q, ...l }) => ({ ...l, active: l.ended_seq === undefined }));
   return {
-    problem: { ...h, now_ts: s.now, derived_profile: p.derived_profile, profile_overrides: s.overrides, scope: p.scope, env: p.env, judges: [...p.judges].sort(), origin: p.origin, ...(p.prefs ? { prefs: p.prefs } : {}) },
+    problem: { ...h, now_ts: s.now, ...(p.exec_model ? { exec_model: p.exec_model } : {}), derived_profile: p.derived_profile, profile_overrides: s.overrides, scope: p.scope, env: p.env, judges: [...p.judges].sort(), origin: p.origin, ...(p.prefs ? { prefs: p.prefs } : {}) },
     goal: {
       statement: tag("statement", p.goal.statement), accept: p.goal.accept, predicate: predicate(s, "goal", p.goal.check ?? NO_CHECK, levelOf(s, "goal"), p.goal.max_attempts ?? null),
       ...(authorityOf(p.goal) !== "local" ? { authority: authorityOf(p.goal) } : {}),
@@ -361,14 +469,17 @@ function statusView(s: State, pid: string): Omit<StatusView, "as_of" | "head" | 
           unverified: d.unverified.map((x) => tag("delivery", x)), needs: d.needs.map((x) => tag("delivery", x)),
           ...(d.review ? { review: reviewView(d.review, brief) } : {}),
         })),
-        follow_ups: s.followUps.map((u) => ({ ...u, text: tag("follow_up", u.text) })),
-        ...(s.halted ? { halted: s.halted } : {}), ...(s.feedback ? { feedback: s.feedback } : {}),
+        follow_ups: s.followUps.map((u) => ({ id: u.id, seq: u.seq, text: tag("follow_up", u.text), after_delivery: u.after_delivery, ...(u.resume ? { resume: u.resume } : {}) })),
+        ...(haltedNow(s) ? { halted: s.halted! } : {}), ...(s.feedback ? { feedback: s.feedback } : {}),
+        ...(s.asks.length ? { asks: s.asks.map(askView) } : {}),
         self_checks: (p.goal.self_checks ?? []).map((c, k) => ({ ...c, id: `c${k + 1}` })),
       } : {}),
     },
     facts: bySeq(s.facts).map((f) => factNode(s, f)), intents: bySeq(s.intents).map((i) => intentNode(s, i)), hints: bySeq(s.hints).map(hintNode),
     leases, requests: bySeq(s.requests).map((r) => ({ id: r.id, seq: r.seq, target: r.target, judge_id: r.judge_id, candidate: r.candidate ?? null, verdict_seq: r.verdict_seq ?? null })),
     review: false, closeout: closeoutItems(s),
+    // 做完模型的题此刻的状态：没关的做完模型任务才有
+    ...((rs) => (rs ? { run: rs } : {}))(runState(s)),
   };
 }
 
@@ -397,11 +508,13 @@ function budgetView(s: State): Omit<BudgetResponse, "as_of" | "head" | "view_has
   for (const l of s.leases.values()) if (l.ended_seq === undefined && !closed(s)) add(reserved, l.reserve);
   const cap = p.budget.usd_milli + s.capAdd;
   return {
-    cap: { usd_milli: cap, wall_s: p.budget.wall_s }, spent, reserved, by_kind: by, verify_spent: verify, marks: s.marks.map((m) => m.pct),
+    cap: { usd_milli: cap, wall_s: p.budget.wall_s, ...(p.budget.tokens !== undefined ? { tokens: p.budget.tokens + s.tokensAdd } : {}) }, spent, reserved, by_kind: by, verify_spent: verify, marks: s.marks.map((m) => m.pct),
     percent: { spent: Math.floor((spent.usd_milli * 100) / cap), committed: Math.floor(((spent.usd_milli + reserved.usd_milli) * 100) / cap) },
     mark_lines: [50, 80], mark_seqs: s.marks.map((m) => m.seq), verify_share: p.budget.verify_share, bootstrap_share: p.budget.bootstrap_share,
     wall: { cap_s: p.budget.wall_s, elapsed_s: Math.max(0, Math.floor((s.now - p.opened_ts) / 1000)) }, review: false,
     by_lease: byLease(s),
+    // 状态条的钟：与状态视图的 run 同在同不在（内核放在账本里：状态视图的摘要随黄金日志冻结）
+    ...(runState(s) ? { run_clock: runClock(s) } : {}),
   };
 }
 
@@ -659,7 +772,18 @@ export function createMock(opts: { autoplayMs?: number } = {}) {
         if ("close" in b) { if (!s.hints.has(b.close)) throw new Rejected("unknown_ref", "Hint 不存在"); return { close: b.close }; }
         if (typeof b.text !== "string" || !b.text) throw new Rejected("schema_error", "text 必填");
         if (b.about && !s.facts.has(b.about) && !s.intents.has(b.about) && b.about !== "goal") throw new Rejected("unknown_ref", "about 所指节点不存在");
-        return b.about ? { text: b.text, about: b.about } : { text: b.text };
+        if ("answers" in b) {
+          // 答复求助（体质修炼 006-5；与图服务 reducer/intent.py 的 _v_hint 同规则）
+          const xs = b.answers as unknown;
+          if (!Array.isArray(xs) || !xs.length || new Set(xs).size !== xs.length) throw new Rejected("schema_error", "answers 是所答求助的编号，至少一个、不重复");
+          for (const a of xs) {
+            const q = s.asks.find((x) => x.id === a);
+            if (!q) throw new Rejected("unknown_ref", `本题没有求助 ${a}`);
+            if (q.answered) throw new Rejected("conflict", `求助 ${a} 已经答复过了`);
+          }
+          if (!String(b.text).trim()) throw new Rejected("schema_error", "答复求助要写内容");
+        }
+        return { text: b.text, ...(b.about ? { about: b.about } : {}), ...(b.answers ? { answers: b.answers } : {}) };
       case "approve": {
         const i = s.intents.get(b.intent);
         if (!i) throw new Rejected("unknown_ref", "Intent 不存在");
@@ -689,15 +813,33 @@ export function createMock(opts: { autoplayMs?: number } = {}) {
         if (!text || text.length > 2000) throw new Rejected("schema_error", "追问须非空、不超过 2000 字");
         const add = b.budget_add_usd_milli;
         if (add !== undefined && !(Number.isInteger(add) && add > 0)) throw new Rejected("schema_error", "追加预算为正整数");
+        // 做完模型的题停在“预算或时间用完”或“你叫停了”而没有交付时也能追问（体质修炼 006-3；与 reducer/deliver.py 同规则）
+        let resume: "exhausted" | "halted" | null = null;
+        const lastD = s.deliveries.at(-1)?.seq ?? -1;
+        if (continuous(s) && (lastD < 0 || lastFollowSeq(s) > lastD)) {
+          const rs = runState(s);
+          if (!rs || (rs.state !== "exhausted" && rs.state !== "halted")) throw new Rejected("conflict", lastD < 0 ? "还没有交付：在做的时候用 hint 补充一句" : "上一次追问还没有交付：等它交付之后再问，或用 hint 补充一句");
+          if (roundOf(s).busy) throw new Rejected("conflict", "在途的会话还在收尾：等它交出已有结果或结束之后再继续");
+          resume = rs.state;
+        }
         const cap = s.problem.budget.usd_milli + s.capAdd + (add ?? 0);
         const spent = s.costs.reduce((a, c) => a + c.usd_milli, 0);
         if (cap > settings.caps.open_usd_milli) throw new Rejected("over_budget", `追加后超过单题硬顶 $${(settings.caps.open_usd_milli / 1000).toFixed(2)}`);
         if (cap - spent < Math.ceil(cap / 10)) throw new Rejected("over_budget", "剩余预算不够再跑一轮：追问时请附追加预算");
-        return { text, ...(add ? { budget_add_usd_milli: add } : {}), seen: b.seen };
+        const addT = b.budget_add_tokens;
+        if (addT !== undefined) {
+          if (!continuous(s) || s.problem.budget.tokens === undefined) throw new Rejected("schema_error", "budget_add_tokens 只用于做完模型、开题时设了 token 上限的题");
+          if (!(Number.isInteger(addT) && addT > 0)) throw new Rejected("schema_error", "budget_add_tokens 是正整数");
+        }
+        if (continuous(s) && s.problem.budget.tokens !== undefined) {
+          const tcap = s.problem.budget.tokens + s.tokensAdd + (addT ?? 0);
+          if (tcap - s.costs.reduce((a, c) => a + c.tokens, 0) < Math.ceil(tcap / 10)) throw new Rejected("over_budget", "token 余量低于收尾保留：追问要附追加的 token（budget_add_tokens）");
+        }
+        return { text, seen: b.seen, ...(resume ? { resume } : {}), ...(add ? { budget_add_usd_milli: add } : {}), ...(addT ? { budget_add_tokens: addT } : {}) };
       }
       case "halt":
         if (s.problem.goal.accept !== "open") throw new Rejected("conflict", "叫停只用于开放道的任务");
-        if (s.halted) throw new Rejected("conflict", "已经叫停过了");
+        if (haltedNow(s)) throw new Rejected("conflict", "已经叫停过了");
         return b.reason ? { reason: String(b.reason) } : {};
       case "extend": if (!extensionPending(s)) throw new Rejected("schema_error", "续期门未触发"); return {};
       case "grant_scope": {
@@ -827,7 +969,7 @@ export function createMock(opts: { autoplayMs?: number } = {}) {
         { name: "default", endpoint: "", model: "main-1", family: "", tier: "strong", key_slot: "default" },
         { name: "light", endpoint: "", model: "light-1", family: "", tier: "light", key_slot: "default" },
       ],
-      routes: { draft: "default", bootstrap: "default", reason: "default", explore: "default", verify: "default" },
+      routes: { draft: "default", bootstrap: "default", reason: "default", explore: "default", verify: "default", solve: "default" },
     },
     grants: { runtime: true, auto: { practice: true } },
   };
@@ -1099,6 +1241,20 @@ export function createMock(opts: { autoplayMs?: number } = {}) {
     return err(404, "unknown_ref", `没有端点 ${path}`);
   }
 
+  // ---- 司南的故障退避：测试可以覆写（"error" 即端点读不到）；否则从“出了故障，正在重试”的状态推出一份确定的读数 ----
+  const backoffOverride = new Map<string, Backoff | null | "error">();
+  const retryAsked = new Set<string>();
+  function backoffOf(pid: string, s: State): Backoff | null {
+    const over = backoffOverride.get(pid);
+    if (over !== undefined && over !== "error") return over;
+    const rs = runState(s);
+    if (rs?.state !== "retrying") return null;
+    const last = roundOf(s).solves.at(-1)!;
+    const n = rs.fails!;
+    const wait = Math.min(300, 10 * 2 ** (n - 1));
+    return { retry: n, in_s: retryAsked.has(`${pid}:${last.id}`) ? 0 : wait, wait_s: wait, why: last.why ?? `会话以 ${last.outcome} 结束，一次工具调用都没有` };
+  }
+
   // ---- 方案分析（界面一期；回放引擎真跑的应答，见 mock/analyses.ts） ----
   const analysesRoute = analysesMock(() => clock);
 
@@ -1129,6 +1285,23 @@ export function createMock(opts: { autoplayMs?: number } = {}) {
       return r ? json(r.code, r.body) : notFound();
     }
 
+    if ((m = path.match(/^\/v1\/problems\/([^/]+)\/retry$/))) {
+      // 司南的故障退避（scripts/stack.py 的同名端点）：假后端没有司南，按“出了故障，正在重试”的状态给一份确定的读数
+      const pid = decodeURIComponent(m[1]);
+      const s = stateOf(pid);
+      if (!s.problem) return notFound(`没有题 ${pid}`);
+      const over = backoffOverride.get(pid);
+      if (over === "error") return err(503, "unavailable", "司南没有应答");
+      if (req.method === "GET") return json(200, { problem: pid, backoff: backoffOf(pid, s) });
+      if (req.method !== "POST") return err(405, "schema_error", `${path} 不支持 ${req.method}`);
+      const auth = req.headers?.authorization ?? "";
+      if (!auth.startsWith("Bearer ") || !auth.slice(7).trim()) return err(401, "forbidden_op", "写操作须带 Authorization: Bearer <令牌>");
+      if (auth.slice(7).trim() !== MOCK_TOKEN) return err(403, "forbidden_op", "未知令牌");
+      const b = backoffOf(pid, s);
+      if (!b) return err(409, "not_backing_off", "这道题没在故障退避，不用重试");
+      retryAsked.add(`${pid}:${roundOf(s).solves.at(-1)?.id ?? ""}`);
+      return json(200, { problem: pid, backoff: backoffOf(pid, s) });
+    }
     if (req.method !== "GET") {
       const auth = req.headers?.authorization ?? "";
       if (!auth.startsWith("Bearer ") || !auth.slice(7).trim()) return err(401, "forbidden_op", "写操作须带 Authorization: Bearer <令牌>");
@@ -1430,5 +1603,9 @@ export function createMock(opts: { autoplayMs?: number } = {}) {
     return () => subs.delete(sub);
   }
 
-  return { handle, subscribe, partsHash, step, append, putBlob, vault, eventsOf, pids, head: (pid: string) => eventsOf(pid).at(-1)?.seq ?? 0, globalHead: headSeq, demoPid: demo.pid };
+  return {
+    handle, subscribe, partsHash, step, append, putBlob, vault, eventsOf, pids, head: (pid: string) => eventsOf(pid).at(-1)?.seq ?? 0, globalHead: headSeq, demoPid: demo.pid,
+    /** 测试用：覆写某题的退避读数（null 即没在退避，"error" 即端点读不到）；undefined 恢复按状态推出。 */
+    setBackoff: (pid: string, v: Backoff | null | "error" | undefined) => { if (v === undefined) backoffOverride.delete(pid); else backoffOverride.set(pid, v); },
+  };
 }

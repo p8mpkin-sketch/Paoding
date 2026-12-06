@@ -91,7 +91,7 @@ def test_claim_done_registers_candidate_then_requests_judge(rig):
     (rig.cfg.root / lid / "workspace").mkdir(parents=True)
     rig.script(
         [
-            {"tool": "Write", "input": {"file_path": "answer.txt", "content": "42"}},
+            {"tool": "Edit", "input": {"file_path": "answer.txt", "old_string": "", "new_string": "42"}},
             sub({"op": "claim_done", "target": iid, "candidate_path": "answer.txt"}, final={"outcome": "found"}),
         ]
     )
@@ -196,7 +196,7 @@ def test_forged_observation_rejected(rig):
     }
     rig.script(
         [
-            {"tool": "Write", "input": {"file_path": "notes.txt", "content": "输出显示……"}},
+            {"tool": "Edit", "input": {"file_path": "notes.txt", "old_string": "", "new_string": "输出显示……"}},
             sub(
                 narrated,
                 obs("引用不存在", ["a_999"]),
@@ -219,7 +219,7 @@ def test_authored_as_ground_is_inadmissible(rig):
     lid = lease_bootstrap(rig.graph)
     rig.script(
         [
-            {"tool": "Write", "input": {"file_path": "c.txt", "content": "x"}},
+            {"tool": "Edit", "input": {"file_path": "c.txt", "old_string": "", "new_string": "x"}},
             sub({"op": "claim_done", "target": "goal", "candidate_path": "c.txt"}),
             sub(obs("拿候选当证据", ["$r1.candidate"]), final={"outcome": "nothing"}),
         ]
@@ -281,6 +281,81 @@ def test_no_command_tool_and_workspace_confined(rig, tmp_path):
     ]
     assert len(subs) == 2
     assert all(r["code"] == "schema_error" and "越出工作区" in r["detail"] for r in subs)
+
+
+def test_fake_cli_edit_behaves_like_the_real_one(rig):
+    """假 CLI 的 Edit 照真 CLI：old_string 留空且文件不在即新建，文件已在则拒；改的时候 old_string 须恰好出现一次，
+    没有或不止一处都拒、文件不动。真 CLI 在 --bare 下只给 Read、Edit，新建文件只能这样建（假 CLI 先学会，
+    评测台的假剧本才能先换过来）。"""
+
+    def edit(path, old, new):
+        return {"tool": "Edit", "input": {"file_path": path, "old_string": old, "new_string": new}}
+
+    lid = lease_bootstrap(rig.graph)
+    rig.script(
+        [
+            edit("PLAN.md", "", "1. 看配置：在做\n2. 在做\n"),
+            edit("PLAN.md", "", "盖掉"),
+            edit("PLAN.md", "在做", "已完成"),
+            edit("PLAN.md", "没有这句", "x"),
+            edit("PLAN.md", "看配置：在做", "看配置：已完成"),
+            edit("none.md", "a", "b"),
+            sub(final={"outcome": "nothing"}),
+        ]
+    )
+    rec = rig.run(lid)
+    res = tool_results(rec)
+    assert [r["is_error"] for r in res[:6]] == [False, True, True, True, False, True]
+    assert "already exists" in res[1]["content"] and "Found 2 matches" in res[2]["content"]
+    assert "not found" in res[3]["content"] and "does not exist" in res[5]["content"]
+    assert (rig.cfg.root / lid / "workspace" / "PLAN.md").read_text() == "1. 看配置：已完成\n2. 在做\n"
+    assert not (rig.cfg.root / lid / "workspace" / "none.md").exists()
+
+
+def test_file_tools_are_what_the_cli_really_offers_and_a_new_file_is_made_with_edit(rig):
+    """--bare 下 CLI 自带的文件工具只有 Read、Edit（backend.FILE_TOOLS 的来历）：调 Write 得“没有这个工具”，
+    新建文件用 Edit（old_string 留空）。CLI 报的工具清单与提示词说的一样，不记缺。
+    假 CLI 的 Edit 各种情形另见 test_fake_cli_edit_behaves_like_the_real_one。"""
+    from paoding_adapter import backend as be
+
+    lid = lease_bootstrap(rig.graph)
+    rig.script(
+        [
+            {"tool": "Write", "input": {"file_path": "PLAN.md", "content": "1. 看配置：在做\n"}},
+            {"tool": "Edit", "input": {"file_path": "PLAN.md", "old_string": "", "new_string": "1. 看配置：在做\n"}},
+            sub(final={"outcome": "nothing"}),
+        ]
+    )
+    rec = rig.run(lid)
+    [init] = [e for e in rec.events if e.get("subtype") == "init"]
+    assert be.FILE_TOOLS == ("Read", "Edit") and {"Read", "Edit"} <= set(init["tools"]) and "Write" not in init["tools"]
+    res = tool_results(rec)
+    assert res[0]["is_error"] and "No such tool available: Write" in res[0]["content"]
+    assert not res[1]["is_error"]
+    assert (rig.cfg.root / lid / "workspace" / "PLAN.md").read_text() == "1. 看配置：在做\n"
+    assert rec.tools_missing is None
+
+
+def test_a_tool_the_prompt_promises_but_the_cli_does_not_offer_is_logged_and_recorded(rig, caplog):
+    """CLI 起来时报的工具清单里少了提示词说有的（例如换了一版 CLI，参数的含义变了）：记一条警告，
+    会话记录里写明缺哪些。"""
+    from paoding_adapter import backend as be
+
+    class Narrow(be.CliBinding):
+        def command(self, plan):
+            argv, env = super().command(plan)
+            argv[argv.index("--tools") + 1] = "Read"
+            return argv, env
+
+    rig.cfg.binding = Narrow(program=be.fake_program())
+    lid = lease_bootstrap(rig.graph)
+    rig.script([sub(final={"outcome": "nothing"})])
+    with caplog.at_level(logging.WARNING, logger="adapter"):
+        rec = rig.run(lid)
+    assert rec.tools_missing == ["Edit"]
+    assert any("没有 ['Edit']" in r.getMessage() for r in caplog.records)
+    doc = json.loads(rig.blobs.get(rig.graph.state["artifacts"][rec.transcript_ref]["hash"]))
+    assert doc["tools_missing"] == ["Edit"]
 
 
 def test_reason_session_has_no_exec(rig):

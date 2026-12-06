@@ -320,6 +320,17 @@ export type RunState = {
   /** 等人批的访问申请数；可以与任何一种状态同时出现，没有时不带 */
   requests_pending?: number;
 };
+/** 做完模型的题的钟，取视图所在序号的事件时钟（不读本机时间）。用掉的墙钟与哮天犬判到点是同一个函数。 */
+export type RunClock = {
+  /** 这一轮用掉的墙钟（秒）：从开题或最后一次追问起，扣掉要等的求助等人的时段 */
+  wall_used_s: number;
+  /** 题的墙钟上限（秒）；每一轮都是这个数 */
+  wall_cap_s: number;
+  /** 时限的时刻（毫秒）；没有时限、或外部时限还没绑定的题不带 */
+  deadline_at?: number;
+  /** 时限从哪来：local 开题时给的，external 外部平台给的 */
+  deadline_source?: "local" | "external";
+};
 /** 求助（体质修炼 006-5）：不是交付，任务不结束。人用带 answers 的 hint 答复。 */
 export type Ask = {
   id: string;
@@ -430,6 +441,8 @@ export type BudgetResponse = Envelope & {
   review: boolean;
   /** 按会话的花费（地图 Q15）；各行之和等于 spent */
   by_lease?: LeaseCost[];
+  /** 顶部状态条要的钟（体质修炼 006 第十八节）；与状态视图的 run 同在同不在。不放状态视图：那里的摘要随黄金日志冻结（焚决 R1） */
+  run_clock?: RunClock;
 };
 export type ArtifactView = Envelope & {
   id: ArtifactId;
