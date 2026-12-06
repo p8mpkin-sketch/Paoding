@@ -17,6 +17,8 @@ executor:
   # continuous_base: full    # 做完模型的题开在哪个基础规格上，缺省 full（开题时记下镜像摘要）；写 basic 即撤回。镜像没建时先开在 basic
   # system_packages: true    # 任务级环境里装得了系统包（以管理员身份、带装包的几项能力）；false 即只许 pip，缺省 true
   # gateway_image: paoding-gateway:1  # 任务级执行环境的出口网关的镜像（python3 加 nft）：docker build -t paoding-gateway:1 - < executor/src/paoding_executor/gateway.Dockerfile
+  # companions: [pd-relay-8810]  # 伴随服务：部署登记的本机容器名（例如连评测台的中继）。题的规则写到它时按本机容器接进任务网络，
+  #                              # 它晚起、或被删了同名重建，巡查每轮接回去；登记不放行，照旧要有规则。缺省没有
 
 poll_s: 0.3                  # 司南与判官运行器的轮询间隔（秒）
 dog_interval_s: 1.0          # 哮天犬的巡查间隔（秒）

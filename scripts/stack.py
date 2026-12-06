@@ -132,6 +132,8 @@ from oplog import ctx, setup_logging  # noqa: E402,F401  （组装根的日志�
 
 # ---------- 配置 ----------
 
+_CONTAINER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")  # 容器服务认的容器名
+
 
 @dataclass
 class StackConfig:
@@ -160,6 +162,9 @@ class StackConfig:
     # 任务级执行环境里装得了系统包（17 §6.4，体质修炼 006-11）：执行容器以管理员身份、带装包要的几项能力运行。
     # 写 false 即撤回：能力全丢、只许 pip，只对之后建起来的环境起作用（executor.system_packages）
     env_system_packages: bool = True
+    # 伴随服务（executor.companions）：部署登记的本机容器名，例如连评测台的中继。题的规则里写到它时，任务级环境
+    # 按本机容器把它接进任务网络；它晚起、或被删了同名重建，巡查每轮把它接回去。登记不放行：照旧要有规则
+    companions: tuple = ()
     poll_s: float = 0.5  # 司南与判官的轮询间隔
     dog_interval_s: float = 2.0
     reclaim_grace_s: float = 60.0  # 租约结束后过这么久，才按租约标签回收它留下的沙箱（执行层 reclaim 的宽限）
@@ -237,6 +242,7 @@ class StackConfig:
                 if "system_packages" in ex
                 else {}
             ),
+            **({"companions": _companions(ex["companions"])} if "companions" in ex else {}),
             **{
                 k: raw[k]
                 for k in (
@@ -526,6 +532,7 @@ class Stack:
                 home / "taskenv",
                 **({"gateway_image": cfg.gateway_image} if cfg.gateway_image else {}),
                 system_packages=cfg.env_system_packages,
+                companions=cfg.companions,
             )
             if self.executor is not None
             else None
@@ -543,6 +550,7 @@ class Stack:
             self.kaiti.continuous_env = self.images.continuous_env
             self.images.continuous_env()
         self.packages_live = self.live
+        self._companions_check(cfg.companions)
 
         # Adapter：上游（假上游或真模型端点）→ 端点代理 → 工具端点 → 会话运行器
         real = cfg.backend == "real"
@@ -728,6 +736,20 @@ class Stack:
             return TaskState(closed_s=(now - self._close_ts[pid]) / 1000)
         since = waiting_since(st, pid)
         return TaskState(waiting_s=None if since is None else max(0.0, (now - since) / 1000))
+
+    def _companions_check(self, names: tuple) -> None:
+        """伴随服务启动时问一次：不在的在日志里说清楚。不在也照常起：它起来之后，巡查把它接进要它的任务网络。"""
+        if names and self.taskenvs is None:
+            log("executor").warning("登记了伴随服务 %s，这个部署却没有执行层（executor: none）：不起作用", list(names))
+            return
+        for name in names:
+            try:
+                p = subprocess.run(["docker", "inspect", "--type", "container", name], capture_output=True, timeout=10)
+                there = p.returncode == 0
+            except (OSError, subprocess.SubprocessError):
+                there = False
+            if not there:
+                log("executor").warning("伴随服务 %s 现在不在：题里连它的会话等它起来（巡查每轮会把它接上）", name)
 
     def _sweep(self) -> list[str]:
         """哮天犬的清扫钩子：原有的孤儿清扫（属主进程已死的），加上执行层的回收（启动失败的复查、按租约标签兜底），
@@ -1295,6 +1317,16 @@ def _base(v: Any) -> str:
     if not isinstance(v, str) or not v:
         raise ValueError(f"executor.continuous_base 是一个基础规格名（executor.bases 里登记的），不是 {v!r}")
     return v
+
+
+def _companions(v: Any) -> tuple:
+    """executor.companions：容器名的列表。名字照容器服务的规矩（字母数字打头，只有字母数字与 _ . -）；
+    不写端口、不写地址：放行哪个口由规则定，这里只说“这个名字是一台本机容器”。"""
+    if not isinstance(v, list) or not all(isinstance(x, str) and _CONTAINER.fullmatch(x) for x in v):
+        raise ValueError(f"executor.companions 是本机容器名的列表（例如 [pd-relay-8810]），不是 {v!r}")
+    if any(re.fullmatch(r"\d{1,3}(?:\.\d{1,3}){3}", x) for x in v):
+        raise ValueError(f"executor.companions 写容器名，不写地址：{v!r}")
+    return tuple(dict.fromkeys(x.lower() for x in v))
 
 
 def _flag(v: Any, name: str) -> bool:

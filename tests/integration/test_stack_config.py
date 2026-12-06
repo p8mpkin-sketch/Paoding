@@ -81,6 +81,18 @@ def test_system_packages_in_task_environments_is_on_unless_the_config_says_false
         StackConfig.load(tmp_path)
 
 
+def test_companions_are_a_list_of_local_container_names(tmp_path):
+    """executor.companions（伴随服务）：缺省没有；写本机容器名的列表，不分大小写、重复的只记一次。
+    不认单个名字、带端口的、地址、不是容器名的形状：放行哪个口由规则定，这里只说“这个名字是一台本机容器”。"""
+    assert StackConfig.load(tmp_path).companions == ()
+    (tmp_path / "config.yaml").write_text("executor:\n  companions: [pd-relay-8810, PD-Relay-8810, eval_hub.1]\n")
+    assert StackConfig.load(tmp_path).companions == ("pd-relay-8810", "eval_hub.1")
+    for bad in ("pd-relay-8810", "[pd-relay-8810:8810]", "[10.0.0.5]", "['-x']", "[3]", "[{name: x}]", "['']"):
+        (tmp_path / "config.yaml").write_text(f"executor:\n  companions: {bad}\n")
+        with pytest.raises(ValueError, match="executor.companions"):
+            StackConfig.load(tmp_path)
+
+
 def test_run_to_completion_tasks_open_on_full_unless_the_config_says_basic(tmp_path):
     """executor.continuous_base（变更表 006 第十七节）：缺省 full；写 basic 即撤回；只认 executor.bases 里登记的名字。
     executor.bases 逐项盖在缺省上：只写了 basic 的配置不会把 full 丢掉。"""
