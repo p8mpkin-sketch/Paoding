@@ -171,10 +171,33 @@ def test_money_and_duration_feed_budget_default():
         ("见《https://docs.lab/a/b》", ("url", "https://docs.lab/a/b", "docs.lab:443")),
         ("入口『nc q1.lab 31337』", ("addr", "nc q1.lab 31337", "q1.lab:31337")),
         ("连接到q1.lab:8080就行", ("addr", "q1.lab:8080", "q1.lab:8080")),
+        # 主机与端口分开写（评测基建第二件）：区间从主机起到端口号止
+        ("服务地址：svc-relay，端口：8810。", ("addr", "svc-relay，端口：8810", "svc-relay:8810")),
+        ("主机 q1.example 端口号 8810", ("addr", "q1.example 端口号 8810", "q1.example:8810")),
+        ("地址为 10.0.0.5，端口为 22。", ("addr", "10.0.0.5，端口为 22", "10.0.0.5:22")),
+        ("host: q1.lab, port: 8810", ("addr", "q1.lab, port: 8810", "q1.lab:8810")),
+        ("Server q1.lab and port 8810.", ("addr", "q1.lab and port 8810", "q1.lab:8810")),
+        ("连 svc-relay 的 8810 端口。", ("addr", "svc-relay 的 8810 端口", "svc-relay:8810")),
+        ("连q1.lab的8810号端口", ("addr", "q1.lab的8810号端口", "q1.lab:8810")),
     ],
 )
 def test_address_forms(text, want):
     assert want in toks(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "地址：q1.lab，端口：99999。",  # 端口越界
+        "地址：q1.lab，端口：8810.5",  # 端口后面接着小数
+        "主机 123，端口 80。",  # 不像主机
+        "localhost, port 80",  # host 是别的词的一截
+        "地址：q1.lab。端口在另一句里：8810",  # 不在同一句
+        "版本 v1 的 3 个端口",  # “的”前不是主机、后面不是端口号
+    ],
+)
+def test_split_host_and_port_needs_both_halves_in_one_clause(text):
+    assert not ext(text).of("addr")
 
 
 @pytest.mark.parametrize("text", ["改 main.py 和 notes.md。", "写进 answer.txt。", "版本 v1.5 与 e.g. 无关。"])
