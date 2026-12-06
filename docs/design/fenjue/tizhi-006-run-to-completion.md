@@ -1053,7 +1053,7 @@ cz 2026-12-06 定的次序里的第一份（16.9 欠的第一条；其后是 1f�
 
 | 配置项 | 缺省 | 说明 |
 | --- | --- | --- |
-| `executor.bases` | `basic: python:3.12-slim`、`full: paoding-full:1` | 配置里写的逐项盖在缺省上（原来是整张替换），所以只写了 `basic` 的旧配置也登记了 `full` |
+| `executor.bases` | `basic: python:3.12-slim`、`full: paoding-full:1` | 配置里写的、组装根参数给的，都逐项盖在缺省上（原来是整张替换），所以只写了 `basic` 的旧配置也登记了 `full` |
 | `executor.continuous_base` | `full` | 做完模型的题开在哪个基础规格上。写 `basic` 即撤回；写没登记的名字，启动即报错 |
 
 - **撤回**：组装配置里写 `executor.continuous_base: basic`，重启。之后开的题回到模板缺省 `basic@1`，开题批次与这一份之前逐字相同，不问容器服务（有测试）。**已经开在 full 上的题照旧起开题时那一版**（摘要在事件账里）；要它们也回到 basic 只能关题重开。没有放进设置页：这台机器上有没有这个镜像是部署事实，与 `executor.system_packages` 同类。
@@ -1085,3 +1085,8 @@ cz 2026-12-06 定的次序里的第一份（16.9 欠的第一条；其后是 1f�
 
 - 1f（状态条、“立即重试”按钮等界面），然后 T2 试火集的做完模型一套（量具，单独一份），次序照 cz 2026-12-06 定的。
 - 16.9 里其余几条（资源上限由设置层给、用户命名空间映射的部署说明、真的公网）没动。
+
+### 17.9 审读后的改动（cz 2026-12-06）
+
+- **三处都照推荐定**：撤回只管之后开的题，不做按题改镜像；记下的那一版被删了不退回登记的名字（账上记的必须就是实际起的），原因照旧写“镜像不存在或拉不到”、按故障退避，对照准备文档里写“删旧版之前先看有没有题开在它上面”；处境里那句清单全列（cz 用真镜像量过，378 字，一段会话只付一次）。
+- **改了一处**：`StackConfig.load` 的参数给 `bases` 时还是整张替换，与配置文件“逐项盖在缺省上”不一个规矩；“登记了没有”的检查排在参数盖完之后，参数里没写 `full`、`continuous_base` 缺省又是 `full`，启动即报错。打红的是 `test_stack_wiring.py::test_an_environment_that_cannot_start_backs_off_two_steps_then_recovers_and_delivers`（它只给了 `basic` 与 `broken`）。现在参数给的也逐项盖上去（缺省 ← 配置文件 ← 参数），检查仍在，写没登记的名字照旧启动即报错。那条测试原样过：本机没有 `paoding-full:1` 与打上替身之后（开题记下 `full@<摘要>`，测试把基础规格改成 `broken`，按名字对不上就按登记的名字起）各跑一遍，都过。新加 `test_stack_config.py::test_bases_given_as_a_parameter_follow_the_same_rule_as_the_config_file`。体质行数不变（改的是组装根与测试）。

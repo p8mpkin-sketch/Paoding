@@ -262,8 +262,8 @@ class StackConfig:
             cfg.analyses_dir = (base / str(raw["analyses_dir"])).resolve()
         cfg.analysis = analysis_config(raw.get("analysis"))
         for k, v in over.items():
-            if v is not None:
-                setattr(cfg, k, v)
+            if v is not None:  # 参数给的 bases 与配置文件里写的一个规矩：逐项盖上去，缺省的 full 不会被丢
+                setattr(cfg, k, {**cfg.bases, **v} if k == "bases" else v)
         if cfg.continuous_base not in cfg.bases:
             raise ValueError(f"executor.continuous_base 写的 {cfg.continuous_base!r} 没有在 executor.bases 里登记")
         return cfg

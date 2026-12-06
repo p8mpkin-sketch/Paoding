@@ -81,3 +81,16 @@ def test_run_to_completion_tasks_open_on_full_unless_the_config_says_basic(tmp_p
         (tmp_path / "config.yaml").write_text(f"executor:\n  continuous_base: {bad}\n")
         with pytest.raises(ValueError, match="executor.continuous_base"):
             StackConfig.load(tmp_path)
+
+
+def test_bases_given_as_a_parameter_follow_the_same_rule_as_the_config_file(tmp_path):
+    """参数给的 bases 也是逐项盖在（缺省加配置文件的）表上：只给 basic 与别的名字，full 照旧在；参数里写没登记的
+    continuous_base 照旧启动即报错（cz 审 #219：退避 → 恢复那条全栈测试就是只给了 basic 与 broken）。"""
+    cfg = StackConfig.load(tmp_path, bases={"basic": "lab/py:1", "broken": "Paoding-Missing:0"})
+    assert cfg.continuous_base == "full"
+    assert cfg.bases == {"basic": "lab/py:1", "full": "paoding-full:1", "broken": "Paoding-Missing:0"}
+    (tmp_path / "config.yaml").write_text("executor:\n  bases:\n    full: lab/full:7\n")
+    cfg = StackConfig.load(tmp_path, bases={"basic": "lab/py:1"})
+    assert cfg.bases == {"basic": "lab/py:1", "full": "lab/full:7"}
+    with pytest.raises(ValueError, match="executor.continuous_base"):
+        StackConfig.load(tmp_path, bases={"basic": "lab/py:1"}, continuous_base="broken")
