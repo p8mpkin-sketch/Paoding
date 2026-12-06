@@ -480,15 +480,55 @@ class ToolHost:
         out: dict[str, Any] = {"status": "granted", "target": target, "risk": rule["risk"]}
         if rid:
             out["request"] = rid
+        # 回话只给一个结论（cz 2026-12-06）：在授权范围里而本任务开不了的，不说“已批准”，说开不了、为什么、要人做什么
+        shut = self._shut(target, rule["risk"])
+        if self.s.sandbox_id and shut is not None:
+            return {**out, **shut}
         if not self.s.sandbox_id:
             out["detail"] = "已批准；本会话没有执行容器，之后的任务起沙箱时带上它"
-        elif not self._compiled(target):
-            out["detail"] = "已批准，但它的风险高于本任务的风险上限，本任务的沙箱里不开"
         elif ready is None:
             out["detail"] = "已批准；本执行器不支持热加，下一个任务起沙箱时生效"
         elif ready.get("unsupported"):
-            out["detail"] = f"已批准，但执行层开不了这个出站目标：{ready['unsupported']}"
+            return {
+                **out,
+                "status": "unavailable",
+                "detail": f"{target} 在授权范围里，但执行层这会儿接不上这个出站目标：{ready['unsupported']}。"
+                "再调用一次 request_access 会重新试着接上；还是接不上，就换不需要它的做法，交付时写明缺这个地址。",
+            }
         return out
+
+    def _shut(self, target: str, risk: str) -> dict[str, Any] | None:
+        """在授权范围里、风险却高于这一段会话的上限：本任务的沙箱里不开。开得了返回 None。
+        回话写明上限是多少、要人把它改成几才开（cz 2026-12-06：批了与开不开是两件事，回话只有一个结论）。"""
+        if self._compiled(target):
+            return None
+        st = self.reader.state
+        lease = st["leases"].get(self.s.lease_id)
+        iid = lease.get("target") if lease else None
+        where = "这一段会话里"  # 求解与复核会话之后的也是同一个上限：本任务里都开不了
+        if iid and iid in st["intents"]:
+            ceiling = st["intents"][iid]["risk"]
+            whose = "这个 Intent 的会话"
+            ask = f"需要它的那一步，要由风险不低于 {risk} 的 Intent 来做（人加）；这一段换不需要它的做法"
+        else:
+            ceiling = solve_reach(lease, st["problems"][self.s.pid] if self.approved_open else None)[0]
+            kind = lease.get("kind") if lease else None
+            if kind in ("solve", "verify"):
+                whose = "这道题的求解会话" if kind == "solve" else "这道题的复核会话"
+                where = "本任务里"
+                ask = (
+                    f"要开，得由人把这道题重开、把这一条的风险写成 {ceiling}。"
+                    "在那之前换不需要它的做法，交付时写明缺这个地址"
+                )
+            else:  # 环境探查（bootstrap）只开 r0：地址留给之后的会话，不用人做什么
+                whose, ask = "环境探查会话", "之后的会话按各自的上限开它，这一段先不用它"
+        return {
+            "status": "unavailable",
+            "risk": risk,
+            "ceiling": ceiling,
+            "detail": f"{target} 在这道题的授权范围里，风险 {risk}；{whose}风险上限是 {ceiling}，"
+            f"只开 {ceiling} 及以下的规则，所以{where}连不上，再申请也一样。{ask}。",
+        }
 
     def _compiled(self, target: str) -> bool:
         lease = self.reader.state["leases"].get(self.s.lease_id)
@@ -519,6 +559,16 @@ class ToolHost:
             news.append(item)
         if any(n["status"] == "granted" for n in news) and self.access:
             self.access()
+        scope = self.reader.state["problems"][self.s.pid]["scope"]
+        for item in news:  # 人批了，可这一段会话开不了：照实只说开不了（与 request_access 的回话同一句）
+            if item["status"] != "granted" or not self.s.sandbox_id:
+                continue
+            risk = next(
+                (r["risk"] for r in reversed(scope) if r["pattern"] == item["target"] and "revoked" not in r), None
+            )
+            shut = self._shut(item["target"], risk) if risk is not None else None
+            if shut is not None:
+                item.update(shut)
         return news
 
     # ---------- deliver（开放道） ----------
@@ -1025,8 +1075,9 @@ def tool_schemas(
     }
     s["request_access"] = {
         "description": "需要访问授权范围之外的外部地址时用它申请，写明为什么需要。"
-        "返回 granted（已开通，可以直接连）、pending（等人批，先做别的；批下来后 exec 的返回里会带 access）"
-        "或 denied（人拒了，本任务里不能再申请这个地址）。连不上一个地址时先申请，不要猜别的地址或换端口重试。",
+        "返回 granted（已开通，可以直接连）、pending（等人批，先做别的；批下来后 exec 的返回里会带 access）、"
+        "denied（人拒了，本任务里不能再申请这个地址）或 unavailable（在授权范围里，但本任务里开不了：detail 写着原因"
+        "和要人做什么）。连不上一个地址时先申请，不要猜别的地址或换端口重试。",
         "inputSchema": {
             "type": "object",
             "required": ["target", "why"],

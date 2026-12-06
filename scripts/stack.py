@@ -168,7 +168,9 @@ class StackConfig:
     ttl_s: int = 600
     max_sessions: int = 3  # 每道题同时在途的会话上限（司南的线程池大小）；1 即串行
     renew_s: float = 60.0
-    stall_s: float = 120.0
+    # 一次模型请求多久没有任何输出算停滞（17 §4.4：600 秒；工具调用在途时不计）。与适配层 AdapterConfig 的缺省同一个数。
+    # 会话的 CLI 不带分块输出，一次长回应写完之前流上什么都没有：取得太短，长思考会被中断、白花一次
+    stall_s: float = 600.0
     # 运维（P2-3）。log：level（debug|info|warning|error）、format（stderr 的格式 json|text）、
     # file（相对 home；空串即不写文件）、access（HTTP 访问日志，缺省关）
     log: dict = field(
