@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import dataclasses
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -97,6 +97,9 @@ class KaitiHub:
         key：钥匙环的取钥函数（宪章 Q28）。起草的档案、端点、密钥槽每次起草时从设置里解析，密钥从钥匙环取；
         kaiti.token_env 指的环境变量只在钥匙环那个槽位空着时兜底（过渡期，与 backend.api_key 同样退役）。"""
         self.stated = stated
+        # 做完模型的题开在哪个镜像上（变更表 006 第十七节）：组装根接上镜像登记（image_registry.Images）；
+        # 每次起草时问一次，镜像不在或撤回到 basic 时它给 None，起草用模板缺省
+        self.continuous_env: Callable[[], Mapping[str, str] | None] | None = None
         static = Settings.from_doc(_load(cfg.get("settings")))
         self._settings: Callable[[], Settings] = lambda: self._gate(static)
         self._key = key
@@ -183,7 +186,11 @@ class KaitiHub:
         self._settings = lambda: self._gate(Settings.from_doc(current()))
 
     def _gate(self, settings: Settings) -> Settings:
-        return settings if self.stated else dataclasses.replace(settings, statement_grants=False)
+        if not self.stated:
+            settings = dataclasses.replace(settings, statement_grants=False)
+        if settings.exec_model == "continuous" and self.continuous_env is not None:
+            settings = dataclasses.replace(settings, continuous_env=self.continuous_env())
+        return settings
 
     def mount(self, http: GraphHttp) -> None:
         http.mount("POST", r"/v1/drafts/extract", self._wrap(self.svc.extract_view), human=True)
