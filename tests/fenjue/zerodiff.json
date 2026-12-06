@@ -2,7 +2,7 @@
  "@surface": {
   "events": "",
   "n_events": 0,
-  "packages": "2b8fd0405f34e4cd4b9c166a566cb8b054f3c928b64549d5ce8579ed49bfaccb",
+  "packages": "cbd3e2fae5ba5e0bc30672ea96d4a8e74f1887046aae161a9b19c04b427e71c1",
   "n_packages": 16
  },
  "adapter/tests/test_activity.py::test_solve_session_activity_is_readable_live_and_after_it_ends": {

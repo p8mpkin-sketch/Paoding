@@ -471,6 +471,10 @@ def vet(
     if prior is not None and prior.bootstrap_share is not None and not eligible_shape:
         bs = prior.bootstrap_share
     der.append(_src("budget.shares", {"verify_share": vs, "bootstrap_share": bs}, "table"))
+    env = dict(dfl["env"])
+    if accept == "open" and settings.exec_model == "continuous" and settings.continuous_env:
+        env = dict(settings.continuous_env)
+        der.append(_src("env", env["baseline_ref"], "table", note="做完模型的题：部署登记的镜像，摘要取开题这一刻的"))
 
     problem: dict[str, Any] | None = None
     if accept == "open":
@@ -480,7 +484,7 @@ def vet(
             "goal": {"statement": goal_text, "accept": "open", **({"self_checks": items} if items else {})},
             "scope": scope,
             "budget": {"usd_milli": usd, "wall_s": wall, "verify_share": vs, "bootstrap_share": bs},
-            "env": dict(dfl["env"]),
+            "env": env,
             "judges": [],
         }
     elif judges:

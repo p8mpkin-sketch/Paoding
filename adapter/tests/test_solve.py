@@ -16,7 +16,7 @@ TOKEN = "ghp_Q7wErTy9UiOp1234aSdF"
 STATEMENT = f"用我的令牌 token: {TOKEN} 查一下 api.repo.test:443 上我有几个仓库。"
 
 
-def open_lane(g, pid="p1", statement=STATEMENT):
+def open_lane(g, pid="p1", statement=STATEMENT, env=None):
     st = statement.encode()
     out = g.submit(
         "tok-human",
@@ -40,7 +40,7 @@ def open_lane(g, pid="p1", statement=STATEMENT):
                     "goal": {"statement": statement, "accept": "open"},
                     "scope": [{"resource": "workspace", "pattern": "", "actions": ["read", "write"], "risk": "r0"}],
                     "budget": {"usd_milli": 5000, "wall_s": 3600, "verify_share": 0.2, "bootstrap_share": 0.3},
-                    "env": {"base": "basic", "baseline_ref": "base@1"},
+                    "env": env or {"base": "basic", "baseline_ref": "base@1"},
                     "judges": [],
                 },
             },
@@ -89,7 +89,7 @@ def test_solve_runs_to_a_delivery_with_exec_evidence(tmp_path, graph, upstream):
         lid = lease_solve(graph)
         rig.script(
             [
-                {"tool": "Write", "input": {"file_path": "NOTES.md", "content": "计划：乘一下\n"}},
+                {"tool": "Edit", "input": {"file_path": "NOTES.md", "old_string": "", "new_string": "计划：乘一下\n"}},
                 {"tool": EXEC, "input": {"cmd": "python -c 'print(6*7)'"}},
                 {
                     "tool": DELIVER,
@@ -124,7 +124,7 @@ def test_own_writing_is_not_evidence(tmp_path, graph, upstream):  # noqa: F811
         aid = rig.put_input(b"x")  # 人给的材料（input 类）可以当依据
         rig.script(
             [
-                {"tool": "Write", "input": {"file_path": "mine.txt", "content": "我觉得是配置"}},
+                {"tool": "Edit", "input": {"file_path": "mine.txt", "old_string": "", "new_string": "我觉得是配置"}},
                 {
                     "tool": DELIVER,
                     "input": {
@@ -184,7 +184,9 @@ def test_relay_carries_the_workspace(tmp_path, graph, upstream):  # noqa: F811
     rig = make(tmp_path, graph, upstream, "写一份长报告。")
     try:
         lid = lease_solve(graph)
-        rig.script([{"tool": "Write", "input": {"file_path": "NOTES.md", "content": "做到第 3 节\n"}}])
+        rig.script(
+            [{"tool": "Edit", "input": {"file_path": "NOTES.md", "old_string": "", "new_string": "做到第 3 节\n"}}]
+        )
         rec = rig.run(lid)
         assert rec.release["outcome"] == "nothing" and not graph.state["problems"]["p1"].get("deliveries")
         assert graph.work("p1") == [{"kind": "solve"}]
@@ -252,7 +254,7 @@ def test_closing_round_asks_for_a_delivery_before_relaying(tmp_path, graph, upst
     try:
         lid = lease_solve(graph)
         rig.script(
-            [{"tool": "Write", "input": {"file_path": "report.md", "content": "第 1 节\n"}}],
+            [{"tool": "Edit", "input": {"file_path": "report.md", "old_string": "", "new_string": "第 1 节\n"}}],
             resume_steps=[
                 {
                     "tool": DELIVER,

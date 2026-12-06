@@ -127,11 +127,11 @@ class FakeEnvs:
         self.destroyed.append(pid)
 
 
-def make(tmp_path, upstream, statement="算一下 6 乘 7。", cfg=CONT, wire=True):  # noqa: F811
+def make(tmp_path, upstream, statement="算一下 6 乘 7。", cfg=CONT, wire=True, env=None):  # noqa: F811
     g = make_graph(tmp_path, cfg)
     r = Rig(tmp_path, g, upstream)
     r.statement = statement
-    open_lane(g, statement=statement)
+    open_lane(g, statement=statement, env=env)
     r.envs = FakeEnvs(g, r.blobs)
     if wire:
         r.cfg.task_envs = r.envs
@@ -199,7 +199,9 @@ def test_one_workspace_per_task_and_no_copy_between_sessions(tmp_path, upstream)
     g, rig = make(tmp_path, upstream)
     try:
         lid1 = lease_solve(g, key="s1")
-        rig.script([{"tool": "Write", "input": {"file_path": "PLAN.md", "content": "1. 乘一下：在做\n"}}])
+        rig.script(
+            [{"tool": "Edit", "input": {"file_path": "PLAN.md", "old_string": "", "new_string": "1. 乘一下：在做\n"}}]
+        )
         assert rig.run(lid1).release["outcome"] == "nothing"
         lid2 = lease_solve(g, key="s2")
         rig.script([{"tool": "Read", "input": {"file_path": "PLAN.md"}}])

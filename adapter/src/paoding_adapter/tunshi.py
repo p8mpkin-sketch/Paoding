@@ -386,13 +386,16 @@ def _access(h: ToolHost, target: str, no: int, url: str) -> tuple[str, str]:
 def _ready(h: ToolHost, target: str) -> str | None:
     """批下来的地址在这个会话的沙箱里是不是真的开了。开了返回 None，否则是原因。"""
     hot = h.access() if h.access else None
-    if not h._compiled(target):
-        return f"{target} 已批准，但它的风险高于本会话的风险上限，沙箱里不开"
+    st = h.reader.state
+    if not h._compiled(target):  # 与 request_access 的回话同一句：只说开不了、为什么、要人做什么
+        scope = st["problems"][h.s.pid]["scope"]
+        risk = next((r["risk"] for r in reversed(scope) if r["pattern"] == target and "revoked" not in r), None)
+        shut = h._shut(target, risk) if risk is not None else None
+        return str(shut["detail"]) if shut else f"{target} 在授权范围里，但这一段会话里开不了"
     if hot is not None and hot.get("unsupported"):
-        return f"{target} 已批准，但执行层开不了这个出站目标（{hot['unsupported']}）。{UPLOAD_INSTEAD}"
+        return f"{target} 在授权范围里，但执行层开不了这个出站目标（{hot['unsupported']}）。{UPLOAD_INSTEAD}"
     if hot is not None:
         return None
-    st = h.reader.state
     lease = st["leases"][h.s.lease_id]
     rule = next(r for r in reversed(st["problems"][h.s.pid]["scope"]) if _same(r, _rule(target)) and "revoked" not in r)
     granted: Mapping[str, Any] = rule.get("granted") or {}
