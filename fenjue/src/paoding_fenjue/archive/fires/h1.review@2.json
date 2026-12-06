@@ -1,0 +1,53 @@
+{
+ "id": "h1.review",
+ "ver": 2,
+ "slot": "H1",
+ "seats": [
+  "verify"
+ ],
+ "ports": [
+  "M1:review",
+  "M2",
+  "M4"
+ ],
+ "params": {
+  "forms": {
+   "verify": {
+    "tools": [
+     "exec",
+     "show",
+     "review"
+    ],
+    "prompt": {
+     "files": [
+      "review.md"
+     ],
+     "insert_after": "- review："
+    },
+    "kb_cite": "refs",
+    "focus": [
+     "delivery"
+    ],
+    "restate": "逐条核对这次交付：每条主张的引用是否真的支撑它，能重跑的自检重跑一遍，做完用 review 交回读数。",
+    "relay": "delivery",
+    "ends_on": "review"
+   }
+  }
+ },
+ "assets": [
+  {
+   "name": "adapter/prompts/review.md",
+   "sha256": "4a2d34dade656144c23ff2b667942793fb7177b03fb98770f9a2fda810f58ffe"
+  }
+ ],
+ "organ": {
+  "class": "感知官",
+  "enable_when": "开放道，且开题时抄入了 review（设置 lanes.review，缺省开）",
+  "control_arm": "lanes.review 关（交付不复核）",
+  "retire_signal": "复核读数（不符、看不出、重跑不过）与人采纳与否长期不相关"
+ },
+ "lineage": {
+  "from": []
+ },
+ "switch": "fires.H1"
+}

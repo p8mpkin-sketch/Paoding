@@ -201,7 +201,7 @@ def test_session_runs_in_model_container(crig, graph):  # noqa: F811
         "bootstrap",
         [
             {"tool": EXEC, "input": {"cmd": FETCH.format(host=host, path="value")}},
-            {"tool": "Write", "input": {"file_path": "answer.txt", "content": "$r0.output"}},
+            {"tool": "Edit", "input": {"file_path": "answer.txt", "old_string": "", "new_string": "$r0.output"}},
             {"tool": "Read", "input": {"file_path": "answer.txt"}},
             {
                 "tool": SUBMIT,
@@ -216,7 +216,7 @@ def test_session_runs_in_model_container(crig, graph):  # noqa: F811
     assert rec.status == "released" and rec.release["outcome"] == "done" and rec.exit_codes == [0]
     init = next(e for e in rec.events if e.get("subtype") == "init")
     assert init["cwd"] == "/workspace"  # CLI 看到的是容器里的路径，不是宿主的
-    assert set(init["tools"]) >= {"Read", "Write", EXEC, SUBMIT, SHOW} and "Bash" not in init["tools"]
+    assert set(init["tools"]) >= {"Read", "Edit", EXEC, SUBMIT, SHOW} and "Bash" not in init["tools"]
     results = [e for e in rec.events if e["type"] == "user"]
     assert "v-7741" in results[0]["message"]["content"][0]["content"]  # exec 的回显经 MCP 回到容器里
     assert "v-7741" in results[2]["message"]["content"][0]["content"]  # 文件工具读的是共享的工作区
@@ -361,7 +361,7 @@ def test_soft_line_reaches_the_cli_and_closing_round_resumes_in_a_new_container(
     lid = lease_bootstrap(graph)
     crig.script_for(
         "bootstrap",
-        [{"tool": "Write", "input": {"file_path": "note.txt", "content": "第一轮"}}, {"hang": 120}],
+        [{"tool": "Edit", "input": {"file_path": "note.txt", "old_string": "", "new_string": "第一轮"}}, {"hang": 120}],
         resume_steps=[
             {"tool": "Read", "input": {"file_path": "note.txt"}},
             {"tool": SUBMIT, "input": {"ops": [], "final": {"outcome": "unsolved"}}},
