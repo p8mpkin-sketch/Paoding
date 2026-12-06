@@ -331,3 +331,119 @@ span.tk-vstat { cursor: default; }
 .tk-stated-ask label { display: inline-flex; align-items: center; gap: 6px; margin: 0; font-size: var(--fs-xs); color: var(--ink-2); }
 .tk-stated-ask input { width: min(320px, 60vw); }
 .tk-stated p { margin: 8px 0 0; font-size: var(--fs-xs); }
+
+/* 顶部状态条（执行模型重做 17 §9.1）：页头下方、四栏之上。上面一行是状态与按钮，下面是这个状态的细节与表单。
+   颜色同三义：蓝 = 在做；琥珀 = 等你（求助与“有申请等你批”用醒目的整块琥珀底，叫停与额度用完只是琥珀图标与边）；绿 = 交付。
+   各宽度都吸顶（cz 2026-12-06）：只吸上面那一行（一行高、按钮不换行，那一句放不下就省略），下面的细节块照常滚走。
+   宽屏上吸在正文的滚动盒（.tk-scroll）顶上；窄于 1100 正文不成盒子，吸在整页顶上（见下面那一档）。
+   标签条与过程的进度带往下让出这一行，跳转锚点的留白（scroll-padding）同步加上这一行。 */
+.cockpit.task[data-runbar] { --rb-h: 48px; }
+.cockpit.task[data-runbar] .tk-scroll { scroll-padding-top: calc(var(--rb-h) + 52px); }
+.cockpit.task[data-runbar] .tk-tabs { top: var(--rb-h); }
+.cockpit.task[data-runbar] .st-band { top: calc(37px + var(--rb-h)); }
+.runbar { --rb-line: var(--rule-2); --rb-bg: var(--sheet); position: sticky; top: 0; z-index: 6; display: flex; align-items: center; flex-wrap: nowrap; gap: 6px 12px; height: var(--rb-h, 48px); margin: 0 32px; padding: 0 12px 0 14px; border: 1px solid var(--rb-line); border-bottom: 0; border-radius: var(--r-lg) var(--r-lg) 0 0; background: var(--rb-bg); }
+/* 两侧的外边距也遮住：吸顶时从下面滚过去的东西不会从条的两边露出来 */
+.runbar::before, .runbar::after { content: ""; position: absolute; top: -1px; bottom: 0; width: 33px; background: var(--paper); pointer-events: none; }
+.runbar::before { right: calc(100% + 1px); }
+.runbar::after { left: calc(100% + 1px); }
+.rb-body { display: grid; gap: 10px; min-width: 0; margin: 0 32px 14px; padding: 2px 14px 14px 44px; border: 1px solid var(--rule-2); border-top: 0; border-radius: 0 0 var(--r-lg) var(--r-lg); background: var(--sheet); font-size: var(--fs-sm); }
+.rb-body:empty { display: none; }
+.runbar:has(+ .rb-body:empty) { margin-bottom: 14px; border-bottom: 1px solid var(--rb-line); border-radius: var(--r-lg); }
+.rb-body > p, .rb-body p { margin: 0; }
+.rb-icon { flex: none; display: inline-flex; color: var(--ink-3); }
+.rb-icon svg { width: 18px; height: 18px; stroke-width: 1.9; }
+.rb-head { flex: 1 1 auto; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-md); color: var(--ink); }
+.rb-head b { font-weight: 600; }
+.rb-pend { color: var(--zhu-ink); font-weight: 500; }
+.rb-acts { flex: none; display: flex; flex-wrap: nowrap; align-items: center; gap: 6px; }
+.rb-msg { font-size: var(--fs-xs); }
+/* 立即重试的回话在一行里放不下：贴在这一行下面，跟着吸顶 */
+.rb-acts .rb-msg { position: absolute; top: calc(100% + 4px); right: 12px; z-index: 1; padding: 4px 10px; border: 1px solid var(--rule-2); border-radius: var(--r-sm); background: var(--sheet); box-shadow: var(--shadow); }
+.rb-note { color: var(--ink-2); max-width: 72ch; }
+.rb-stale { padding: 6px 10px; border-radius: var(--r-sm); background: var(--paper-2); }
+
+/* 色调 */
+.runbar[data-tone="live"] { box-shadow: inset 3px 0 0 var(--dai); }
+.runbar[data-tone="live"] .rb-icon, .runbar[data-tone="plan"] .rb-icon { color: var(--dai); }
+.runbar[data-tone="live"] .rb-icon svg { animation: rb-spin 1.6s linear infinite; }
+@keyframes rb-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .runbar[data-tone="live"] .rb-icon svg { animation: none; } }
+.runbar[data-tone="sys"] .rb-icon { color: var(--ink-2); }
+.runbar[data-tone="sys"] { box-shadow: inset 3px 0 0 var(--ink-3); }
+.runbar[data-tone="ask"], .runbar[data-pending] { --rb-line: var(--zhu-line); --rb-bg: var(--zhu-soft); }
+.runbar[data-tone="ask"] + .rb-body, .runbar[data-pending] + .rb-body { border-color: var(--zhu-line); }
+.runbar[data-tone="ask"] + .rb-body { background: var(--zhu-soft); }
+.runbar[data-tone="ask"] .rb-icon, .runbar[data-tone="ask"] .rb-head { color: var(--zhu-ink); }
+.runbar[data-tone="ask"] { box-shadow: inset 3px 0 0 var(--zhu); }
+.runbar[data-tone="wait"] { --rb-line: var(--zhu-line); box-shadow: inset 3px 0 0 var(--zhu); }
+.runbar[data-tone="wait"] + .rb-body { border-color: var(--zhu-line); }
+.runbar[data-tone="wait"] .rb-icon { color: var(--zhu); }
+.runbar[data-tone="done"] .rb-icon { color: var(--qing); }
+.runbar[data-tone="done"] { box-shadow: inset 3px 0 0 var(--qing); }
+
+/* 在做：它在做的那一项与读数 */
+.rb-doing { display: grid; gap: 4px; min-width: 0; }
+.rb-say { margin: 0; color: var(--ink); max-width: 80ch; overflow-wrap: anywhere; }
+.rb-now { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 6px; min-width: 0; }
+.rb-now code { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: var(--fs-xs) var(--mono); color: var(--ink-2); }
+.rb-meters { display: flex; flex-wrap: wrap; gap: 4px 18px; color: var(--ink-2); font-size: var(--fs-xs); }
+.rb-meters b.num { font: 600 var(--fs-sm) var(--mono); color: var(--ink); }
+.rb-meters [data-over] { color: var(--zhu-ink); font-weight: 500; }
+.rb-retry { color: var(--ink-2); }
+
+/* 继续、追加预算继续 */
+.rb-resume { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px 10px; max-width: 820px; }
+.rb-resume label { display: grid; gap: 4px; margin: 0; font-size: var(--fs-xs); color: var(--ink-2); }
+.rb-resume .rb-add input { width: 120px; font-family: var(--mono); }
+.rb-resume .rb-say-in { flex: 1 1 280px; min-width: 0; }
+.rb-resume input { height: 32px; min-width: 0; }
+.rb-resume .error { flex-basis: 100%; }
+
+/* 有申请等你批：醒目的一行，展开就是现有的扩权卡 */
+.rb-req { display: grid; gap: 8px; padding: 8px 12px; border: 1px solid var(--zhu-line); border-radius: var(--r); background: var(--zhu-soft); }
+.rb-req-h { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; color: var(--zhu-ink); }
+.rb-req-h > svg { flex: none; width: 16px; height: 16px; }
+.rb-req-h > span { flex: 1 1 200px; min-width: 0; }
+.rb-req-card { padding: 10px 12px; border: 1px solid var(--rule-2); border-radius: var(--r); background: var(--sheet); }
+.rb-req-nav { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 0 0 8px; }
+.rb-asks { border-top: 1px solid var(--rule); padding-top: 8px; }
+.rb-asks > summary { cursor: pointer; color: var(--ink-2); font-size: var(--fs-xs); }
+.rb-asks[open] > summary { margin-bottom: 8px; }
+.rb-asks .ask-card + .ask-card { margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--rule-2); }
+
+/* 求助卡（条上停下等的那一条，与“它还问了”里没停下的几条） */
+.ask-card { display: grid; gap: 8px; min-width: 0; }
+.ask-q { margin: 0; font-size: var(--fs-md); font-weight: 500; color: var(--ink); max-width: 80ch; overflow-wrap: anywhere; }
+.ask-q .reg, .ask-q q { display: inline; margin: 0; padding: 0; border: 0; quotes: none; font: inherit; }
+.ask-dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 12px; margin: 0; font-size: var(--fs-sm); }
+.ask-dl dt { color: var(--ink-3); font-size: var(--fs-xs); padding-top: 1px; }
+.ask-dl dd { margin: 0; min-width: 0; }
+.ask-dl ul { margin: 0; padding-left: 16px; display: grid; gap: 2px; overflow-wrap: anywhere; }
+.ask-form { display: grid; gap: 6px; max-width: 820px; }
+.ask-label { margin: 0; font-size: var(--fs-xs); font-weight: 500; color: var(--ink-2); }
+.ask-form textarea { width: 100%; min-width: 0; resize: vertical; padding: 8px 10px; border: 1px solid var(--rule-2); border-radius: var(--r); background: var(--sheet); font: var(--fs-sm)/1.5 var(--sans); color: var(--ink); }
+.ask-form textarea:focus-visible { outline: 2px solid var(--zhu); outline-offset: 1px; border-color: var(--zhu-line); }
+.ask-f { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; }
+.ask-card[data-answered] .ask-q { color: var(--ink-2); }
+
+/* 窄于 1100：有状态条的任务，正文那一块（.tk-scroll）不成盒子，整页一个滚动区：吸顶的范围是整页，
+   滚到排在下面的右栏与时间轴时状态条还在顶上。标签条、进度带让出的那一行与上面各宽度共用 */
+@media (max-width: 1100px) {
+  .cockpit.task[data-runbar] { scroll-padding-top: calc(var(--rb-h) + 40px); overflow-x: clip; }
+  .cockpit.task[data-runbar] .tk-scroll { display: contents; }
+  .cockpit.task[data-runbar] .tk-scroll > * { order: 1; min-width: 0; }
+  /* 手机上整页滚：跳到条上的输入框时别让吸顶的那一行盖住它 */
+  :root:has(.cockpit.task[data-runbar]) { scroll-padding-top: 88px; }
+}
+@media (max-width: 720px) {
+  .runbar, .rb-body { margin-left: 16px; margin-right: 16px; }
+  .rb-body { padding-left: 14px; }
+}
+/* 手机：吸顶那一行贴边铺满（不留外边距，滚动时内容不会从两侧漏出来）；按钮收窄 */
+@media (max-width: 599.98px) {
+  .runbar { margin-left: 0; margin-right: 0; border-left: 0; border-right: 0; border-radius: 0; padding: 0 12px 0 16px; gap: 8px; }
+  .runbar:has(+ .rb-body:empty) { border-radius: 0; }
+  .rb-body { margin-left: 0; margin-right: 0; border-left: 0; border-right: 0; border-radius: 0; padding: 4px 16px 14px; }
+  .rb-head { font-size: var(--fs-sm); }
+  .rb-acts .k-btn-sm { padding: 0 8px; }
+}

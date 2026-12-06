@@ -22,7 +22,8 @@ import { Plain, Text } from "../ui/registers";
 import { Timeline } from "../ui/Timeline";
 import { Kbd, btnClass } from "../kit";
 import { MessageSquare } from "lucide-react";
-import { IN_RESULT, Todo, todoKey } from "../ui/Todo";
+import { IN_RESULT, ON_BAR, Todo, todoKey } from "../ui/Todo";
+import { RunBar } from "../ui/RunBar";
 import { flowLive, flowOf, type FlowStep } from "../model/flow";
 import { terminalWord } from "../model/levels";
 import type { ViewModel } from "../model/viewmodel";
@@ -120,6 +121,10 @@ function CockpitView({ session, pid, asOf, node }: { session: ProblemSession; pi
   if (!vm) return <p className={s.error ? "error" : "muted"}>{s.error ? <>读不到任务 <Plain text={pid} />：<Plain text={s.error} /></> : "读取中…"}</p>;
 
   const open = vm.goal.accept === "open";
+  // 做到做完为止的任务：页头下方一条状态条（17 §9.1），状态、等人批的申请与求助、停下与继续都在条上；
+  // 页头不再另写一个状态，也不另放停下、采纳这些按钮（同一件事一页只有一处）
+  const bar = open && !vm.closed && (vm.run !== null || vm.execModel === "continuous");
+  const stopped = bar && vm.run !== null && ["asked", "halted", "exhausted"].includes(vm.run.state);
   const hasResult = vm.closed || (open && vm.open.deliveries.length > 0);
   const cur: Tab = tab === "result" && !hasResult ? "steps" : tab ?? (hasResult ? "result" : "steps");
   const graphEnabled = vm.rows.length > GRAPH_MIN_NODES || graphPref === "always";
@@ -127,8 +132,8 @@ function CockpitView({ session, pid, asOf, node }: { session: ProblemSession; pi
   const openTodo = sheet?.kind === "todo" ? vm.todo.find((t) => todoKey(t) === sheet.key) : undefined;
   const hint = sheet?.kind === "hint" ? vm.hints.find((h) => h.id === sheet.id) : undefined;
   const link = window.location.origin + hrefOf({ page: "problem", pid, asOf: vm.seq, node });
-  const cards = vm.todo.filter((t) => !IN_RESULT.has(t.why));
-  const scopeAsks = asOf === null ? vm.todo.filter((t) => t.why === "scope_request") : [];
+  const cards = vm.todo.filter((t) => !IN_RESULT.has(t.why) && !(bar && (ON_BAR.has(t.why) || t.why === "scope_request")));
+  const scopeAsks = asOf === null && !bar ? vm.todo.filter((t) => t.why === "scope_request") : [];
   const live = vm.leases.some((l) => l.active);
   const st = statusOf(vm);
   const last = vm.open.deliveries.at(-1);
@@ -162,7 +167,8 @@ function CockpitView({ session, pid, asOf, node }: { session: ProblemSession; pi
     if (!x || ["think", "turn", "cost", "say", "call", "end", "file"].includes(x.kind)) toExec(key); else toStory(key);
   };
   const openScope = (rid: string) => { const t = vm.todo.find((x) => x.why === "scope_request" && x.target === rid); if (t) { countUsage("todo"); setSheet({ kind: "todo", key: todoKey(t) }); } };
-  const dock = open && !vm.closed && asOf === null;
+  // 停在等你的三种状态（求助、叫停、额度用完）时底部不放输入条：让它接着做的那一句写在状态条上，免得写在补充一句里却没有接着做
+  const dock = open && !vm.closed && asOf === null && !stopped;
   const replyInDock = () => document.getElementById("tk-dock-in")?.focus();
   // 换栏：新的一栏从头看起。标签条已经吸在顶上时，把它留在顶上（不跳回页首）；没吸顶就不动
   const pickTab = (k: Tab) => {
@@ -186,18 +192,18 @@ function CockpitView({ session, pid, asOf, node }: { session: ProblemSession; pi
   const meta = vm.closed ? `用了 ${Math.floor(elapsed / 60)} 分 ${elapsed % 60} 秒` : `已跑 ${Math.floor(elapsed / 60)} 分 ${elapsed % 60} 秒`;
 
   return (
-    <div className="cockpit task" data-seq={vm.seq} data-conn={asOf !== null ? "replay" : s.conn} data-inspect={node ? "node" : "none"} data-tab={cur} data-lane={vm.goal.accept}>
+    <div className="cockpit task" data-seq={vm.seq} data-conn={asOf !== null ? "replay" : s.conn} data-inspect={node ? "node" : "none"} data-tab={cur} data-lane={vm.goal.accept} data-runbar={bar || undefined}>
       <div className="tk-col">
         <div className="tk-scroll" data-task-scroll ref={scrollRef}>
         <header className="topbar tk-head">
           <div className="topbar-primary tk-l1">
-            <span className={`tk-st ${st.key}`} data-status={st.key}><i aria-hidden="true" />{st.word}</span>
+            {!bar && <span className={`tk-st ${st.key}`} data-status={st.key}><i aria-hidden="true" />{st.word}</span>}
             <span className="t2">{meta}</span>
             <span className="conn t2" data-conn-label>{conn}</span>
             <span className="grow" />
-            {open && waitingLook && <FeedbackButtons pid={pid} head={s.head} disabled={!writable} />}
-            {canHalt && <HaltButton pid={pid} disabled={!writable} />}
-            {!vm.closed && (
+            {!bar && open && waitingLook && <FeedbackButtons pid={pid} head={s.head} disabled={!writable} />}
+            {!bar && canHalt && <HaltButton pid={pid} disabled={!writable} />}
+            {!vm.closed && !bar && (
               <button type="button" className={btnClass(open ? "bare" : "ink", "sm")} data-action="open-inject" aria-pressed={sheet?.kind === "inject"} onClick={() => setSheet(sheet?.kind === "inject" ? null : { kind: "inject" })}>
                 <MessageSquare aria-hidden="true" />给出指导<Kbd>H</Kbd>
               </button>
@@ -231,6 +237,11 @@ function CockpitView({ session, pid, asOf, node }: { session: ProblemSession; pi
           <p className="tk-said" data-said><span className="t2">你说的：</span><Plain text={vm.goal.statement.value} /></p>
           <TraceSummary trace={tr.trace} spent={vm.budget.spent} onPick={(f) => toExec(null, f)} />
         </header>
+        {bar && (
+          <RunBar pid={pid} vm={vm} head={s.head} writable={writable} asOf={asOf}
+            stale={asOf === null && s.conn !== "live" && s.conn !== "connecting" ? `连接断开，停在 seq ${vm.seq}` : null}
+            onHint={() => setSheet({ kind: "inject" })} onFollow={dock ? replyInDock : undefined} onResult={hasResult ? () => pickTab("result") : undefined} />
+        )}
 
         {cards.length > 0 && (
           <section className="tk-todo" aria-label="等你处理">

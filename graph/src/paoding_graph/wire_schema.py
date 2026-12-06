@@ -599,6 +599,20 @@ define(
     ),
 )
 define(
+    "RunClock",
+    obj(
+        {
+            "wall_used_s": doc(INT, "这一轮用掉的墙钟（秒）：从开题或最后一次追问起，扣掉要等的求助等人的时段"),
+            "wall_cap_s": doc(INT, "题的墙钟上限（秒）；每一轮都是这个数"),
+        },
+        {
+            "deadline_at": doc(INT, "时限的时刻（毫秒）；没有时限、或外部时限还没绑定的题不带"),
+            "deadline_source": doc(lit("local", "external"), "时限从哪来：local 开题时给的，external 外部平台给的"),
+        },
+        doc="做完模型的题的钟，取视图所在序号的事件时钟（不读本机时间）。用掉的墙钟与哮天犬判到点是同一个函数。",
+    ),
+)
+define(
     "Ask",
     obj(
         {
@@ -775,7 +789,14 @@ define(
                 "wall": obj({"cap_s": INT, "elapsed_s": INT}),
                 "review": BOOL,
             },
-            {"by_lease": doc(arr(ref("LeaseCost")), "按会话的花费（地图 Q15）；各行之和等于 spent")},
+            {
+                "by_lease": doc(arr(ref("LeaseCost")), "按会话的花费（地图 Q15）；各行之和等于 spent"),
+                "run_clock": doc(
+                    ref("RunClock"),
+                    "顶部状态条要的钟（体质修炼 006 第十八节）；与状态视图的 run 同在同不在。"
+                    "不放状态视图：那里的摘要随黄金日志冻结（焚决 R1）",
+                ),
+            },
         )
     ),
 )
