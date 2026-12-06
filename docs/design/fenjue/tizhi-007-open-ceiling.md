@@ -71,6 +71,7 @@
 | 007-1 | 改之前已经开出的那种题，事件照旧 apply，题照旧在 | `test_an_old_log_with_such_a_rule_still_applies_unchanged` |
 | 007-2 | 扩权卡展示带 `ceiling: r1`，批准照旧可以，形状过 `ScopeDisplay`；做完模型的题没有这一项 | `test_the_scope_card_names_the_ceiling_and_approving_above_it_is_still_allowed` |
 | 适配层 | 班次模型的求解会话上限仍是 r1，现在取自同一个常量 | `adapter/tests/test_request_access.py::test_what_a_session_without_an_intent_may_reach`（不改，照旧过） |
+| 适配层 | 批下来的 r2 地址，吞噬的 `fetch` 照旧不下载。这条测试原来开题时直写 r2，正是 007-1 拒的那种；改成运行时申请、人批准时在卡上上调到 r2（这条路照旧可以），测的东西不变 | `adapter/tests/test_tunshi_tools.py::test_an_approved_address_above_the_sessions_risk_ceiling_is_not_fetched`（测试架 `decide` 加可选 `risk`） |
 | pd | 卡上写明连不上、风险表里登记 r1；上调的那一句；做完模型的题没有 | `pd/tests/test_pd.py::test_scope_card_says_a_rule_above_the_session_ceiling_cannot_connect` |
 | 网页 | 两种写法：r2 的申请，和上调到 r2；选项标注；批准照旧；做完模型的任务没有这一句 | `web/tests/ceiling.test.tsx` |
 
