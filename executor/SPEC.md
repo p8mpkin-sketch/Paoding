@@ -208,6 +208,7 @@
 - 写名字的（`example.org:443`），名字被执行环境解析时，解析出的地址连同规则写明的端口进集合，然后才回答，所以第一次连接就通。地址放行 6 小时，有流量就续上。
 - 名字是本机容器的（题目容器），网关把它接到 `<sid>-net` 上（别名是这个名字），向容器服务自带的解析器问地址。只有规则写明的端口通；原来“只连一下看端口开没开，会把没起的服务看成开着”的毛病（已知缺口 3）在这里没有：连接是真的到目标，目标没在听就是被拒。
 - `actions` 照旧：含 `connect`（或 `*`）的规则才开通路。
+- **伴随服务**（`TaskEnvs(companions=…)`，组装配置 `executor.companions`；2026-12-06 评测基建）。上一条“名字是本机容器”是在建环境、范围变动编放行表的那一刻问容器服务定的，并且只接这一次：那一刻容器还没起，名字就当外面的名字去解析，之后它起来了也不改；它被删了同名重建，旧容器连同它在 `<sid>-net` 上的那一头一起没了，名字从此解析不到。部署里长期在的本机服务（例如连评测台的中继）登记成伴随服务之后：规则写到它的名字，就按本机容器办，不论那一刻它在不在；清扫钩子 `tend` 每轮看一眼（每个伴随服务问一次容器服务），在跑的环境里规则写到它、而它不在这张网络上的，接回去，别名还是它的名字。拿着锁的环境（正在建、对齐、休眠）这一轮跳过，它们自己会对齐。**登记不放行**：规则里没有它的环境不接、名字不答；规则撤了照旧摘下来，巡查也不再接回去。按租约的沙箱（下面“出站闸门”）不看这张表：闸门起来时记下目标的地址，目标中途重建要等下一个租约。验收（`tests/test_companions.py`，真容器）：`test_a_companion_rebuilt_under_its_name_is_put_back_on_the_task_network_by_the_next_round`、`test_a_companion_that_is_not_up_when_the_environment_is_built_is_put_on_once_it_starts`、`test_without_the_registration_a_target_that_starts_late_waits_for_the_next_dispatch`（对照）、`test_registering_a_companion_grants_nothing`；全栈的一条在 `tests/integration/test_companions_e2e.py`。
 
 **盖一段端口的规则（体质变更 006-8）。** 规则的地址有三种写法：`主机:端口`、端口段 `主机:低-高`（低小于高，都在 1 到 65535）、整台主机 `主机:*`。主机必须是写明的一台（名字或地址），没有“所有主机”这一档。`compile.split_target` 认这三种，`target_text` 是它的反过来；原有的 `split_address` 没有动。
 
