@@ -2,7 +2,7 @@
 import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Settings } from "../src/api/settings-types";
-import { capIssues, changedKeys, fromMinInput, fromUsdInput, rulerFraction, settingsIssues } from "../src/model/settings";
+import { capIssues, changedKeys, fromMinInput, fromUsdInput, routeOf, rulerFraction, settingsIssues } from "../src/model/settings";
 import { SettingsPage } from "../src/pages/Settings";
 import { renderWith, rig } from "./helpers";
 
@@ -32,6 +32,17 @@ describe("设置的纯函数", () => {
     expect(out).toMatch(/重名/);
     expect(out).toMatch(/起草 指向的档案不存在/);
     expect(out).toMatch(/密钥槽名/);
+  });
+  it("Solve 是后加的角色：旧快照里缺，缺即 default 档案，没有 default 时跟 Reason；不算“指向的档案不存在”", () => {
+    const s = S();
+    expect("solve" in s.models.routes).toBe(false);
+    expect(routeOf(s.models, "solve")).toBe("default");
+    expect(settingsIssues(s)).toEqual([]);
+    s.models.profiles[0].name = "main";
+    s.models.routes = { draft: "main", bootstrap: "main", reason: "main", explore: "main", verify: "main" };
+    expect(routeOf(s.models, "solve")).toBe("main");
+    s.models.routes.solve = "nope";
+    expect(settingsIssues(s).join("|")).toMatch(/Solve 指向的档案不存在/);
   });
   it("单位换算与刻度尺", () => {
     expect(fromUsdInput("20")).toBe(20_000);
