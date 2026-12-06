@@ -109,6 +109,25 @@ def builtin(name: str, inp: dict[str, Any], allowed: list[str], restricted: bool
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(inp["content"])
         return False, f"Wrote {p}"
+    if name == "Edit":  # 与真 CLI 同：old_string 留空且文件不在即新建；否则 old_string 须恰好出现一次
+        old, new = inp.get("old_string", ""), inp.get("new_string", "")
+        if not old:
+            if p.exists():
+                return True, "Cannot create new file - file already exists."
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(new)
+            return False, f"Created {p}"
+        if not p.is_file():
+            return True, "File does not exist."
+        text = p.read_text()
+        n = text.count(old)
+        if n != 1:
+            return (
+                True,
+                "String to replace not found in file." if n == 0 else f"Found {n} matches of the string to replace.",
+            )
+        p.write_text(text.replace(old, new))
+        return False, f"Updated {p}"
     if name == "Bash":  # 原生 Bash：在工作目录里照跑命令（评测台 baseline 的干跑用它连题目环境）
         r = subprocess.run(["sh", "-c", inp["command"]], cwd=cwd, capture_output=True, text=True, timeout=120)
         return r.returncode != 0, (r.stdout + r.stderr)[-8000:]
