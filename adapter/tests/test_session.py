@@ -314,7 +314,8 @@ def test_fake_cli_edit_behaves_like_the_real_one(rig):
 
 def test_file_tools_are_what_the_cli_really_offers_and_a_new_file_is_made_with_edit(rig):
     """--bare 下 CLI 自带的文件工具只有 Read、Edit（backend.FILE_TOOLS 的来历）：调 Write 得“没有这个工具”，
-    新建文件用 Edit（old_string 留空）。CLI 报的工具清单与提示词说的一样，不记缺。"""
+    新建文件用 Edit（old_string 留空）。CLI 报的工具清单与提示词说的一样，不记缺。
+    假 CLI 的 Edit 各种情形另见 test_fake_cli_edit_behaves_like_the_real_one。"""
     from paoding_adapter import backend as be
 
     lid = lease_bootstrap(rig.graph)
@@ -322,7 +323,6 @@ def test_file_tools_are_what_the_cli_really_offers_and_a_new_file_is_made_with_e
         [
             {"tool": "Write", "input": {"file_path": "PLAN.md", "content": "1. 看配置：在做\n"}},
             {"tool": "Edit", "input": {"file_path": "PLAN.md", "old_string": "", "new_string": "1. 看配置：在做\n"}},
-            {"tool": "Edit", "input": {"file_path": "PLAN.md", "old_string": "在做", "new_string": "已完成"}},
             sub(final={"outcome": "nothing"}),
         ]
     )
@@ -331,8 +331,8 @@ def test_file_tools_are_what_the_cli_really_offers_and_a_new_file_is_made_with_e
     assert be.FILE_TOOLS == ("Read", "Edit") and {"Read", "Edit"} <= set(init["tools"]) and "Write" not in init["tools"]
     res = tool_results(rec)
     assert res[0]["is_error"] and "No such tool available: Write" in res[0]["content"]
-    assert not res[1]["is_error"] and not res[2]["is_error"]
-    assert (rig.cfg.root / lid / "workspace" / "PLAN.md").read_text() == "1. 看配置：已完成\n"
+    assert not res[1]["is_error"]
+    assert (rig.cfg.root / lid / "workspace" / "PLAN.md").read_text() == "1. 看配置：在做\n"
     assert rec.tools_missing is None
 
 
