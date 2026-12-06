@@ -207,7 +207,19 @@ def _open_with(tmp_path, *flags, statement=None):
     grants = {"runtime": True, "auto": {"practice": False}, **({} if statement is None else {"statement": statement})}
     tmp_path.mkdir(parents=True, exist_ok=True)
     s = tmp_path / "s.json"
-    s.write_text(json.dumps({"settings": {"grants": grants, "lanes": {"exec_model": "continuous"}}}))
+    # 题面地址按风险表定档。体质修炼 007 起班次模型的开放道题拒高于 r1 的规则；这份测试的图服务没有接设置文件的
+    # lanes（题体没有 exec_model，是班次模型），未命中记 r2 的题面地址会在开题被拒，所以给它记 r1
+    s.write_text(
+        json.dumps(
+            {
+                "settings": {
+                    "grants": grants,
+                    "lanes": {"exec_model": "continuous"},
+                    "risk": [{"resource": "net", "pattern": "svc.lab:8443", "actions": ["connect"], "risk": "r1"}],
+                }
+            }
+        )
+    )
     home = tmp_path / "h"
     code, out = pd(home, "kaiti", SVC, "--settings", str(s), *flags, model=Model(_draft_for(SVC, "none")))
     assert code == 0 and "开放道" in out, out
