@@ -72,9 +72,11 @@ from .state import (  # noqa: E402,F401
 from .tokens import TokenRegistry, UnknownToken  # noqa: E402,F401
 from .views import LEVEL_WORDS, REGISTER, REGISTERS  # noqa: E402,F401
 from .work import (  # noqa: E402,F401
+    OPEN_SHIFT_CEILING,
     BudgetView,  # noqa: E402,F401
     in_flight,
     leases_of,
+    open_ceiling,
 )
 
 

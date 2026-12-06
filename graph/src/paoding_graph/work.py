@@ -371,6 +371,18 @@ def continuous(state: State, pid: str) -> bool:
     return state["problems"][pid].get("exec_model") == "continuous"
 
 
+# 班次模型的开放道题（开放道、没抄入 exec_model）上会话编授权的风险上限：求解与复核会话只编 r1 及以下的规则，
+# 标 r2 的不编入（open-lane §3.2、§9；适配层的 solve_reach 取的就是它）。风险高于它的规则写进范围也永远连不上，
+# 所以开题时拒，扩权卡上写明（体质修炼 007，cz 2026-12-06）。
+# 别的题没有题级的这一个上限：严格道随 Intent 的风险，做完模型的题批了就开
+OPEN_SHIFT_CEILING = "r1"
+
+
+def open_ceiling(state: State, pid: str) -> str | None:
+    """这道题的会话最高开到哪一档风险；没有题级上限的题 None。"""
+    return OPEN_SHIFT_CEILING if open_lane(state, pid) and not continuous(state, pid) else None
+
+
 def wrap_up_reserve(cap: int) -> int:
     """收尾保留的数额：上限的 10%，向上取整。"""
     return -(-cap * WRAP_UP_PCT // 100)

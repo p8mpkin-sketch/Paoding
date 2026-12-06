@@ -18,6 +18,7 @@ from paoding_graph.contract import (
     closeout_items,
     intent_status,
     node_levels,
+    open_ceiling,
     seen_card,
 )
 
@@ -426,6 +427,18 @@ def scope_card(state: dict, pid: str, rid: str) -> str:
             else (f"风险表第 {rows[k] + 1} 条" if rows[k] is not None else "风险表未命中，按缺省 r2")
         )
         o.add("structure", f"新增 {r['resource']} {r['pattern']} {','.join(r['actions'])} 风险 {r['risk']}（{src}）")
+    ceiling = open_ceiling(state, pid)  # 体质修炼 007：班次模型的开放道题，会话只开到这一档
+    if ceiling is not None and x["status"] == "pending":
+        rank = ("r0", "r1", "r2").index
+        above = [r for r in x["rules"] if rank(r["risk"]) > rank(ceiling)]
+        for r in above:
+            o.add(
+                "structure",
+                f"注意：这道题的会话只开 {ceiling} 及以下的规则，{r['pattern']}（{r['risk']}）批了也连不上；"
+                f"要用它，在风险表里给它登记 {ceiling} 后新开任务",
+            )
+        if len(above) < len(x["rules"]):
+            o.add("structure", f"这道题的会话只开 {ceiling} 及以下的规则：批准时风险上调到 {ceiling} 以上就连不上")
     for r in state["problems"][pid]["scope"]:
         if "revoked" not in r:
             o.add("structure", f"现有 {r['resource']} {r['pattern']} {','.join(r['actions'])} {r['risk']}")

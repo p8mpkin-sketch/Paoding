@@ -22,9 +22,7 @@ from .common import (
     _reason,
     _ref,
     _rule,
-    shape_fault,
-    spans_fault,
-    spans_refusal,
+    open_scope_fault,
 )
 
 # ---------- 校验 ----------
@@ -224,8 +222,7 @@ def _v_open_problem(state: State, actor: Actor, pid: str, body: Obj, cfg: Config
     scope = [_rule(r, stated=True) for r in body.children("scope")]
     if not scope:
         return Reject("schema_error", "scope 必填且非空")
-    # 006-8：端口段与整机通配只在将抄入 exec_model 的题上、开关开着时收；三种形状都不是的 net 地址拒
-    no = spans_fault(scope, spans_refusal(cfg, accept == "open" and cfg.exec_model is not None)) or shape_fault(scope)
+    no = open_scope_fault(scope, accept, cfg)  # 端口段与整机通配（006-8）、地址形状、会话上限（体质修炼 007）
     if no is not None:
         return no
     b = body.child("budget")

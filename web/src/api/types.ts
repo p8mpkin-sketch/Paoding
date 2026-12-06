@@ -529,6 +529,8 @@ export type ScopeDisplay = {
   readonly?: { version: number; digest: string };
   /** 这张卡上人可以把申请的端口改宽成同一台主机的一段端口或整台主机（体质修炼 006-8，grant_scope 的 patterns）；不可以时不出现。 */
   widen?: boolean;
+  /** 这道题的会话只开到这一档风险（体质修炼 007：班次模型的开放道题是 r1）。风险高于它的规则批了也连不上；没有题级上限的题不出现（严格道随 Intent 的风险，做完模型的题批了就开）。 */
+  ceiling?: Risk;
 };
 /** 续期卡随 M1 落地（真图服务现在返回 not_enabled）；字段形状是 F1 的暂行约定。 */
 export type ExtensionFields = { progress_since_50: string[]; spent_usd_milli: number; cap_usd_milli: number };
