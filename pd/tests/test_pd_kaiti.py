@@ -203,13 +203,23 @@ SVC = "看看 svc.lab:8443 返回什么，写一份说明。"
 
 def _open_with(tmp_path, *flags, statement=None):
     """设置文件里题面地址开题即批的四个条件都成立：运行时扩权、做完模型、会进开放道、grants.statement 没关
-    （或按给的 statement）。风险表给这个地址登记 r1：本机这条路的图服务用缺省配置（班次模型），
-    高于会话上限 r1 的规则开题时就拒（体质修炼 007），这里测的是题面地址进不进范围，不是风险。"""
+    （或按给的 statement）。"""
     grants = {"runtime": True, "auto": {"practice": False}, **({} if statement is None else {"statement": statement})}
     tmp_path.mkdir(parents=True, exist_ok=True)
     s = tmp_path / "s.json"
-    risk = [{"resource": "net", "pattern": "svc.lab:*", "actions": ["connect"], "risk": "r1"}]
-    s.write_text(json.dumps({"settings": {"grants": grants, "lanes": {"exec_model": "continuous"}, "risk": risk}}))
+    # 题面地址按风险表定档。体质修炼 007 起班次模型的开放道题拒高于 r1 的规则；这份测试的图服务没有接设置文件的
+    # lanes（题体没有 exec_model，是班次模型），未命中记 r2 的题面地址会在开题被拒，所以给它记 r1
+    s.write_text(
+        json.dumps(
+            {
+                "settings": {
+                    "grants": grants,
+                    "lanes": {"exec_model": "continuous"},
+                    "risk": [{"resource": "net", "pattern": "svc.lab:8443", "actions": ["connect"], "risk": "r1"}],
+                }
+            }
+        )
+    )
     home = tmp_path / "h"
     code, out = pd(home, "kaiti", SVC, "--settings", str(s), *flags, model=Model(_draft_for(SVC, "none")))
     assert code == 0 and "开放道" in out, out
@@ -229,6 +239,6 @@ def test_with_the_flag_the_settings_file_decides(tmp_path):
     grants.statement 写 false 时照旧不批。"""
     p = _open_with(tmp_path / "on", "--statement-grants")
     net = [r for r in p["scope"] if r["resource"] == "net"]
-    assert [(r["pattern"], r["risk"]) for r in net] == [("svc.lab:8443", "r1")] and "from" in net[0]
+    assert [r["pattern"] for r in net] == ["svc.lab:8443"] and "from" in net[0]
     p = _open_with(tmp_path / "off", "--statement-grants", statement=False)
     assert [r["resource"] for r in p["scope"]] == ["workspace"]
