@@ -24,7 +24,7 @@ def deliver(rig, graph):  # noqa: F811
     lid = lease_solve(graph)
     rig.script(
         [
-            {"tool": "Write", "input": {"file_path": "calc.py", "content": "print(6*7)\n"}},
+            {"tool": "Edit", "input": {"file_path": "calc.py", "old_string": "", "new_string": "print(6*7)\n"}},
             {"tool": EXEC, "input": {"cmd": "python calc.py"}},
             {
                 "tool": DELIVER,

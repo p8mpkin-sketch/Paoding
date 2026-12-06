@@ -186,6 +186,7 @@ class SessionRecord:
     model: str = ""  # 这个会话实际用的模型 id（按任务的模型档案解析，AC6.1）
     model_profile: str | None = None
     tool_calls: int | None = None  # 这个会话调了几次工具（司南的故障退避看它是不是一次都没调）；没起来的是 0
+    tools_missing: list[str] | None = None  # 提示词说有、CLI 起来时报的工具清单里却没有的（见 _round）
 
 
 def local_launcher(argv: list[str], env: dict[str, Any], cwd: Path) -> subprocess.Popen[Any]:
@@ -492,6 +493,7 @@ class SessionRunner:
                 **({"reviewed": s.reviewed} if reviews else {}),
                 "package_ref": rec.package_ref,
                 "proxy": {"requests": t.requests if t else 0, "usd_milli": t.spent_usd_milli if t else 0},
+                **({"tools_missing": rec.tools_missing} if rec.tools_missing else {}),
             }
             data = json.dumps(transcript, ensure_ascii=False, sort_keys=True).encode()
             body = {"lease": lease_id, "outcome": outcome}
@@ -949,6 +951,10 @@ class SessionRunner:
             _terminate(proc)
         last = [self.clock()]
         turns = [0]
+        # 提示词说有的工具，CLI 起来时报的清单里都该有（backend.FILE_TOOLS 的来历）。驱动程序的会话不报文件工具，不核
+        expected = (
+            {*be.FILE_TOOLS, *(f"mcp__{be.MCP_NAME}__{t}" for t in plan.proxy_tools)} if plan.program is None else set()
+        )
 
         stdout = proc.stdout
         assert stdout is not None  # 启动器总以 stdout=PIPE 起 CLI
@@ -961,6 +967,16 @@ class SessionRunner:
                 except ValueError:
                     continue
                 rec.events.append({"round": rec.rounds, **ev})
+                if ev.get("type") == "system" and ev.get("subtype") == "init" and expected:
+                    missing = sorted(expected - set(ev.get("tools") or ()))
+                    if missing and missing != rec.tools_missing:
+                        rec.tools_missing = missing
+                        LOG.warning(
+                            "会话 %s 第 %d 轮：CLI 报的工具清单里没有 %s（提示词说有）",
+                            plan.lease_id,
+                            rec.rounds,
+                            missing,
+                        )
                 if "activity" in lv and isinstance(ev, dict):
                     new = lv["activity"].feed(ev, rec.rounds)
                     if new and lv.get("ledger"):

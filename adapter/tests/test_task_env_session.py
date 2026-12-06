@@ -199,7 +199,9 @@ def test_one_workspace_per_task_and_no_copy_between_sessions(tmp_path, upstream)
     g, rig = make(tmp_path, upstream)
     try:
         lid1 = lease_solve(g, key="s1")
-        rig.script([{"tool": "Write", "input": {"file_path": "PLAN.md", "content": "1. 乘一下：在做\n"}}])
+        rig.script(
+            [{"tool": "Edit", "input": {"file_path": "PLAN.md", "old_string": "", "new_string": "1. 乘一下：在做\n"}}]
+        )
         assert rig.run(lid1).release["outcome"] == "nothing"
         lid2 = lease_solve(g, key="s2")
         rig.script([{"tool": "Read", "input": {"file_path": "PLAN.md"}}])
