@@ -2,6 +2,8 @@
 
 模型拿到的是剪过答案的原文与区间表，回答一份 JSON。Schema 之外的字段、类型不对、引用不存在的区间：
 整份草案作废（DraftError），不做"尽量理解"。模型自己写的字只有 title。
+例外是只用来取缺省的几项（SOFT：交付物、时长、金额、档位、材料）：其中一项指错了，只丢这一项，按草案没给它处理，
+丢了什么记进 Draft.dropped（体质修炼 008）。丢不是理解：不猜模型想指哪里，只是不用它这一项的答案。
 请求经端点代理（I6）：调用方给的是代理地址与"开题"账户的任务令牌，真实密钥不在本进程。
 """
 
@@ -17,6 +19,9 @@ from .extract import Extraction
 
 FORMS = ("answer", "command", "external", "none")  # 全集；某个部署实际可用的形态见 catalog.Catalog.kinds()
 TIERS = ("easy", "medium", "hard")
+# 可降级的几项（体质修炼 008）：草案里给错了只丢这一项。它们只决定取不取缺省，不决定授权范围（entries）、
+# 判据（check）与目标（goal_sentence），丢了也不会多开什么、少判什么
+SOFT = ("deliverable", "deadline", "spend", "tier_guess", "materials")
 # quoted：引用的日志、报错、别人发来的文字里的地址（体质修炼 006-7）。提示里只在该功能生效时才提到它（system）；
 # 不生效的题上草案给了它，按 reference 处理
 ROLES = ("entry", "reference", "quoted")
@@ -41,6 +46,8 @@ class Draft:
     materials: tuple[str, ...] = ()
     model: str = ""  # 起草所用的模型档案名（记进出处账）
     extra: dict[str, Any] = field(default_factory=dict)
+    # 起草给错、已经丢掉的可降级项：(字段, 原因)。只在这一次解析里有，draft_doc 不带它（交回的草案里那一项就是空的）
+    dropped: tuple[tuple[str, str], ...] = ()
 
 
 def draft_doc(d: Draft) -> dict[str, Any]:
@@ -70,7 +77,7 @@ def _sid(v: Any, ext: Extraction, kinds: tuple[str, ...], what: str) -> str:
 
 
 def parse_draft(doc: Any, ext: Extraction, model: str = "") -> Draft:
-    """严格解析：任何不合 Schema 之处即 DraftError。"""
+    """严格解析：任何不合 Schema 之处即 DraftError；可降级的几项（SOFT）给错了只丢那一项，记进 dropped。"""
     if not isinstance(doc, dict):
         raise DraftError("草案须是 JSON 对象")
     extra = set(doc) - _KEYS
@@ -92,11 +99,18 @@ def parse_draft(doc: Any, ext: Extraction, model: str = "") -> Draft:
         entries.append((_sid(e["span"], ext, may, "entries.span"), str(e["role"])))
     if len({s for s, _ in entries}) != len(entries):
         raise DraftError("entries 有重复区间")
+    dropped: list[tuple[str, str]] = []
+
+    def soft(what: str, check: Any) -> Any:
+        try:
+            return check()
+        except DraftError as e:
+            dropped.append((what, str(e)))
+            return None
+
     deliverable = doc.get("deliverable")
     if deliverable is not None:
-        if not isinstance(deliverable, dict) or set(deliverable) != {"span"}:
-            raise DraftError("deliverable 须为 {span}")
-        deliverable = _sid(deliverable["span"], ext, ("file",), "deliverable.span")
+        deliverable = soft("deliverable", lambda: _deliverable(doc["deliverable"], ext))
     check = doc.get("check")
     if not isinstance(check, dict) or check.get("form") not in FORMS or set(check) - {"form", "spans"}:
         raise DraftError("check 须为 {form: answer|command|external|none, spans?}")
@@ -107,16 +121,43 @@ def parse_draft(doc: Any, ext: Extraction, model: str = "") -> Draft:
             f"check.form={check['form']} 须且只须指向一个{'代码' if check['form'] == 'command' else '地址'}区间"
         )
     deadline = doc.get("deadline")
-    deadline = None if deadline is None else _sid(deadline, ext, ("duration",), "deadline")
+    if deadline is not None:
+        deadline = soft("deadline", lambda: _sid(doc["deadline"], ext, ("duration",), "deadline"))
     spend = doc.get("spend")
-    spend = None if spend is None else _sid(spend, ext, ("money",), "spend")
+    if spend is not None:
+        spend = soft("spend", lambda: _sid(doc["spend"], ext, ("money",), "spend"))
     tier = doc.get("tier_guess")
     if tier is not None and tier not in TIERS:
-        raise DraftError("tier_guess 取 easy/medium/hard")
-    mats = tuple(_sid(x, ext, ("sentence", "url", "addr"), "materials") for x in doc.get("materials") or [])
+        dropped.append(("tier_guess", "tier_guess 取 easy/medium/hard"))
+        tier = None
+    raw_mats = doc.get("materials")
+    mats: tuple[str, ...] = ()
+    if raw_mats is not None and not isinstance(raw_mats, list):
+        dropped.append(("materials", "materials 须为区间 id 列表"))
+    else:
+        for x in raw_mats or []:
+            got = soft("materials", lambda x=x: _sid(x, ext, ("sentence", "url", "addr"), "materials"))
+            mats += (got,) if got is not None else ()
     return Draft(
-        title.strip(), goal, tuple(entries), deliverable, check["form"], spans, deadline, spend, tier, mats, model
+        title.strip(),
+        goal,
+        tuple(entries),
+        deliverable,
+        check["form"],
+        spans,
+        deadline,
+        spend,
+        tier,
+        mats,
+        model,
+        dropped=tuple(dropped),
     )
+
+
+def _deliverable(v: Any, ext: Extraction) -> str:
+    if not isinstance(v, dict) or set(v) != {"span"}:
+        raise DraftError("deliverable 须为 {span}")
+    return _sid(v["span"], ext, ("file",), "deliverable.span")
 
 
 # ---------- 提示 ----------
