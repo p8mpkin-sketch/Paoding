@@ -1,0 +1,27 @@
+# 做完模型对照的专用实例：组装配置样例（docs/design/fenjue/18-v1-plan.md 第 6.7 节；写法照
+# docs/design/fenjue/17-exec-model-compare-prep.md 第 1.2 节与第 3.1 节；运行手册 scripts/trial/compare.md）。
+#
+# 用法（单独的数据目录、单独的口，不与日常实例共用）：
+#   uv run python scripts/run.py --home <对照用的新数据目录> --port <不与日常实例相同的口> --config scripts/trial/compare.yaml
+#
+# 这一份只管“组装”：改了要重启实例才生效。执行模型本身（lanes.exec_model）不在这里，在设置里，见 compare.md 第 2 节。
+# 尖括号里的是占位：端点、登录信息、模型标识按人当天的部署指令填，不进仓库（17 附篇第 1.2 节）。
+
+backend:
+  kind: real                          # 对照要真后端；fake 只供测试
+  image: <CLI 的镜像>                  # 模型容器的镜像（real 必填）
+  upstream: <端点地址>                 # 按当天的部署指令
+  api_key_env: <放密钥的环境变量名>     # 密钥只经环境变量给，不写进本文件
+  model: <与评测台登记一致的模型>       # 缺省档案的模型；求解会话按设置 models.routes.solve 取档案（compare.md 第 2.1 节）
+
+executor:
+  kind: docker                        # none 没有执行环境，不能拿来对照
+  # bases 不写：缺省 basic: python:3.12-slim、full: paoding-full:1（写了的逐项盖在缺省上）
+  # continuous_base 不写，即 full。写 basic 即撤回到 basic 镜像（compare.md 第 3 节第 2 级）
+  # system_packages 不写，即开（装得了系统包）
+  companions: [pd-relay-8810]         # 伴随服务：连评测台的中继（17 附篇第 3.1 节）。登记不放行，照旧要有规则
+
+stall_s: 600                          # 一次模型请求多久没有输出算停滞（17 附篇第 4.1 节；代码缺省已是 600，写出来钉住）
+env_hibernate_s: 300                  # 交付了的题 5 分钟就休眠、让出网络（17 附篇第 4.6 节办法一）
+# env_close_grace_s: 600              # 关题后过这么久销毁环境，缺省 600
+# max_sessions: 3                     # 每道题同时在途的会话上限，缺省 3
