@@ -11,7 +11,7 @@ from paoding_fenjue import shihuo
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # 量具在仓库根下，不是装进环境的包
 from liangju import shihuotai, tici  # noqa: E402
-from liangju.common import sha, write_json  # noqa: E402
+from liangju.common import read_json, sha, write_json  # noqa: E402
 
 JUDGE = {"model": "盲判的模型", "version": "7", "prompts": "p1", "sample": 3, "seconds_per_item": 60}
 ARM = {
@@ -76,6 +76,14 @@ def test_the_record_the_bench_writes_is_one_the_verdict_side_accepts(tmp_path):
     assert set(shihuo.RECORD_KEYS) <= set(record)
     cells = shihuo.pairs(record, PLAN)["B:B1"]  # 四格由逐题次的结果重算
     assert cells == {"both": 2, "first": 2, "second": 0, "neither": 0}
+    # 试火的账（K2b-2）另报的这一批实际花掉的，放在 cost 里另一栏；判定那一头照样收
+    runs = read_json(bdir / "runs.json")
+    kept = [{"key": r["key"], "arm": r["key"].split("/")[0], "pid": r["pid"], "kind": "kept"} for r in runs]
+    entries = [{**e, "cost_usd_milli": 40, "floor": False} for e in kept]
+    entries.append({**entries[0], "pid": "j-1-void", "kind": "voided", "cost_usd_milli": 7})
+    write_json(bdir / "ledger.json", {"v": 1, "total_usd_milli": 800, "entries": entries})
+    record = shihuotai.build_record(bdir, tmp_path / "q.json", PLAN)
+    assert record["cost"]["ledger"]["spent_usd_milli"] == 327 and shihuo.check_record(record, PLAN) == []
 
 
 def test_what_is_not_a_finished_judging_trial_is_turned_down(tmp_path):

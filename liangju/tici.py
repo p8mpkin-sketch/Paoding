@@ -106,6 +106,17 @@ def actual(prices: dict[str, Any], events: list[dict[str, Any]]) -> tuple[int | 
     return math.ceil(total - 1e-9), calls
 
 
+def cost_of(prices: dict[str, Any], events: list[dict[str, Any]]) -> int:
+    """一道题的事件里每一条计量事件按同一张价表折算（一律高峰价），合计后向上取整成毫美元。一次运行里用过不止一个
+    模型时逐个模型折算。题次记录的 `cost_usd_milli` 与试火的账（K2b-2）都是这个数。"""
+    micro = sum(
+        convert_micro(prices, str(e["body"].get("model", "")), _used(e["body"]))
+        for e in events
+        if e.get("kind") == "cost"
+    )
+    return math.ceil(micro / 1000 - 1e-9)
+
+
 def save(root: Path, a: Attempt) -> Path:
     if a.status not in STATUSES:
         raise Refused(f"运行状态只取 {STATUSES}，不是 {a.status!r}")
@@ -160,7 +171,26 @@ def _own(export: Path) -> dict[str, Any]:
     ]
     st = read_json(export / "model_stats.json") if (export / "model_stats.json").exists() else {}
     own["model_calls"] = {k: st.get(k) for k in ("truncated", "upstream_timeouts", "gave_up")}
+    own["ledger"] = _ledger(ql.get("ledger"))
     return own
+
+
+def _count(v: Any) -> int | None:
+    return v if isinstance(v, int) and not isinstance(v, bool) else None
+
+
+def _ledger(led: Any) -> dict[str, Any] | None:
+    """引擎自己的预算账（K2b-1，`ql.json` 的 `ledger`）的读数：开没开、上限、已花（毫美元），被拒与估低了的只数
+    次数（那两样逐条记着调用的键，不进题次记录）。导出里没有这一栏（按题读之外的运行、K2b-1 之前的引擎）写 None。"""
+    if not isinstance(led, dict):
+        return None
+    return {
+        "on": led.get("on") is True,
+        "cap": _count(led.get("cap")),
+        "spent": _count(led.get("spent")),
+        "refused": len(led.get("refused") or []),
+        "under_estimated": len(led.get("under_estimated") or []),
+    }
 
 
 def _cite(f: dict[str, Any]) -> str:
@@ -229,10 +259,7 @@ def from_export(
         "output": sum(int(c.get("tokens_out", 0)) for c in costs),
         "calls": len(costs),
     }
-    micro = sum(  # 一次运行里用过不止一个模型时逐个模型折算，合计后再取整
-        convert_micro(prices, str(c.get("model", "")), _used(c)) for c in costs
-    )
-    cost = math.ceil(micro / 1000 - 1e-9)
+    cost = cost_of(prices, events)
     billed, billed_calls = actual(prices, events)
     spent = int((budget.get("spent") or {}).get("usd_milli") or 0)
     cap = int((budget.get("cap") or {}).get("usd_milli") or 0) or None

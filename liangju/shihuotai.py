@@ -29,8 +29,14 @@
 
 **跑的时候核对。** 每个题次读回的模型标识要与登记的相同：不同的那个题次作废、重跑一次；重跑仍然不同，整条臂
 不符，试火中止。每个题次有看门狗的时限（批次头里的，没有计划时用 `--watchdog-s`）：到了记「看门狗」，这个题次
-不过线。带计划的批次有总花费上限：各题次的花费加起来到了上限，不再开新的题次，试火中止，结局未判。
-没有计划的批次可以用 `--total-usd` 给一个总额，到了同样不再开新的题次。
+不过线。
+
+**试火的账（K2b-2，现行设计 4.6）。** 这一批花掉的每一分钱都进批次目录的 `ledger.json`：收下的题次、读回的模型
+不符而作废重跑的那一次、试火中止时停掉的在途题次，各记一笔（折算，一律高峰价，与题次记录同一个算法）。开一个
+题次之前先在账上预留它的上限（开题时给实例的那个数）：已花、在途的预留与这一个的上限加起来超过总上限，就不开，
+试火中止，结局未判（账在开题之前就拒）。各题次各自的花费由实例的预算账与端点代理的硬顶管住，所以这一批的
+花费不超过总上限加上各题次超出自己上限的那一点（引擎一侧至多一次调用的输出，K2b-1）。已花超过总上限时同样
+中止。带计划的批次总上限取计划里的；没有计划的批次可以用 `--total-usd` 给一个，不给就没有总额（账照记）。
 
 **到时停题。** 题次到了时限，试火台把实例上的那道题停掉，两道闸：试火台以人的令牌提交一条关题（`close_problem`，
 理由 `shihuotai:watchdog`），实例看到题已关就叫停在途的会话；开题时写给实例的墙钟（`wall_for`）兜底，人关不掉的
@@ -99,6 +105,7 @@ STOP_HTTP_S = 30.0  # 停题时对实例的每一次调用等多久算不应答
 INSTANCE_SOFT_LINE = 0.9
 WALL_MARGIN_S = 120.0  # 实例开题计时早于试火台开始等，再加轮询的间隔：给墙钟留的余量
 ABORT_WHYS = ("total-cap", "abort", "interrupt")  # 试火中止时去停在途题次的三种理由
+LEDGER_FILE = "ledger.json"  # 试火的账：这一批花掉的每一笔（K2b-2）
 DEFAULT_WATCHDOG_S = 3600.0
 DEFAULT_USD = 20.0  # 〔占位〕没有计划的批次每个题次的预算（美元）；带计划的批次用计划里的每题上限
 SAFE = re.compile(r"[^a-z0-9-]+")
@@ -598,6 +605,10 @@ def preflight(a: argparse.Namespace) -> Bench:
         total = int(float(a.total_usd) * 1000)
         if total <= 0:
             raise Refused("--total-usd 要是正数")
+    if total is not None and total < int(per):
+        raise Refused(
+            f"总上限 {total} 毫美元连一个题次的上限 {per} 毫美元都放不下：开题之前在账上预留不出来，一个题次也开不了"
+        )
     limits: dict[str, int] = {}
     for name, usd in _pairs(getattr(a, "limit_usd", None), "--limit-usd").items():
         if not batch.get("canary"):
@@ -638,6 +649,65 @@ class Aborted(Exception):
     """试火中止：整条臂读回的模型不符，或花费到了总上限。结局未判。"""
 
 
+class Ledger:
+    """试火的账（K2b-2）：这一批花掉的每一笔，与开题之前的预留。不是线程安全的，由 `Runner.lock` 管着。
+
+    一笔是 `{"key", "arm", "pid", "kind", "cost_usd_milli", "floor"}`：`kind` 取 kept（收下的题次）、voided（读回
+    的模型不符、作废重跑的那一次）、halted（试火中止时停掉的在途题次）；`floor` 为真时这笔只是下限（停失败，
+    那道题可能还在花钱；或者花费没读到，记 0）。预留只在内存里：进程退出时在途的题次要么记了一笔，要么下回接着
+    跑时照同一个题号等它（`Runner._engine` 先看实例上开没开过），跑完再记。原形适配拒跑、没写出记录的那一次
+    花了多少不知道，不记（试火随之中止）。"""
+
+    def __init__(self, path: Path, total: int | None, rows: dict[str, dict[str, Any]]) -> None:
+        self.path, self.total, self.reserved = path, total, 0
+        if path.exists():
+            self.entries: list[dict[str, Any]] = list(read_json(path)["entries"])
+        else:  # K2b-2 之前跑过的批次接着跑：账从收下的题次起，那时作废与中止时停掉的花费没有记，补不回来
+            self.entries = [
+                {
+                    "key": r["key"],
+                    "arm": r["arm"],
+                    "pid": r.get("pid"),
+                    "kind": "kept",
+                    "cost_usd_milli": int(r.get("cost_usd_milli") or 0),
+                    "floor": False,
+                }
+                for _, r in sorted(rows.items())
+            ]
+
+    @property
+    def spent(self) -> int:
+        return sum(int(e["cost_usd_milli"]) for e in self.entries)
+
+    def reserve(self, cap: int) -> str | None:
+        """开一个题次之前预留它的上限。放不下就回拒绝的原话，不预留。"""
+        if self.total is not None and self.spent + self.reserved + cap > self.total:
+            return (
+                f"账上放不下下一个题次：已花 {self.spent}、在途的预留 {self.reserved}、这一个的上限 {cap}，"
+                f"合计超过总上限 {self.total} 毫美元：账说停，试火中止"
+            )
+        self.reserved += cap
+        return None
+
+    def release(self, cap: int) -> None:
+        self.reserved -= cap
+
+    def book(self, job: Job, pid: str | None, kind: str, cost: int, *, floor: bool = False) -> None:
+        self.entries.append(
+            {"key": job.key, "arm": job.arm, "pid": pid, "kind": kind, "cost_usd_milli": int(cost), "floor": floor}
+        )
+        write_json(self.path, {"v": 1, "total_usd_milli": self.total, "entries": self.entries})
+
+    @property
+    def over(self) -> bool:
+        return self.total is not None and self.spent > self.total
+
+
+def _floor(att: tici.Attempt) -> bool:
+    """这个题次的花费只是下限：到时限去停而停失败，那道题可能还在花钱。"""
+    return bool((att.stop or {}).get("cost_is_floor"))
+
+
 def _fits(arm: dict[str, Any], seen: list[str]) -> bool:
     """读回的模型标识与登记的相同。没有一次调用的题次没有可读回的，不算不符（它本来就不过线）。"""
     return not seen or seen == [arm["model"]]
@@ -649,17 +719,24 @@ class Runner:
         self.path = bench.batch_dir / "runs.json"
         self.rows: dict[str, dict[str, Any]] = {r["key"]: r for r in read_json(self.path)} if self.path.exists() else {}
         self.lock, self.halt = threading.Lock(), threading.Event()
+        self.settled = threading.Condition(self.lock)  # 有题次放出了预留：等着开题的再试一次
         self.why, self.code = "", ""
         self.stops_path = bench.batch_dir / "stops.json"  # 每一次去停一道题的经过：到时限的，中止时在途的
         self.stops: list[dict[str, Any]] = read_json(self.stops_path) if self.stops_path.exists() else []
-        self.spent = sum(int(r.get("cost_usd_milli") or 0) for r in self.rows.values())
+        self.ledger = Ledger(bench.batch_dir / LEDGER_FILE, bench.total_cap, self.rows)
         self.archives: dict[str, bytes] = {}
+
+    @property
+    def spent(self) -> int:
+        """这一批花掉的合计（折算）：试火的账上每一笔加起来，连同作废重跑的与中止时停掉的。"""
+        return self.ledger.spent
 
     def abort(self, why: str, code: str = "abort") -> None:
         with self.lock:
             if not self.why:
                 self.why, self.code = why, code
-        self.halt.set()
+            self.halt.set()
+            self.settled.notify_all()  # 等着预留的不再等
 
     def _stopped(self, job: Job, pid: str | None, where: str, st: dict[str, Any]) -> None:
         with self.lock:
@@ -696,7 +773,14 @@ class Runner:
             due = state == "watchdog"
             st = stop(inst, pid, "watchdog" if due else self.code or "abort", to_wall=due)
             self._stopped(job, pid, inst.url, st)
-        if state == "halted":
+        if state == "halted":  # 中止时停掉的：不出题次记录，花掉的钱照样进账
+            try:
+                cost, unread = tici.cost_of(self.prices, events_of(inst, pid)), False
+            except Refused:  # 读不到（实例不应答、价表里没有那个模型）：记 0、标成下限，汇总里报出来
+                cost, unread = 0, True
+            with self.lock:
+                failed = (st or {}).get("result") == "failed"
+                self.ledger.book(job, pid, "halted", cost, floor=failed or unread)
             return None, row
         events, budget, answer = tici.fetch(inst.url, pid)
         att = tici.from_export(
@@ -772,43 +856,77 @@ class Runner:
             self._stopped(job, rec["task"], "原形适配", att.stop)
         return att, row
 
+    def _admit(self, cap: int) -> bool:
+        """开一个题次之前在账上预留它的上限。放不下而有在途的题次，等它们记了账、放出预留再试（它们多半花不满
+        自己的上限）；没有在途的仍放不下，账说停，试火中止。试火已经中止了回假。"""
+        with self.settled:
+            while not self.halt.is_set():
+                refused = self.ledger.reserve(cap)
+                if refused is None:
+                    return True
+                if not self.ledger.reserved:
+                    break
+                self.settled.wait(timeout=1.0)
+            else:
+                return False
+        self.abort(refused, "total-cap")
+        return False
+
+    def _release(self, cap: int) -> None:
+        with self.settled:
+            self.ledger.release(cap)
+            self.settled.notify_all()
+
     def one(self, job: Job) -> None:
         if self.halt.is_set() or job.key in self.rows:
             return  # 中止了不再开新的；跑完的不重跑
         arm = self.b.batch["arms"][job.arm]
         run = self._prototype if arm["role"] == "yuanxing" else self._engine
+        cap = self.b.limits.get(job.arm, self.b.usd_milli)  # 开题时给这个题次的上限：开之前在账上预留它
+        held = 0  # 先记账、后放预留，不留一段两头都不算的空当
         try:
-            voided: list[dict[str, Any]] = []
-            for nth in (1, 2):
-                att, row = run(job, nth)
-                if att is None:
-                    return
-                if _fits(arm, att.models_seen):
-                    break
-                voided.append({"pid": row["pid"], "models_seen": att.models_seen})  # 这个题次作废，重跑一次
-            else:
-                seen = voided[-1]["models_seen"]
-                raise Aborted(f"{job.arm} 臂读回的模型标识是 {seen}，登记的是 {arm['model']}：整条臂不符")
-        except (Aborted, Refused) as e:
-            self.abort(str(e))
-            return
-        tici.save(self.b.batch_dir, att)
-        with self.lock:
-            self.rows[job.key] = {
-                "key": job.key,
-                "arm": job.arm,
-                "question": job.question,
-                "rep": job.rep,
-                **row,
-                "status": att.status,
-                "cost_usd_milli": att.cost_usd_milli,
-                "voided": voided,
-            }
-            write_json(self.path, [self.rows[k] for k in sorted(self.rows)])
-            self.spent += att.cost_usd_milli
-            over = self.b.total_cap is not None and self.spent >= self.b.total_cap
+            try:
+                voided: list[dict[str, Any]] = []
+                for nth in (1, 2):
+                    if not self._admit(cap):
+                        return
+                    held = cap
+                    att, row = run(job, nth)
+                    if att is None:  # 中止时停掉的：花费在 _engine 里已经记了一笔
+                        return
+                    if _fits(arm, att.models_seen):
+                        break
+                    voided.append({"pid": row["pid"], "models_seen": att.models_seen})  # 这个题次作废，重跑一次
+                    with self.lock:  # 作废的那一次花掉的钱照样进账
+                        self.ledger.book(job, row["pid"], "voided", att.cost_usd_milli, floor=_floor(att))
+                    self._release(held)
+                    held = 0
+                else:
+                    seen = voided[-1]["models_seen"]
+                    raise Aborted(f"{job.arm} 臂读回的模型标识是 {seen}，登记的是 {arm['model']}：整条臂不符")
+            except (Aborted, Refused) as e:
+                self.abort(str(e))
+                return
+            tici.save(self.b.batch_dir, att)
+            with self.lock:  # 先记账再记跑完：两步之间断了，接着跑时这个题次照同一个题号取回、再记一笔（宁可多记）
+                self.ledger.book(job, row["pid"], "kept", att.cost_usd_milli, floor=_floor(att))
+                self.rows[job.key] = {
+                    "key": job.key,
+                    "arm": job.arm,
+                    "question": job.question,
+                    "rep": job.rep,
+                    **row,
+                    "status": att.status,
+                    "cost_usd_milli": att.cost_usd_milli,
+                    "voided": voided,
+                }
+                write_json(self.path, [self.rows[k] for k in sorted(self.rows)])
+                over = self.ledger.over
+        finally:
+            if held:
+                self._release(held)
         if over:
-            self.abort(f"花费合计 {self.spent} 毫美元到了总上限 {self.b.total_cap}：账说停，试火中止", "total-cap")
+            self.abort(f"花费合计 {self.spent} 毫美元超过了总上限 {self.b.total_cap}：账说停，试火中止", "total-cap")
 
     def recheck(self) -> None:
         """接着跑之前，先把上一回停失败、到现在还没有核过停住的题核一遍：还开着的再停一次；仍停不住就不开新的
@@ -880,7 +998,8 @@ def run(a: argparse.Namespace) -> int:
     runner.run(jobs, int(bench.batch.get("parallel") or 4))
     done = sum(1 for j in jobs if j.key in runner.rows)
     print(
-        f"跑完 {done}/{len(jobs)} 个题次，花费合计 {runner.spent} 毫美元（折算）；题次记录在 {batch_dir / 'attempts'}"
+        f"跑完 {done}/{len(jobs)} 个题次，花费合计 {runner.spent} 毫美元（折算；试火的账上每一笔，连同作废重跑的与"
+        f"中止时停掉的）；题次记录在 {batch_dir / 'attempts'}"
     )
     if runner.stops:
         print(stops_line(runner.stops))
@@ -982,6 +1101,8 @@ def build_record(
     cap = (batch.get("caps") or {}).get("per_question_usd_milli")
     items, arms = [], {}
     per_arm: dict[str, list[huizong.Row]] = {}
+    ledger = huizong.trial_ledger(batch_dir)
+    huizong.check_booked(ledger, tici.load_all(batch_dir))  # 与汇总同一个算法：花费从账里取数
     for a in tici.load_all(batch_dir):
         blind = index.get((a.arm, a.question, a.rep))
         f = batch_dir / "verdicts" / f"{blind}.json"
@@ -1030,10 +1151,21 @@ def build_record(
         "judge": {k: judge[k] for k in ("model", "version", "prompts")},
         "items": sorted(items, key=lambda x: (x["arm"], x["q"], x["run"])),
         "readings": readings_of(per_arm, dims or {}),
-        "cost": {"total_usd_milli": sum(i["cost_usd_milli"] for i in items)},
+        "cost": {"total_usd_milli": sum(i["cost_usd_milli"] for i in items), **_spent(ledger)},
         "reuse": batch.get("reused") or [],
         "bench": bench_version(),
     }
+
+
+def _spent(ledger: dict[str, Any] | None) -> dict[str, Any]:
+    """试火记录里另报这一批实际花掉的（试火的账）：`total_usd_milli` 只是记录里各题次的合计（复用来的也在里面），
+    作废重跑的与中止时停掉的不在里面。没有账的批次不报。"""
+    if ledger is None:
+        return {}
+    by = {k: sum(int(e["cost_usd_milli"]) for e in ledger["entries"] if e["kind"] == k) for k in huizong.LEDGER_KINDS}
+    floor = sum(bool(e.get("floor")) for e in ledger["entries"])
+    split = {f"{k}_usd_milli": v for k, v in by.items()}
+    return {"ledger": {"spent_usd_milli": sum(by.values()), **split, "floor": floor}}
 
 
 def record(a: argparse.Namespace) -> int:

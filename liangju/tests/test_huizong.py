@@ -271,3 +271,87 @@ def test_batch_header_registration(tmp_path):
     assert len(doc["start"]["commit"]) == 40 and doc["yuanxing_gate"].startswith("未判")
     assert pici.main(["end", "--batch", str(tmp_path / "b"), "--config", str(cfg)]) == 0
     assert read_json(tmp_path / "b" / "batch.json")["end"]["config_digest"] == doc["start"]["config_digest"]
+
+
+# ---------------------------------------------------------------- 读账（K2b-2）
+
+
+def _ledger(entries, total=None):
+    return {"v": 1, "total_usd_milli": total, "entries": entries}
+
+
+def _entry(key, kind, cost, floor=False):
+    arm = key.split("/")[0]
+    return {"key": key, "arm": arm, "pid": f"p-{key}-{kind}", "kind": kind, "cost_usd_milli": cost, "floor": floor}
+
+
+def test_the_trial_ledger_is_printed_and_the_third_condition_reads_from_it(tmp_path, monkeypatch):
+    """汇总的「试火的账」照账打印：收下的、作废重跑的、中止时停掉的分开；复用来的题次不在这一批的账上。
+    过线第三条的数就是账上收下它的那一笔。"""
+    atts = [attempt("B", "q1", 1, GOOD), attempt("B2", "q1", 1, GOOD, cost_usd_milli=30)]
+    bdir, qpath = judged(tmp_path, monkeypatch, atts)
+    assert huizong.build(bdir, qpath)["试火的账"].startswith("这一批没有试火的账")  # 旧批次照常出汇总
+    write_json(
+        bdir / "ledger.json",
+        _ledger(
+            [
+                _entry("B/q1/1", "voided", 12),
+                _entry("B/q1/1", "kept", 50),
+                _entry("B/q1/2", "halted", 9, floor=True),
+            ],
+            total=200,
+        ),
+    )
+    view = huizong.build(bdir, qpath)["试火的账"]
+    assert view["总上限（毫美元）"] == 200 and view["超过了总上限"] is False
+    assert view["这一批花掉的（毫美元，折算：一律高峰价）"] == {
+        "合计": 71,
+        "收下的题次": 50,
+        "读回的模型不符、作废重跑的那一次": 12,
+        "试火中止时停掉的在途题次": 9,
+    }
+    assert view["只是下限的笔数（停失败，或者没读到花费）"] == 1
+    assert view["不在这一批账上的题次数（复用来的，花在来源批次）"] == 1  # B2 的那个题次
+
+
+def test_an_attempt_whose_cost_disagrees_with_the_ledger_is_refused(tmp_path, monkeypatch):
+    """题次记录与试火的账对不上：不挑一个用，汇总与试火记录都拒。"""
+    bdir, qpath = judged(tmp_path, monkeypatch, [attempt("B", "q1", 1, GOOD), attempt("B2", "q1", 1, GOOD)])
+    write_json(bdir / "ledger.json", _ledger([_entry("B/q1/1", "kept", 49), _entry("B2/q1/1", "kept", 50)]))
+    with pytest.raises(Refused, match="题次 B/q1/1 的花费，题次记录里是 50、试火的账上是 49"):
+        huizong.build(bdir, qpath)
+    assert huizong.main(["--batch", str(bdir), "--questions", str(qpath)]) == 2
+
+
+def test_the_engine_ledger_is_reported_but_not_gated(tmp_path, monkeypatch):
+    """引擎内的预算账（K2b-1）的读数只进「只报告、不进门」：开没开、账说停的、估低了的、上限与判过线用的不同的、
+    账上已花与折算花费之差。账上说没超也不改过线第三条：那一条只看折算花费与计划的每题上限。"""
+
+    def led(on=True, cap=100, spent=60, refused=0, under=0):
+        return {"on": on, "cap": cap, "spent": spent, "refused": refused, "under_estimated": under}
+
+    atts = [
+        attempt("B", "q1", 1, GOOD, cost_usd_milli=101),  # 折算超了上限：账上记着 99 也不算在预算内
+        attempt("B", "q1", 2, GOOD),
+        attempt("B", "q2", 1, GOOD),
+        attempt("B2", "q1", 1, GOOD),
+    ]
+    atts[0].own["ledger"] = led(spent=99, refused=2)
+    atts[1].own["ledger"] = led(on=False, spent=58)
+    atts[2].own["ledger"] = led(cap=40, spent=56, under=3)
+    bdir, qpath = judged(tmp_path, monkeypatch, atts)
+    doc = huizong.build(bdir, qpath)
+    b = next(x for x in doc["每条臂一组"] if x["臂"] == "B")
+    assert b["三条各自满足的题次数"]["在预算内完成"] == 2
+    got = b["只报告、不进门"]["引擎自己的预算账（K2b-1）"]
+    assert got == {
+        "有这本账的题次数": 3,
+        "账开着的题次数": 2,
+        "回退到三条线的题次数（analysis.budget_lines）": 1,
+        "账说停、进了收尾的题次数": 1,
+        "估低了的调用次数（输入按字节估的上界被超过；应当是 0）": 3,
+        "账的上限与判过线用的每题上限不同的题次数": 1,
+        "账上已花减折算花费（毫美元，每题次的中位数；账不打缓存的折扣，多半是正数）": 6,
+    }
+    b2 = next(x for x in doc["每条臂一组"] if x["臂"] == "B2")
+    assert b2["只报告、不进门"]["引擎自己的预算账（K2b-1）"].startswith("导出里没有")
