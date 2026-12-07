@@ -503,7 +503,7 @@ def test_runs_in_flight_when_the_trial_is_aborted_are_stopped_too(tmp_path, inst
     slow = shihuotai.pid_of("B", shihuotai.Job("B2", "q1", 1))
     fake = inst(deliver=lambda pid: pid != slow, tokens=OVER)
     bdir, qfile, cfg = register(tmp_path, n=1, parallel=2)
-    with pytest.raises(Refused, match="超过了总上限"):
+    with pytest.raises(Refused, match="到了总上限 2"):
         shihuotai.run(args(bdir, qfile, cfg, instance=fake.spec, usd="0.001", total_usd="0.002", watchdog_s="30"))
     assert fake.closed[slow]["reason"] == "shihuotai:total-cap"
     rows = [r for r in read_json(bdir / "stops.json") if r["pid"] == slow]
@@ -585,8 +585,13 @@ def test_an_arm_whose_model_is_wrong_every_time_stops_the_whole_trial(tmp_path, 
 
 
 def test_reaching_the_total_cap_stops_new_runs_and_leaves_the_trial_unjudged(tmp_path, inst):
-    """每题次折 1 毫美元、上限 1、总上限 2：开第三个之前账上放不下（已花 2 加这一个的上限 1），一道新题都不开。"""
+    """带计划的批次：每题次折 1 毫美元、上限 1、总上限 2：开第三个之前账上放不下（已花 2 加这一个的上限 1），
+    一道新题都不开。计划的总上限连一个题次的上限都放不下的，开跑之前就拒。"""
     fake = inst(cost=7)
+    tight = {"per_question_usd_milli": 3, "total_usd_milli": 2}
+    bdir, qfile, cfg = register(tmp_path, name="t", caps=tight, plan_hash="p" * 64, watchdog_s=30.0)
+    with pytest.raises(Refused, match="计划的总上限 2 毫美元连一个题次的上限 3 毫美元都放不下"):
+        shihuotai.preflight(args(bdir, qfile, cfg, instance=fake.spec))
     caps = {"per_question_usd_milli": 1, "total_usd_milli": 2}
     bdir, qfile, cfg = register(tmp_path, caps=caps, plan_hash="p" * 64, watchdog_s=30.0, parallel=1)
     with pytest.raises(Refused, match="账上放不下下一个题次：已花 2、在途的预留 0、这一个的上限 1"):
@@ -599,12 +604,13 @@ def test_reaching_the_total_cap_stops_new_runs_and_leaves_the_trial_unjudged(tmp
 
 
 def test_a_run_that_does_not_fit_waits_for_the_runs_in_flight_instead_of_stopping_them(tmp_path, inst):
-    """每题次上限 2、总上限 5、两路并行、每题次折 1 毫美元：账上放不下时有在途的就等它们记了账再试，不去停它们；
-    没有在途的仍放不下才中止。花费合计不超过总上限，中止时一道在途的题都没有要停。"""
+    """带计划的批次，每题次上限 2、总上限 5、两路并行、每题次折 1 毫美元：账上放不下时有在途的就等它们记了账
+    再试，不去停它们；没有在途的仍放不下才中止。花费合计不超过总上限，中止时一道在途的题都没有要停。"""
     fake = inst(delay=0.2)
-    bdir, qfile, cfg = register(tmp_path, n=2, parallel=2)
+    caps = {"per_question_usd_milli": 2, "total_usd_milli": 5}
+    bdir, qfile, cfg = register(tmp_path, n=2, parallel=2, caps=caps, plan_hash="p" * 64, watchdog_s=30.0)
     with pytest.raises(Refused, match="账上放不下下一个题次：已花 4、在途的预留 0、这一个的上限 2"):
-        shihuotai.run(args(bdir, qfile, cfg, instance=fake.spec, usd="0.002", total_usd="0.005", watchdog_s="30"))
+        shihuotai.run(args(bdir, qfile, cfg, instance=fake.spec))
     led = read_json(bdir / "ledger.json")
     assert led["total_usd_milli"] == 5 and [e["kind"] for e in led["entries"]] == ["kept"] * 4
     assert len(fake.opened) == 4 and fake.closed == {} and not (bdir / "stops.json").exists()
@@ -630,12 +636,12 @@ def test_a_planless_batch_can_be_given_a_total_too(tmp_path, inst):
     assert shihuotai.preflight(args(bdir, qfile, cfg, instance=fake.spec)).total_cap is None  # 不给就没有总额
     with pytest.raises(Refused, match="正数"):
         shihuotai.preflight(args(bdir, qfile, cfg, instance=fake.spec, total_usd="0"))
-    with pytest.raises(Refused, match="连一个题次的上限 20000 毫美元都放不下"):  # 缺省每题次 20 美元
-        shihuotai.preflight(args(bdir, qfile, cfg, instance=fake.spec, total_usd="0.002"))
-    with pytest.raises(Refused, match="合计超过总上限 2 毫美元"):
-        shihuotai.run(args(bdir, qfile, cfg, instance=fake.spec, usd="0.001", total_usd="0.002"))
+    # 没有计划的批次每题次的上限是占位的（缺省 20 美元）：不按它预留，总额照旧是「花到了就不再开新的题次」
+    with pytest.raises(Refused, match="到了总上限 2"):
+        shihuotai.run(args(bdir, qfile, cfg, instance=fake.spec, total_usd="0.002"))
     assert len(fake.opened) == 2 and read_json(bdir / "batch.json")["end"] is None
     assert "总上限" in read_json(bdir / "aborted.json")["why"]
+    assert [e["kind"] for e in read_json(bdir / "ledger.json")["entries"]] == ["kept", "kept"]  # 账照记
 
 
 # ---------------------------------------------------------------- 跑之前核对

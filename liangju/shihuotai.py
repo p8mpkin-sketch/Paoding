@@ -32,11 +32,15 @@
 不过线。
 
 **试火的账（K2b-2，现行设计 4.6）。** 这一批花掉的每一分钱都进批次目录的 `ledger.json`：收下的题次、读回的模型
-不符而作废重跑的那一次、试火中止时停掉的在途题次，各记一笔（折算，一律高峰价，与题次记录同一个算法）。开一个
-题次之前先在账上预留它的上限（开题时给实例的那个数）：已花、在途的预留与这一个的上限加起来超过总上限，就不开，
-试火中止，结局未判（账在开题之前就拒）。各题次各自的花费由实例的预算账与端点代理的硬顶管住，所以这一批的
-花费不超过总上限加上各题次超出自己上限的那一点（引擎一侧至多一次调用的输出，K2b-1）。已花超过总上限时同样
-中止。带计划的批次总上限取计划里的；没有计划的批次可以用 `--total-usd` 给一个，不给就没有总额（账照记）。
+不符而作废重跑的那一次、试火中止时停掉的在途题次，各记一笔（折算，一律高峰价，与题次记录同一个算法）。
+
+带计划的批次，开一个题次之前先在账上预留它的上限（开题时给实例的那个数，P9 算出的每题上限）：已花、在途的
+预留与这一个的上限加起来超过总上限，就不开；有在途的先等它们记了账再试，没有在途的仍放不下，试火中止，结局
+未判（账在开题之前就拒）。各题次各自的花费由实例的预算账与端点代理的硬顶管住，所以这一批的花费不超过总上限
+加上各题次超出自己上限的那一点（引擎一侧至多一次调用的输出，K2b-1）。已花超过总上限时同样中止。
+
+没有计划的批次（起点轮）每题次的上限是占位的（`--usd`，缺省 20 美元），按它预留会把一批早早拦停，所以不预留：
+`--total-usd` 给的总额照旧是「花到了就不再开新的题次」，不给就没有总额（账照记）。
 
 **到时停题。** 题次到了时限，试火台把实例上的那道题停掉，两道闸：试火台以人的令牌提交一条关题（`close_problem`，
 理由 `shihuotai:watchdog`），实例看到题已关就叫停在途的会话；开题时写给实例的墙钟（`wall_for`）兜底，人关不掉的
@@ -480,6 +484,11 @@ class Bench:
         return wall_for(self.watchdog_s)
 
     @property
+    def planned(self) -> bool:
+        """带计划的批次：每题上限与总上限都取计划里的（P9），试火的账开题之前预留。"""
+        return str(self.batch.get("plan_hash") or "无") != "无"
+
+    @property
     def run_arms(self) -> list[str]:
         return [n for n in self.batch["arms"] if n not in self.reuse]
 
@@ -605,9 +614,10 @@ def preflight(a: argparse.Namespace) -> Bench:
         total = int(float(a.total_usd) * 1000)
         if total <= 0:
             raise Refused("--total-usd 要是正数")
-    if total is not None and total < int(per):
+    if planned and total is not None and total < int(per):
         raise Refused(
-            f"总上限 {total} 毫美元连一个题次的上限 {per} 毫美元都放不下：开题之前在账上预留不出来，一个题次也开不了"
+            f"计划的总上限 {total} 毫美元连一个题次的上限 {per} 毫美元都放不下：开题之前在账上预留不出来，"
+            "一个题次也开不了"
         )
     limits: dict[str, int] = {}
     for name, usd in _pairs(getattr(a, "limit_usd", None), "--limit-usd").items():
@@ -658,8 +668,8 @@ class Ledger:
     跑时照同一个题号等它（`Runner._engine` 先看实例上开没开过），跑完再记。原形适配拒跑、没写出记录的那一次
     花了多少不知道，不记（试火随之中止）。"""
 
-    def __init__(self, path: Path, total: int | None, rows: dict[str, dict[str, Any]]) -> None:
-        self.path, self.total, self.reserved = path, total, 0
+    def __init__(self, path: Path, total: int | None, rows: dict[str, dict[str, Any]], *, reserving: bool) -> None:
+        self.path, self.total, self.reserved, self.reserving = path, total, 0, reserving
         if path.exists():
             self.entries: list[dict[str, Any]] = list(read_json(path)["entries"])
         else:  # K2b-2 之前跑过的批次接着跑：账从收下的题次起，那时作废与中止时停掉的花费没有记，补不回来
@@ -680,8 +690,15 @@ class Ledger:
         return sum(int(e["cost_usd_milli"]) for e in self.entries)
 
     def reserve(self, cap: int) -> str | None:
-        """开一个题次之前预留它的上限。放不下就回拒绝的原话，不预留。"""
-        if self.total is not None and self.spent + self.reserved + cap > self.total:
+        """开一个题次之前预留它的上限（带计划的批次）。放不下就回拒绝的原话，不预留。没有计划的批次不预留，
+        只看已花到没到总额。"""
+        if self.total is None:
+            return None
+        if not self.reserving:
+            if self.spent >= self.total:
+                return f"花费合计 {self.spent} 毫美元到了总上限 {self.total}：账说停，不再开新的题次"
+            return None
+        if self.spent + self.reserved + cap > self.total:
             return (
                 f"账上放不下下一个题次：已花 {self.spent}、在途的预留 {self.reserved}、这一个的上限 {cap}，"
                 f"合计超过总上限 {self.total} 毫美元：账说停，试火中止"
@@ -690,7 +707,8 @@ class Ledger:
         return None
 
     def release(self, cap: int) -> None:
-        self.reserved -= cap
+        if self.reserving and self.total is not None:
+            self.reserved -= cap
 
     def book(self, job: Job, pid: str | None, kind: str, cost: int, *, floor: bool = False) -> None:
         self.entries.append(
@@ -700,7 +718,10 @@ class Ledger:
 
     @property
     def over(self) -> bool:
-        return self.total is not None and self.spent > self.total
+        """账说停：带计划的批次已花超过了总上限；没有计划的批次花到了总额（与以前一样）。"""
+        if self.total is None:
+            return False
+        return self.spent > self.total if self.reserving else self.spent >= self.total
 
 
 def _floor(att: tici.Attempt) -> bool:
@@ -723,7 +744,7 @@ class Runner:
         self.why, self.code = "", ""
         self.stops_path = bench.batch_dir / "stops.json"  # 每一次去停一道题的经过：到时限的，中止时在途的
         self.stops: list[dict[str, Any]] = read_json(self.stops_path) if self.stops_path.exists() else []
-        self.ledger = Ledger(bench.batch_dir / LEDGER_FILE, bench.total_cap, self.rows)
+        self.ledger = Ledger(bench.batch_dir / LEDGER_FILE, bench.total_cap, self.rows, reserving=bench.planned)
         self.archives: dict[str, bytes] = {}
 
     @property
@@ -926,7 +947,8 @@ class Runner:
             if held:
                 self._release(held)
         if over:
-            self.abort(f"花费合计 {self.spent} 毫美元超过了总上限 {self.b.total_cap}：账说停，试火中止", "total-cap")
+            how = "超过了总上限" if self.b.planned else "到了总上限"
+            self.abort(f"花费合计 {self.spent} 毫美元{how} {self.b.total_cap}：账说停，试火中止", "total-cap")
 
     def recheck(self) -> None:
         """接着跑之前，先把上一回停失败、到现在还没有核过停住的题核一遍：还开着的再停一次；仍停不住就不开新的
