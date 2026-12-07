@@ -142,12 +142,73 @@ def test_parse_strict():
         {**d1(e), "entries": [{"span": sid(e, "file"), "role": "entry"}]},
         {**d1(e), "check": {"form": "command", "spans": []}},
         {**d1(e), "goal_sentence": []},
-        {**d1(e), "deadline": sid(e, "addr")},
-        {**d1(e), "tier_guess": "huge"},
+        {**d1(e), "goal_sentence": [sid(e, "file")]},
+        {**d1(e), "check": {"form": "answer", "spans": [sid(e, "sentence")]}},
     ]
     for b in bad:
         with pytest.raises(DraftError):
             parse_draft(b, e)
+
+
+def test_a_wrong_soft_field_drops_only_that_field():
+    """体质修炼 008：交付物、时长、金额、档位、材料只决定取不取缺省，给错了只丢那一项，其余照草案。
+    2026-12-08 真机上的样子：交付物指到了一句话上，以前整份作废、按原话开题，预算退到缺省。"""
+    e = extract(T1, INTAKE.labels)
+    sentence, addr = sid(e, "sentence", "目标在"), sid(e, "addr")
+    cases = [
+        ({"deliverable": {"span": sentence}}, "deliverable"),
+        ({"deliverable": {"span": "s99"}}, "deliverable"),
+        ({"deliverable": sentence}, "deliverable"),
+        ({"deadline": addr}, "deadline"),
+        ({"spend": sentence}, "spend"),
+        ({"tier_guess": "huge"}, "tier_guess"),
+        ({"materials": "s1"}, "materials"),
+    ]
+    for change, field in cases:
+        d = parse_draft({**d1(e), **change}, e)
+        assert [f for f, _ in d.dropped] == [field], change
+        assert getattr(d, field) in (None, ()), change
+        assert d.entries == ((addr, "entry"),) and d.check_form == "answer"  # 其余照草案
+    # 材料逐项丢：好的留下
+    d = parse_draft({**d1(e), "materials": [sentence, sid(e, "file"), addr]}, e)
+    assert d.materials == (sentence, addr) and [f for f, _ in d.dropped] == ["materials"]
+    # 交回的草案里那一项就是空的，再解析不再有可丢的
+    from paoding_qicao.draft import draft_doc
+
+    d = parse_draft({**d1(e), "deliverable": {"span": sentence}}, e)
+    again = parse_draft(draft_doc(d), e)
+    assert again.deliverable is None and again.dropped == ()
+    assert parse_draft(d1(e), e).dropped == ()
+
+
+def test_a_dropped_field_keeps_the_rest_of_the_draft_and_says_so():
+    """丢一项不退回按原话开题：时长照原文、档位照草案，只多一条说明；说明不压开放道的道别。"""
+    text = "连上 q1:8080 把页面上的串找出来写进一份报告，2 小时内做完。"
+    e = extract(text, INTAKE.labels)
+    doc = {
+        "title": "找出页面上的串",
+        "goal_sentence": [sid(e, "sentence")],
+        "entries": [{"span": sid(e, "addr"), "role": "entry"}],
+        "deliverable": {"span": sid(e, "sentence")},  # 指错：报告不是文件区间
+        "check": {"form": "none"},
+        "deadline": sid(e, "duration"),
+        "tier_guess": "hard",
+    }
+    on = dataclasses.replace(SETTINGS, grants_runtime=True)  # 开题零出站：开放道不出确认卡
+    v = vet(e, None, parse_draft(doc, e), INTAKE, on, PRIORS)
+    codes = {n.code for n in v.notes}
+    assert v.lane == "open" and "draft_field_dropped" in codes and "draft_unavailable" not in codes
+    note = next(n for n in v.notes if n.code == "draft_field_dropped")
+    assert note.field == "deliverable" and "交付物" in note.text and note.lane == "confirm"
+    row = {r["field"]: r for r in v.derivation}
+    assert row["budget.wall_s"]["value"] == 7200 and row["budget.wall_s"]["source"] == "span"
+    assert row["budget.usd_milli"]["source"] == "prior" and "hard" in row["budget.usd_milli"]["note"]
+    assert row["title"]["source"] == "model"
+    # 时长给错：说一次（不再另说“原文里有时长、起草没有指认”），时长回到先验
+    v = vet(e, None, parse_draft({**doc, "deadline": sid(e, "addr")}, e), INTAKE, on, PRIORS)
+    codes = [n.code for n in v.notes]
+    assert codes.count("draft_field_dropped") == 2 and "unclaimed_duration" not in codes
+    assert {r["field"]: r for r in v.derivation}["budget.wall_s"]["source"] == "prior"
 
 
 def test_model_never_sees_answer():
