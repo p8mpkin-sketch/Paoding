@@ -96,7 +96,8 @@ class Delivery:
     artifacts: dict[str, str]
     needs: list[str]
     passed: bool = True
-    stop: str | None = None  # 没走到闸点就停下的原因：budget:task | budget:problem | budget:global | stage | soft_line
+    # 没走到闸点就停下的原因：budget:task | budget:problem | budget:global | stage | soft_line | timeout（看门狗）
+    stop: str | None = None
 
 
 class Engine:
@@ -112,7 +113,9 @@ class Engine:
         self._snaps: dict[str, survey.Snapshot] = {}
         self._surveys: dict[str, survey.Survey] = {}
         # 按题读的三条线要的读数：这次运行调了几次模型（真做成的、失败的、取自上次记录的分开数）、用了多久（跨会话累计）
-        self._meter = qled.Meter(dan, self.ws / "ql-calls.json", lambda: bool(qled.questions(self)))
+        self._meter = qled.Meter(
+            dan, self.ws / "ql-calls.json", lambda: bool(qled.questions(self)), lambda: qled.watchdog(self)
+        )
         self.dan = self._meter
         ql = self.x.get("ql")
         ql = ql if isinstance(ql, dict) else {}
@@ -223,11 +226,40 @@ class Engine:
         return self._guard(lambda: self._start(intake, reuse))
 
     def _guard(self, go: Callable[[], Delivery]) -> Delivery:
-        """跑一段流程；模型调用被预算挡下（端点代理到顶即拒）就停在当前单元，带检查点部分交付。"""
+        """跑一段流程；模型调用被预算挡下（端点代理到顶即拒）就停在当前单元，带检查点部分交付。
+        看门狗到点（整次运行超过总时限）则整次运行记「未完成（超时）」，不交付截短的内容。"""
         try:
             return self._out(go())
         except BudgetExhausted as e:
             return self._out(self._stop(f"budget:{e.scope}"))
+        except qled.RunTimedOut as e:
+            return self._timed_out(e)
+
+    TIMED_OUT_ZH = "未完成（超时）"
+
+    def _timed_out(self, e: qled.RunTimedOut) -> Delivery:
+        """看门狗到点（15 第 8.3 节）：整次运行停在 halted，在做的单元记成失败，簿记里留一条终止记录。
+        交付不带任何产物、不带半截的报告：慢只表现为「未完成（超时）」，不表现为悄悄变短的内容。"""
+        step = self.state.get("step") if self.state else None
+        self.x["timed_out"] = {"step": step or "S0", "limit_s": e.limit_s, "elapsed_s": round(e.elapsed_s, 1)}
+        if self.state:
+            for u in self.state["units"]:
+                if u["state"] == "doing":
+                    u["state"] = "failed"
+            self.state["step"] = "halted"
+            self._save_state()
+        return self.timed_out()
+
+    def timed_out(self) -> Delivery:
+        """超时之后的交付（再来追问也原样再交一次）：没有产物，只说明停在哪、为什么。"""
+        t = self.x.get("timed_out") or {}
+        msg = (
+            f"{self.TIMED_OUT_ZH}：整次运行用了 {float(t.get('elapsed_s', 0)):.0f} 秒，"
+            f"超过总时限 {float(t.get('limit_s', 0)):g} 秒，停在步骤 {t.get('step', '?')}；"
+            "按规矩不交付截短的内容，这一次不算完成"
+        )
+        again = "要重做请新开一题，或调宽总时限后新开"
+        return Delivery(None, "blocked", msg, {}, [msg, again], passed=False, stop="timeout")
 
     def _material(self, s: Mapping[str, Any]) -> Path | None:
         """来源的定版目录：上传与资料库按 Artifact id 取，地址类来源（抓取后）按 `source:<编号>` 取。"""
@@ -1251,6 +1283,8 @@ class Engine:
         step = self.state.get("step")
         if step in ("failed", "done"):
             raise EngineError(f"这次运行已停在 {step}")
+        if step == "halted":  # 看门狗停下的：不接着做，原样再说一次超时
+            return self.timed_out()
         if step == "paused_budget":
             cut = [u for u in self.state["units"] if u["state"] == "budget_cut"]
             step = self.x.pop("paused_from", None) or (cut[0]["step"] if cut else "S3")

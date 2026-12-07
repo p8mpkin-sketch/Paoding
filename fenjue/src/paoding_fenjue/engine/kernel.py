@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from .. import shapes
-from . import budget, data, materials, schema, survey
+from . import budget, data, materials, qled, schema, survey
 from .dan import Dan, Memo, Reply, ReplyDefect, Unavailable
 from .run import Config, Delivery, Engine, EngineError
 
@@ -499,6 +499,7 @@ class Session:
             question_led_off="form" if _form_ver(b.get("form")) < 2 else "switch",
             own_urls=tuple(str(u) for u in ([b["own_repo"]] if b.get("own_repo") else [])),
             parallel=max(1, min(8, int(b.get("parallel") or 1))),
+            limits=_limits(b),
         )
         self._eng = Engine(self.root, Feedback(self.dan, lambda: self.attempts), mats, cfg)
         return self._eng
@@ -628,7 +629,7 @@ class Session:
                 ignored.append(f"追问 {f['seq']} 里带着决定块，但现在不在确认点上（{where}），没有采用")
             eng.note(follow_up_seen=int(f["seq"]))
         if d is None:
-            if eng.state.get("step") in ("done", "failed"):
+            if eng.state.get("step") in ("done", "failed", "halted"):
                 d = final(eng)
             else:  # 接力、追加预算后的“继续”，或上一个会话走到闸点却没来得及交付：从检查点接着做
                 self.say("从检查点接着做")
@@ -685,6 +686,16 @@ class Session:
         return [s for s in intake.get("sources", []) if s["no"] in keep]
 
 
+def _limits(b: Mapping[str, Any]) -> qled.Limits:
+    """按题读的各条线：简报里没写的照缺省。墙钟只进两样（15 第 8.3 节）：看门狗的总时限 `run_limit_s`，
+    与回退开关 `wall_lines`（开了回到按墙钟截断阅读与核对的两条线）。"""
+    limit = b.get("run_limit_s")
+    return qled.Limits(
+        run_limit_s=float(limit) if limit is not None else None,
+        wall_lines=bool(b.get("wall_lines", False)),
+    )
+
+
 def _form_ver(ref: Any) -> int:
     """会话形态的版本号（`h1.tunshi@2` → 2）。按题读的提示词从第 2 版才有：锁在第 1 版上的在途题照旧走通用勘察。
     简报里没有形态（直接驱动引擎的测试与脚本）按当前版本算。"""
@@ -711,6 +722,8 @@ def decision_like(text: str) -> bool:
 def final(eng: Engine) -> Delivery:
     """运行已经结束后又来了追问：把最后一次的结果原样再交一次，说明这次分析已经收尾。"""
     arts = eng.state.get("artifacts", {})
+    if eng.state.get("step") == "halted":  # 看门狗停下的：没有产物，原样再说一次超时
+        return eng.timed_out()
     if eng.state.get("step") == "failed":
         msg = "这次分析立项没有成（来源都被拒收），没有可继续的步骤；换一份材料请新开一题"
         return Delivery(None, "blocked", msg, {}, [msg], passed=False)
