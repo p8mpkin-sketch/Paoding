@@ -1,16 +1,18 @@
-// 能力配置 › 方案分析（界面一期，docs/design/engine-ui §2、§4、§4.1）：分析列表、分析详情（四栏 + 右栏）与第 1 次确认卡。
-// 数据：组装根 scripts/analysis_hub.py 读引擎工作区（GET /v1/analyses…）；提交第 1 次确认只认人的令牌。
+// 能力配置 › 方案分析（docs/design/engine-ui §2、§4、§4.1、§4.2）：分析列表、分析详情（四栏 + 右栏）与第 1、2 次确认卡。
+// 数据：组装根 scripts/analysis_hub.py 读引擎工作区（GET /v1/analyses…）；提交确认只认人的令牌。
 // 用词照 §6：界面里不出现设计名词；引擎自由文本里混着的内部名词经 plain() 替换（E-U4 之前的过渡）。
 // 决定块由界面按勾选生成（E-U3：只点选，不手写），折叠显示“原文”；关键字是引擎的解析格式，原样保留。
 import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
 import { ApiError } from "../api/client";
-import type { AnArtifact, AnArtifactView, AnCandidate, AnCheck, AnObservation, AnPlacement, AnSubmitted, AnUnit, AnalysesView, AnalysisDetail, AnalysisRow } from "../api/analysis-types";
+import type { AnArtifact, AnArtifactView, AnCandidate, AnCheck, AnEssence, AnObservation, AnPlacement, AnSubmitted, AnUnit, AnalysesView, AnalysisDetail, AnalysisRow } from "../api/analysis-types";
 import { useServices } from "../app/context";
 import { navigate, type AnalysisTab } from "../app/router";
 import { Button, Empty, Mast, SectionHead } from "../kit";
 import {
-  ARTIFACT_KIND_WORD, CHECK_WORD, FLAG_WORD, FORM_WORD, GAP_WORD, GATE_N, MODE_WORD, OBS_KIND_WORD, PART_WORD, REC_WORD, SLOT_WORD, STEP_WORD, STOP_WORD, TIER_WORD, UNIT_WORD, VIA_WORD,
-  budgetAdd, decisionLine, fmt, g1Block, g1Problems, moduleName, parts, plain, stages, stateOf, stepper, titleOf, type G1Choice, type Tone,
+  ARTIFACT_KIND_WORD, CHECK_WORD, CONFLICT_KIND_WORD, COST_HERE_WORD, COST_KIND_WORD, DECISION_MAX_CHARS, FATE_WORD, FLAG_WORD, FORM_WORD, GAP_WORD, GATE_N, HOLDS_WORD,
+  MODE_WORD, OBS_KIND_WORD, OVERLAP_WORD, PART_WORD, REC_WORD, SLOT_WORD, STEP_WORD, STOP_WORD, TIER_WORD, UNIT_WORD, VIA_WORD,
+  budgetAdd, decisionLine, editPointer, editsOf, emptyG2, essenceFields, fmt, g1Block, g1Problems, g2Block, g2FromDecision, g2Problems, kernelName, moduleName, parts, plain,
+  stages, stateOf, stepper, titleOf, type EssenceField, type G1Choice, type G2Choice, type G2Fate, type Tone,
 } from "../model/analysis";
 import { shortHash, usd } from "../model/text";
 import { pending, recorded, rejected } from "../ui/feedback";
@@ -275,7 +277,7 @@ export function Analysis({ run, tab }: { run: string; tab: AnalysisTab }) {
 
 function Now({ d, onSubmitted }: { d: AnalysisDetail; onSubmitted: () => void }) {
   if (d.step === "G1" && d.candidates_doc) return <G1 d={d} onSubmitted={onSubmitted} />;
-  if (d.step === "G2") return <G2Preview d={d} />;
+  if (d.step === "G2" && d.essences.length) return <G2 d={d} onSubmitted={onSubmitted} />;
   if (d.step === "G3") return <G3Preview d={d} />;
   if (d.step === "done") return d.dry_run ? <DryRunDone d={d} /> : <HandoffDone d={d} />;
   if (d.step === "failed") return <div className="an-warn"><b>分析失败</b>停在{lastStep(d)}；可重试的单元见“过程”。</div>;
@@ -549,26 +551,302 @@ function Submitted({ s }: { s: AnSubmitted }) {
   );
 }
 
-function G2Preview({ d }: { d: AnalysisDetail }) {
+/** 第 2 次确认（engine-ui §4.2）：每个选中的候选一页，顶部切换；核心机制逐句可改，每页三选一（确认、退回重做、放弃）；
+ * 也可以整个退回第 1 次确认。底部决定栏照选择生成原文，提交前把还差什么写出来。 */
+function G2({ d, onSubmitted }: { d: AnalysisDetail; onSubmitted: () => void }) {
+  const { api, cfg } = useServices();
+  const ids = d.essences.map((e) => e.candidate);
+  const done = d.submitted[0] ?? null;
+  const fields = useMemo(() => Object.fromEntries(d.essences.map((e) => [e.candidate, essenceFields(e.masked)])), [d.essences]);
+  const undistilled = useMemo(() => Object.fromEntries(d.essences.filter((e) => e.undistilled).map((e) => [e.candidate, e.undistilled!])), [d.essences]);
+  const [cur, setCur] = useState<string>(ids[0]);
+  const [ch, setCh] = useState<G2Choice>(emptyG2);
+  const [add, setAdd] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [fail, setFail] = useState<string | null>(null);
+  const view = done ? g2FromDecision(done.decision) : ch;
+  const block = g2Block(ids, ch, fields);
+  const problems = g2Problems(ids, ch, fields, undistilled);
+  const addMilli = budgetAdd(add);
+  if (addMilli === null) problems.push("追加预算写成美元，最多 100");
+  const size = [...block].length;
+  if (size > DECISION_MAX_CHARS) problems.push(`原文 ${size} 字，超过 ${DECISION_MAX_CHARS} 字：少改几处，或把理由与备注写短`);
+  const count = (f: G2Fate) => ids.filter((id) => ch.fate[id] === f).length;
+  const edits = ids.filter((id) => ch.fate[id] === "confirm").reduce((a, id) => a + editsOf(id, ch), 0);
+  const e = d.essences.find((x) => x.candidate === cur) ?? d.essences[0];
+
+  const submit = useCallback(async () => {
+    setBusy(true);
+    setFail(null);
+    const t = pending("提交第 2 次确认");
+    try {
+      await api.analysisDecide(d.run, { block, deliver_seq: d.waiting!.deliver_seq, budget_add_usd_milli: addMilli ?? 0 });
+      recorded(t, "第 2 次确认已提交", null, ch.toG1 ? "分析会回到第 1 次确认，重新列出候选" : "分析会按这段原文接着做");
+      onSubmitted();
+    } catch (err) {
+      setFail(errText(err));
+      rejected(t, "没有提交", errText(err));
+    } finally {
+      setBusy(false);
+    }
+  }, [api, block, d.run, d.waiting, addMilli, ch.toG1, onSubmitted]);
+
   return (
     <div className="an-g2" data-an-gate="G2">
-      <div className="an-ask"><div className="grow"><b>第 2 次确认：核心机制</b>逐个确认、改一句、退回或放弃的卡在二期；这里先只读，每个候选一节。</div></div>
       <Decided d={d} />
-      {d.needs.map((n) => <div key={n} className="an-warn"><P text={n} /></div>)}
-      {d.essences.map((e) => {
-        const bad = [...e.checks, ...e.validators].filter((c) => !c.ok && !c.advisory);
-        return (
-          <section key={e.candidate} className="an-card" data-an-essence={e.candidate}>
-            <h3><span className="k-mono t2">{e.candidate}</span> <P text={e.masked.statement} /></h3>
-            {e.plain_summary && <p className="an-sum"><P text={e.plain_summary} /></p>}
-            <p className="t2">新增指标：{e.masked.fusion.emergent.length ? e.masked.fusion.emergent.map((x) => `${x.dim}（${x.measure === "structural" ? "结构读数" : "运行读数"}，门槛 ${x.gate}）`).join("；") : "没有，最好的结局是全面提升"}</p>
-            <div className="an-checks">{e.checks.map((c) => <St key={c.id} tone={c.ok ? (c.advisory ? "" : "ok") : "bad"} title={c.detail ? plain(c.detail) : undefined}>{c.id} {CHECK_WORD[c.id]}</St>)}</div>
-            {e.drafts.disagreements?.length ? <p className="t2">三稿分歧：<P text={e.drafts.disagreements.join("；")} /></p> : null}
-            {bad.length > 0 && <p className="an-miss">未过：{bad.map((c) => c.id).join("、")}</p>}
-          </section>
-        );
-      })}
+      {d.needs.map((n) => <div key={n} className="an-warn" data-an-need><P text={n} /></div>)}
+      {ids.length > 1 && (
+        <div className="an-g2-tabs" role="tablist" aria-label="选中的候选">
+          {d.essences.map((x) => {
+            const f = view.toG1 ? undefined : view.fate[x.candidate];
+            return (
+              <button key={x.candidate} type="button" role="tab" aria-selected={x.candidate === e.candidate} data-an-g2-tab={x.candidate} data-fate={f ?? "none"} onClick={() => setCur(x.candidate)}>
+                <span className="k-mono t2">{x.candidate}</span>
+                <span className="an-g2-tt"><P text={x.masked.statement ?? "提炼不出"} /></span>
+                <St tone={f === "confirm" ? "ok" : f ? "off" : x.undistilled ? "bad" : "need"}>{f ? FATE_WORD[f] : x.undistilled ? "提炼不出" : "待定"}</St>
+              </button>
+            );
+          })}
+        </div>
+      )}
+      <EssenceCard key={e.candidate} e={e} d={d} fields={fields[e.candidate]} view={view} setCh={setCh} locked={!!done || ch.toG1} />
+
+      {done ? <Submitted s={done} /> : (
+        <div className="an-decide" data-an-decide>
+          <div className="an-decide-main">
+            <div className="an-decide-row">
+              <b data-an-g2-sum>{ch.toG1 ? "第 2 次确认 · 整个退回第 1 次确认" : `第 2 次确认 · 确认 ${count("confirm")} 个${count("back") ? `，退回重做 ${count("back")} 个` : ""}${count("drop") ? `，放弃 ${count("drop")} 个` : ""}${edits ? `；改了 ${edits} 处` : ""}`}</b>
+              <label className="t2 an-add">追加预算 $<input value={add} onChange={(x) => setAdd(x.target.value)} inputMode="decimal" placeholder="0" aria-label="追加预算（美元）" data-field="an-add" /></label>
+              <input className="an-noteinput" value={ch.note} onChange={(x) => setCh((c) => ({ ...c, note: x.target.value }))} placeholder="备注（可选），会一起记下" aria-label="备注" data-field="an-note" maxLength={300} />
+            </div>
+            <div className="an-decide-row">
+              <label className="t2 an-check"><input type="checkbox" checked={ch.toG1} onChange={(x) => setCh((c) => ({ ...c, toG1: x.target.checked }))} data-field="an-to-g1" />整个退回第 1 次确认（重新挑候选，这一次不逐个定）</label>
+              {ch.toG1 && <input className="an-noteinput" value={ch.toG1Why} onChange={(x) => setCh((c) => ({ ...c, toG1Why: x.target.value }))} placeholder="退回理由（必填）" aria-label="退回第 1 次确认的理由" data-field="an-to-g1-why" maxLength={120} />}
+            </div>
+            {!ch.toG1 && count("back") > 0 && <p className="t3" data-an-back-note>有退回重做的：重做完会再交一次第 2 次确认，这一次的“确认”不保留，到时再逐个确认；改过的句子保留。</p>}
+            <details className="an-raw"><summary>记进检查点的原文（分析按这段执行）· {size} / {DECISION_MAX_CHARS} 字</summary><pre data-an-block><Plain text={block} /></pre></details>
+            {problems.length > 0 && <p className="an-miss" data-an-problems>还差：{problems.join("；")}</p>}
+            {fail && <p className="error" data-an-fail>没有提交：<Plain text={fail} /></p>}
+          </div>
+          <div className="an-decide-acts">
+            <Button tone="ink" disabled={busy || problems.length > 0 || !cfg.token} onClick={submit} data-action="an-submit" title={!cfg.token ? "只读：还没有配置人的令牌" : undefined}>{ch.toG1 ? "退回第 1 次确认" : "确认，继续下一步"}</Button>
+            <span className="t3">{cfg.token ? "提交后不能撤回，可以在下一次确认时退回" : "只读：还没有配置人的令牌"}</span>
+          </div>
+        </div>
+      )}
     </div>
+  );
+}
+
+/** 一个候选的核心机制卡：九块照 engine-ui §4.2 的表；文字栏可以就地改（只改已有的句子），右上三选一。 */
+function EssenceCard({ e, d, fields, view, setCh, locked }: {
+  e: AnEssence; d: AnalysisDetail; fields: EssenceField[]; view: G2Choice; setCh: (f: (c: G2Choice) => G2Choice) => void; locked: boolean;
+}) {
+  const cid = e.candidate;
+  const m = e.masked;
+  const byPath = useMemo(() => new Map(fields.map((f) => [f.path, f])), [fields]);
+  const [editing, setEditing] = useState<string | null>(null);
+  const [draft, setDraft] = useState("");
+  const fate = view.toG1 ? undefined : view.fate[cid];
+  const edited = editsOf(cid, view);
+  const bad = [...e.checks, ...e.validators].filter((c) => !c.ok && !c.advisory && !c.override);
+  const overridden = e.checks.filter((c) => c.override);
+
+  const save = (path: string, orig: string) => {
+    const ptr = editPointer(cid, path);
+    const t = draft.replace(/[\r\n]+/g, " ").trim();
+    setCh((c) => {
+      const edit = { ...c.edit };
+      if (!t || t === plain(orig)) delete edit[ptr]; else edit[ptr] = t;
+      return { ...c, edit };
+    });
+    setEditing(null);
+  };
+  const undo = (path: string) => {
+    setCh((c) => {
+      const edit = { ...c.edit };
+      delete edit[editPointer(cid, path)];
+      return { ...c, edit };
+    });
+    setEditing(null);
+  };
+  /** 一句可改的文字。写成函数而不是组件：组件定义在渲染里会每次重建，输入框就丢焦点。 */
+  const txt = (path: string, value: string | undefined) => {
+    if (value === undefined) return null;
+    const f = byPath.get(path);
+    const ptr = editPointer(cid, path);
+    const now = view.edit[ptr];
+    const shown = now ?? plain(value);
+    if (f && editing === path) {
+      const n = [...draft].length;
+      return (
+        <form className="an-edit" data-an-editing={path} onSubmit={(x) => { x.preventDefault(); save(path, value); }}>
+          <textarea value={draft} onChange={(x) => setDraft(x.target.value)} aria-label={`${cid} 的${f.label}`} data-field="an-edit" autoFocus rows={Math.min(4, 1 + Math.floor(n / 40))} />
+          <span className={`t3 k-mono${n > f.max ? " an-over" : ""}`}>{n} / {f.max}</span>
+          <Button tone="line" size="sm" type="submit" data-action="an-edit-ok">好</Button>
+          <Button tone="bare" size="sm" onClick={() => setEditing(null)}>取消</Button>
+          {now !== undefined && <Button tone="bare" size="sm" data-action="an-edit-undo" onClick={() => undo(path)}>还原</Button>}
+        </form>
+      );
+    }
+    const can = f && !locked && fate !== "back" && fate !== "drop" && !e.undistilled;
+    return (
+      <span className={`an-txt${now !== undefined ? " edited" : ""}`} data-an-field={path} title={now !== undefined ? `原句：${plain(value)}` : undefined}>
+        {can ? (
+          // 句子本身就是按钮（与第 1 次确认点标题改名同一种做法），不在每句后面挂一个“改”字。
+          // 用行内的 span 而不是 <button>：按钮是原子行内块，长句会整块换到下一行，打断“当……，做……”的语序
+          <span role="button" tabIndex={0} className="an-txt-btn" data-action="an-edit" title="点击改这一句"
+            onClick={() => { setEditing(path); setDraft(shown); }}
+            onKeyDown={(x) => { if (x.key === "Enter" || x.key === " ") { x.preventDefault(); setEditing(path); setDraft(shown); } }}>
+            <P text={shown} /><span className="sr-only">（改{f.label}）</span>
+          </span>
+        ) : <P text={shown} />}
+      </span>
+    );
+  };
+  const setFate = (f: G2Fate) => setCh((c) => ({ ...c, fate: { ...c.fate, [cid]: f } }));
+  const emergent = m.fusion?.emergent ?? [];
+
+  return (
+    <section className="an-card an-ess" data-an-essence={cid} data-fate={fate ?? "none"}>
+      <div className="an-ess-h">
+        <h3><span className="k-mono t2">{cid}</span> {m.statement !== undefined ? txt("statement", m.statement) : "提炼不出"}</h3>
+        <fieldset className="an-fate" data-an-fate={cid} disabled={locked}>
+          <legend className="sr-only">{cid} 怎么处理</legend>
+          {(["confirm", "back", "drop"] as G2Fate[]).map((f) => (
+            <label key={f} className={fate === f ? "on" : undefined} title={f === "confirm" && e.undistilled ? "提炼不出的不能确认" : undefined}>
+              <input type="radio" name={`an-fate-${cid}`} checked={fate === f} disabled={f === "confirm" && !!e.undistilled} onChange={() => setFate(f)} data-field={`an-fate-${f}`} />{FATE_WORD[f]}
+            </label>
+          ))}
+        </fieldset>
+      </div>
+      {(fate === "back" || fate === "drop") && !locked && (
+        <div className="an-cand-x" data-an-why={cid}>
+          <label>{fate === "back" ? "退回理由（必填，记进这次确认的备注）" : "放弃理由（必填，记进这次确认的备注）"}
+            <input value={view.why[cid] ?? ""} onChange={(x) => setCh((c) => ({ ...c, why: { ...c.why, [cid]: x.target.value } }))} placeholder={fate === "back" ? "例：三稿分歧太大，再提炼一次" : "例：与另一个候选重复"} data-field="an-why" maxLength={120} />
+          </label>
+          {edited > 0 && <span className="t3">这个候选改过 {edited} 处：退回或放弃时不提交。</span>}
+        </div>
+      )}
+      {e.plain_summary && <p className="an-sum"><P text={e.plain_summary} /></p>}
+      {e.undistilled ? (
+        <div className="an-warn" data-an-undistilled><b>提炼不出</b><P text={e.undistilled} />。没有可以逐句确认的内容：请退回重做或放弃。</div>
+      ) : (
+        <>
+          {bad.length > 0 && <div className="an-warn" data-an-failed><b>自检未过</b>{bad.map((c) => `${c.id} ${CHECK_WORD[c.id] ?? ""}`).join("、")}。可以改句子再提交，也可以照样确认，或者退回重做。</div>}
+          {overridden.length > 0 && <div className="an-ask" data-an-override><div className="grow">你改过的句子没过 {overridden.map((c) => c.id).join("、")}：坚持就记为“人改，检验未过”，一路带进集成记录；也可以再改。</div></div>}
+          {fate === "confirm" && edited > 0 && <p className="t3" data-an-edited>改了 {edited} 处：提交后分析按改过的句子重跑自检；没过的照样往下走，记为“人改，检验未过”。</p>}
+
+          <h4>它怎么运作</h4>
+          <ol className="an-mech" data-an-mech>
+            {(m.mechanism ?? []).map((s, i) => (
+              <li key={i}>
+                <span className="an-mech-n k-mono">{s.step}</span>
+                <div>
+                  <p>当 {txt(`mechanism.${i}.trigger`, s.trigger)}，做 {txt(`mechanism.${i}.transform`, s.transform)}</p>
+                  <p className="t2">输入 {txt(`mechanism.${i}.input`, s.input)} → 输出 {txt(`mechanism.${i}.output`, s.output)}</p>
+                  {s.invariant !== undefined && <p className="t2">始终保证：{txt(`mechanism.${i}.invariant`, s.invariant)}</p>}
+                  {s.primitives?.length ? <span className="an-flags">{s.primitives.map((x) => <span key={x}>{x}</span>)}</span> : null}
+                </div>
+              </li>
+            ))}
+          </ol>
+
+          <h4>依赖的前提</h4>
+          <ul className="an-list an-ess-list" data-an-premises>
+            {(m.premises ?? []).map((p, i) => {
+              const h = HOLDS_WORD[p.holds_here] ?? { word: p.holds_here, tone: "" as const };
+              return (
+                <li key={p.id}>
+                  <St tone={h.tone}>{h.word}</St>
+                  <span>{txt(`premises.${i}.statement`, p.statement)}</span>
+                  <span className="t2">理由：{txt(`premises.${i}.why`, p.why)}</span>
+                  {p.replaced_by !== undefined && <span className="t2">改用：{txt(`premises.${i}.replaced_by`, p.replaced_by)}</span>}
+                </li>
+              );
+            })}
+          </ul>
+
+          <h4>代价</h4>
+          <ul className="an-list an-ess-list" data-an-costs>
+            {(m.costs ?? []).map((c, i) => (
+              <li key={c.id}>
+                <span>{txt(`costs.${i}.cost`, c.cost)}</span>
+                <span className="t2">{COST_KIND_WORD[c.kind] ?? c.kind} · {COST_HERE_WORD[c.here] ?? c.here}{c.kernel ? ` · ${kernelName(c.kernel)}` : ""}</span>
+              </li>
+            ))}
+          </ul>
+
+          {(m.overlaps ?? []).length > 0 && <>
+            <h4>和现有模块的关系</h4>
+            <ul className="an-list an-ess-list" data-an-overlaps>
+              {(m.overlaps ?? []).map((o) => (
+                <li key={o.fire}>
+                  <span><b>{moduleName(o.fire)}</b> <span className="k-mono t3">{o.fire.split("@")[0]}</span> · {OVERLAP_WORD[o.relation] ?? o.relation}</span>
+                  {o.note && <span className="t2"><P text={o.note} /></span>}
+                </li>
+              ))}
+            </ul>
+          </>}
+
+          {(m.conflicts ?? []).length > 0 && <>
+            <h4>冲突与化解</h4>
+            <ul className="an-list an-ess-list" data-an-conflicts>
+              {(m.conflicts ?? []).map((c, i) => (
+                <li key={`${c.with}:${i}`}>
+                  <span><b>{kernelName(c.with)}</b> · {CONFLICT_KIND_WORD[c.kind] ?? c.kind}冲突：{txt(`conflicts.${i}.statement`, c.statement)}</span>
+                  <span className="t2">{d.words.resolution[c.resolution] ?? c.resolution}{c.how !== undefined ? <>：{txt(`conflicts.${i}.how`, c.how)}</> : null}</span>
+                </li>
+              ))}
+            </ul>
+          </>}
+
+          <h4>融合假设</h4>
+          <p>{txt("fusion.statement", m.fusion?.statement)}</p>
+          {emergent.length ? (
+            <div className="an-tblwrap">
+              <table className="an-dtbl" data-an-emergent>
+                <caption>新增指标 {emergent.length} 项</caption>
+                <thead><tr><th scope="col">指标</th><th scope="col">为什么基线做不到</th><th scope="col">为什么照搬也做不到</th><th scope="col">怎么量</th><th scope="col">门槛</th></tr></thead>
+                <tbody>
+                  {emergent.map((x, i) => (
+                    <tr key={x.dim}>
+                      <th scope="row"><P text={x.dim} /><span className="t3">（{x.measure === "structural" ? "结构读数" : "运行读数"}）</span></th>
+                      <td>{txt(`fusion.emergent.${i}.why_zero_B`, x.why_zero_B)}</td>
+                      <td>{txt(`fusion.emergent.${i}.why_zero_A1`, x.why_zero_A1)}</td>
+                      <td>{txt(`fusion.emergent.${i}.how`, x.how) ?? "—"}</td>
+                      <td className="k-mono"><P text={String(x.gate)} /></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : <p className="t2">没有新增指标：最好的结局是全面提升。</p>}
+
+          <h4>实现思路</h4>
+          <ol className="an-impl" data-an-impls>
+            {(m.implementations ?? []).map((x, i) => (
+              <li key={i}><span>{txt(`implementations.${i}.sketch`, x.sketch)}</span>{x.primitives?.length ? <span className="an-flags">{x.primitives.map((p) => <span key={p}>{p}</span>)}</span> : null}</li>
+            ))}
+          </ol>
+
+          {(m.split ?? []).length > 0 && <>
+            <h4>要拆成单独内核修订的部分</h4>
+            <ul className="an-list an-ess-list" data-an-split>
+              {(m.split ?? []).map((x, i) => <li key={i}><span>{txt(`split.${i}.part`, x.part)}</span><span className="t2">{kernelName(x.kernel)}</span></li>)}
+            </ul>
+          </>}
+
+          <h4>自检</h4>
+          <p className="t2" data-an-drafts>
+            {e.drafts.n ? `${e.drafts.n} 稿` : "三稿"}一致度 <span className="k-mono">{fmt(e.drafts.agreement ?? 0)} / 2</span>
+            {e.drafts.disagreements?.length ? <>；分歧：<P text={e.drafts.disagreements.join("；")} /></> : "；没有分歧"}
+          </p>
+          <Checks rows={[...e.checks, ...e.validators]} />
+          <p className="an-note">K6 是盲审的读数，只作参考，不挡确认。</p>
+        </>
+      )}
+    </section>
   );
 }
 

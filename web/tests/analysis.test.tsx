@@ -1,8 +1,8 @@
-// 方案分析界面一期（docs/design/engine-ui）：纯函数、路由，以及在假后端上回放引擎真跑的产物——列表、详情、第 1 次确认、候选方案、待你处理。
+// 方案分析界面（docs/design/engine-ui）：纯函数、路由，以及在假后端上回放引擎真跑的产物——列表、详情、第 1、2 次确认、候选方案、待你处理。
 import { cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import { hrefOf, parseRoute, type Route } from "../src/app/router";
-import { budgetAdd, decisionLine, g1Block, g1Problems, plain, stateOf, stepper } from "../src/model/analysis";
+import { budgetAdd, decisionLine, emptyG2, essenceFields, g1Block, g1Problems, g2Block, g2FromDecision, g2Problems, plain, stateOf, stepper } from "../src/model/analysis";
 import { Analyses, Analysis } from "../src/pages/Analyses";
 import { Candidates } from "../src/pages/Candidates";
 import { Inbox } from "../src/pages/Inbox";
@@ -18,8 +18,15 @@ const ALPHA = "p_fixture_alpha_code";
 const GAMMA = "p_fixture_gamma_code";
 const BETA = "p_fixture_beta_code";
 const DRY = "p_fixture_delta_code.dry";
+const DELTA_G2 = "p_fixture_delta_code.g2";
 /** 界面上不该出现的内部名词（engine-ui §6 与 E-U4 的禁词）。 */
 const INTERNAL = /闸点|试算|遮蔽视图|火位|新火|定阶|常设留出|火意|功法|异火|炼档|体质|识火|萃意|入位|本火|新生维|A′|B′|A°/;
+/** 页面上给人读的字：折叠的“原文”是引擎的解析格式（关键字原样保留，E-U3），不算在内。 */
+const readable = (el: HTMLElement) => {
+  const c = el.cloneNode(true) as HTMLElement;
+  c.querySelectorAll(".an-raw, [data-an-submitted] pre").forEach((x) => x.remove());
+  return c.textContent ?? "";
+};
 
 describe("方案分析：纯函数", () => {
   it("决定块照引擎 decision.render 的顺序与写法：选、排除（带理由）、改、备注", () => {
@@ -72,6 +79,41 @@ describe("方案分析：纯函数", () => {
     expect(plain("火位锁；遮蔽视图；新火；定阶；常设留出")).toBe("模块槽占用；去来源视图；新模块；定版；固定留出集");
   });
 
+  it("第 2 次确认的决定块照引擎 decision.render：确认、改（按栏目顺序）、退回、放弃、备注一行", () => {
+    const masked = { statement: "阶段完成点要引用留档", premises: [{ id: "p1", statement: "能写成检查", holds_here: "partial", why: "原因", replaced_by: "记为无执行确认" }], fusion: { statement: "融合", emergent: [] } };
+    const fields = { C1: essenceFields(masked), C2: essenceFields(masked), C3: essenceFields(masked) };
+    const ids = ["C1", "C2", "C3"];
+    const c = { ...emptyG2(), fate: { C1: "confirm", C2: "back", C3: "drop" } as const, why: { C2: "三稿分歧太大", C3: "与 C2 重复" },
+      edit: { "C1.essence.premises.0.why": "开放道的题常没有可执行检查", "C1.essence.statement": "阶段完成点要引用留档才算确认", "C2.essence.statement": "退回的不提交" }, note: "先看 C1" };
+    // 与 tests/integration/test_analysis_endpoints.py 的 test_ui_gate_2_block_is_what_the_engine_renders 同形
+    expect(g2Block(ids, c, fields)).toBe("【决定 v1】闸点 2\n确认：C1\n改：C1.essence.statement = 阶段完成点要引用留档才算确认\n改：C1.essence.premises.0.why = 开放道的题常没有可执行检查\n退回：C2\n放弃：C3\n备注：退回 C2：三稿分歧太大；放弃 C3：与 C2 重复；先看 C1");
+    expect(g2Block(ids, { ...emptyG2(), toG1: true, toG1Why: "候选要重挑", fate: { C1: "confirm" } }, fields)).toBe("【决定 v1】闸点 2\n退回：闸点1\n备注：退回第 1 次确认：候选要重挑");
+    expect(g2Block(["C1"], { ...emptyG2(), fate: { C1: "confirm" } }, fields)).toBe("【决定 v1】闸点 2\n确认：C1\n退回：无\n放弃：无");
+    // 理由与改的句子里会打断解析的字符被换掉：不多出一行
+    const odd = g2Block(["C1", "C2"], { ...emptyG2(), fate: { C1: "confirm", C2: "drop" }, why: { C2: "重复；见\nC1" }, edit: { "C1.essence.statement": "新句\n改：C9.essence.statement = x" } }, fields);
+    expect(odd.split("\n")).toHaveLength(6);
+  });
+
+  it("第 2 次确认还差什么：每个候选要有去向、退回放弃要写理由、提炼不出的不能确认、改的句子不空不超长", () => {
+    const masked = { statement: "一句话", fusion: { statement: "融合", emergent: [] } };
+    const fields = { C1: essenceFields(masked), C2: essenceFields(masked) };
+    expect(g2Problems(["C1", "C2"], emptyG2(), fields)).toEqual(["C1 还没有决定", "C2 还没有决定"]);
+    expect(g2Problems(["C1", "C2"], { ...emptyG2(), fate: { C1: "back", C2: "confirm" } }, fields, { C2: "缺 mechanism" })).toEqual(["C1 的退回理由没写", "C2 提炼不出，不能确认：请退回重做或放弃"]);
+    expect(g2Problems(["C1"], { ...emptyG2(), fate: { C1: "confirm" }, edit: { "C1.essence.statement": "长".repeat(81) } }, fields)).toEqual(["C1 的“一句话”超过 80 字"]);
+    expect(g2Problems(["C1"], { ...emptyG2(), fate: { C1: "confirm" }, edit: { "C1.essence.statement": " " } }, fields)).toEqual(["C1 的“一句话”改成了空的"]);
+    expect(g2Problems(["C1"], { ...emptyG2(), toG1: true }, fields)).toEqual(["退回第 1 次确认的理由没写"]);
+    expect(g2Problems(["C1"], { ...emptyG2(), toG1: true, toG1Why: "重挑" }, fields)).toEqual([]);
+  });
+
+  it("核心机制里能改的只是已有的文字栏；已提交的决定照原样回到卡片上", () => {
+    const f = essenceFields({ statement: "s", mechanism: [{ step: 1, trigger: "t", input: "i", transform: "x", output: "o", primitives: ["门"] }], fusion: { statement: "f", emergent: [{ dim: "d", why_zero_B: "b", why_zero_A1: "a", measure: "run", gate: 1 }] } });
+    expect(f.map((x) => x.path)).toEqual(["statement", "mechanism.0.trigger", "mechanism.0.input", "mechanism.0.transform", "mechanism.0.output", "fusion.statement", "fusion.emergent.0.why_zero_B", "fusion.emergent.0.why_zero_A1"]);
+    const back = g2FromDecision({ v: 1, gate: "G2", confirm: ["C1"], back: ["C2"], drop: ["C3"], edit: [{ pointer: "C1.essence.statement", value: "新" }], note: "n" });
+    expect(back.fate).toEqual({ C1: "confirm", C2: "back", C3: "drop" });
+    expect(back.edit).toEqual({ "C1.essence.statement": "新" });
+    expect(g2FromDecision({ v: 1, gate: "G2", back: ["闸点1"] }).toG1).toBe(true);
+  });
+
   it("路由：能力配置下的方案分析与候选方案", () => {
     const rs: Route[] = [{ page: "analyses" }, { page: "analysis", run: DELTA, tab: "now" }, { page: "analysis", run: DELTA, tab: "files" }, { page: "candidates" }, { page: "candidates", id: "Y-002" }];
     for (const r of rs) {
@@ -84,14 +126,14 @@ describe("方案分析：纯函数", () => {
 });
 
 describe("方案分析：页面（假后端回放引擎在验收夹具上真跑的产物）", () => {
-  it("列表：五次分析（每种停法一次），在等你的标琥珀并汇总在顶上", async () => {
+  it("列表：六次分析（每种停法一次，第 2 次确认有一个候选与三个候选两次），在等你的标琥珀并汇总在顶上", async () => {
     const r = rig();
     const { container } = renderWith(r, <Analyses />);
-    await waitFor(() => expect(container.querySelectorAll("[data-an-run]")).toHaveLength(5));
+    await waitFor(() => expect(container.querySelectorAll("[data-an-run]")).toHaveLength(6));
     expect($(container, `[data-an-run="${GAMMA}"]`)!.textContent).toContain("第 3 次");
     expect($(container, `[data-an-run="${BETA}"]`)!.textContent).toContain("已交接");
     expect($(container, `[data-an-run="${DRY}"]`)!.textContent).toMatch(/预评估.*报告已出/);
-    expect($(container, "[data-an-waiting]")!.textContent).toContain("3 个分析在等你");
+    expect($(container, "[data-an-waiting]")!.textContent).toContain("4 个分析在等你");
     expect($(container, `[data-an-run="${DELTA}"]`)!.textContent).toMatch(/只借思路.*3 个候选/);
     expect($(container, `[data-an-run="${ALPHA}"]`)!.textContent).toContain("第 2 次");
     expect($(container, '[data-cap-tab="analyses"]')!.getAttribute("aria-selected")).toBe("true");
@@ -146,7 +188,8 @@ describe("方案分析：页面（假后端回放引擎在验收夹具上真跑�
     await expect(r.api.analysisDecide(DELTA, { block: "【决定 v1】闸点 1\n选：C9", deliver_seq: 1 })).rejects.toMatchObject({ code: "unknown_candidate" });
     await expect(r.api.analysisDecide(DELTA, { block: "【决定 v1】闸点 1\n选：C1\n排除：C1（重复）", deliver_seq: 1 })).rejects.toMatchObject({ code: "pick_and_exclude" });
     await expect(r.api.analysisDecide(DELTA, { block: "【决定 v1】闸点 1\n选：C1", deliver_seq: 2 })).rejects.toMatchObject({ status: 409, code: "stale_view" });
-    await expect(r.api.analysisDecide(ALPHA, { block: "【决定 v1】闸点 2\n确认：C1", deliver_seq: 3 })).rejects.toMatchObject({ status: 409, code: "not_yet" });
+    await expect(r.api.analysisDecide(ALPHA, { block: "【决定 v1】闸点 1\n选：C1", deliver_seq: 3 })).rejects.toMatchObject({ status: 400, code: "wrong_gate" });
+    await expect(r.api.analysisDecide(ALPHA, { block: "【决定 v1】闸点 2\n确认：C9", deliver_seq: 3 })).rejects.toMatchObject({ code: "unknown_candidate" });
   });
 
   it("没有令牌时只读：能看，不能提交", async () => {
@@ -158,11 +201,18 @@ describe("方案分析：页面（假后端回放引擎在验收夹具上真跑�
     expect($(container, "[data-an-decide]")!.textContent).toContain("只读");
   });
 
-  it("第 2 次确认先只读；过程按检查点排出单元与两次确认；文件分三类、点开看内容；报告按交付排", async () => {
+  it("第 2 次确认的卡（一个候选不出切换）；过程按检查点排出单元与两次确认；文件分三类、点开看内容；报告按交付排", async () => {
     const r = rig();
     const g2 = renderWith(r, <Analysis run={ALPHA} tab="now" />);
     await waitFor(() => expect($(g2.container, '[data-an-essence="C1"]')).not.toBeNull());
-    expect($(g2.container, '[data-an-gate="G2"]')!.textContent).toContain("二期");
+    const page = $(g2.container, '[data-an-gate="G2"]')!;
+    expect(page.textContent).not.toContain("二期");
+    expect($(page, ".an-g2-tabs")).toBeNull();
+    expect(page.querySelectorAll("[data-an-mech] > li")).toHaveLength(4);
+    expect($(page, "[data-an-premises]")!.textContent).toMatch(/部分成立.*不成立/);
+    expect($(page, "[data-an-conflicts]")!.textContent).toContain("内核·独立判定");
+    expect($(page, "[data-an-emergent]")!.textContent).toContain("阶段确认可回放率");
+    expect(readable(page)).not.toMatch(INTERNAL);
     cleanup();
     const p = renderWith(r, <Analysis run={ALPHA} tab="process" />);
     await waitFor(() => expect($(p.container, "[data-an-process]")).not.toBeNull());
@@ -179,6 +229,92 @@ describe("方案分析：页面（假后端回放引擎在验收夹具上真跑�
     const rep = renderWith(r, <Analysis run={ALPHA} tab="report" />);
     await waitFor(() => expect(rep.container.querySelectorAll("[data-an-report]")).toHaveLength(2));
     expect($(rep.container, '[data-an-report="G1"]')!.textContent).toContain("方案分析：候选做法");
+  });
+
+  it("第 2 次确认：三个候选切换着看，逐个确认、退回、放弃（理由必填），就地改一句；生成的原文提交后记下", async () => {
+    const r = rig();
+    const { container } = renderWith(r, <Analysis run={DELTA_G2} tab="now" />);
+    await waitFor(() => expect(container.querySelectorAll("[data-an-g2-tab]")).toHaveLength(3));
+    const page = $(container, '[data-an-gate="G2"]')!;
+    expect(readable(page)).not.toMatch(INTERNAL);
+    const submit = () => $(container, '[data-action="an-submit"]') as HTMLButtonElement;
+    expect(submit().disabled).toBe(true);
+    expect($(container, "[data-an-problems]")!.textContent).toContain("C1 还没有决定；C2 还没有决定；C3 还没有决定");
+
+    // C1：改一句，再确认
+    fireEvent.click($(container, '[data-an-essence="C1"] [data-an-field="statement"] [data-action="an-edit"]')!);
+    fireEvent.change($(container, '[data-field="an-edit"]')!, { target: { value: "阶段完成点必须引用执行留档才算确认" } });
+    fireEvent.click($(container, '[data-action="an-edit-ok"]')!);
+    expect($(container, '[data-an-essence="C1"] [data-an-field="statement"]')!.className).toContain("edited");
+    fireEvent.click($(container, '[data-an-fate="C1"] [data-field="an-fate-confirm"]')!);
+    expect($(container, "[data-an-edited]")!.textContent).toContain("改了 1 处");
+    // C2：退回，理由必填
+    fireEvent.click($(container, '[data-an-g2-tab="C2"]')!);
+    expect($(container, '[data-an-essence="C2"]')).not.toBeNull();
+    fireEvent.click($(container, '[data-an-fate="C2"] [data-field="an-fate-back"]')!);
+    expect($(container, "[data-an-problems]")!.textContent).toContain("C2 的退回理由没写");
+    expect($(container, "[data-an-back-note]")).not.toBeNull();
+    expect($(container, '[data-an-essence="C2"] [data-action="an-edit"]')).toBeNull(); // 退回的不改句子
+    fireEvent.change($(container, '[data-an-why="C2"] input')!, { target: { value: "三稿分歧太大" } });
+    // C3：放弃
+    fireEvent.click($(container, '[data-an-g2-tab="C3"]')!);
+    fireEvent.click($(container, '[data-an-fate="C3"] [data-field="an-fate-drop"]')!);
+    fireEvent.change($(container, '[data-an-why="C3"] input')!, { target: { value: "与 C2 重复" } });
+    expect($(container, '[data-an-g2-tab="C1"]')!.getAttribute("data-fate")).toBe("confirm");
+    expect($(container, "[data-an-g2-sum]")!.textContent).toBe("第 2 次确认 · 确认 1 个，退回重做 1 个，放弃 1 个；改了 1 处");
+
+    expect($(container, "[data-an-block]")!.textContent).toBe("【决定 v1】闸点 2\n确认：C1\n改：C1.essence.statement = 阶段完成点必须引用执行留档才算确认\n退回：C2\n放弃：C3\n备注：退回 C2：三稿分歧太大；放弃 C3：与 C2 重复");
+    expect($(container, "[data-an-problems]")).toBeNull();
+    fireEvent.click(submit());
+    await waitFor(() => expect($(container, "[data-an-submitted]")).not.toBeNull());
+    expect($(container, "[data-an-submitted]")!.textContent).toContain("第 2 次确认已提交");
+    // 提交后卡片照原样只读：去向与改过的句子都在，不能再改
+    fireEvent.click($(container, '[data-an-g2-tab="C1"]')!);
+    expect($(container, '[data-an-essence="C1"] [data-an-field="statement"]')!.textContent).toContain("阶段完成点必须引用执行留档才算确认");
+    expect($(container, '[data-an-essence="C1"] [data-action="an-edit"]')).toBeNull();
+    expect(($(container, '[data-an-fate="C1"]') as HTMLFieldSetElement).disabled).toBe(true);
+    const d = await r.api.analysis(DELTA_G2);
+    expect(d.waiting?.submitted).toBe(true);
+    expect(d.submitted[0].decision.drop).toEqual(["C3"]);
+  });
+
+  it("第 2 次确认：整个退回第 1 次确认时不逐个定，理由必填；提交端拒绝没决定完、退回又确认的块", async () => {
+    const r = rig();
+    const { container } = renderWith(r, <Analysis run={DELTA_G2} tab="now" />);
+    await waitFor(() => expect($(container, '[data-field="an-to-g1"]')).not.toBeNull());
+    fireEvent.click($(container, '[data-field="an-to-g1"]')!);
+    expect(($(container, '[data-an-fate="C1"]') as HTMLFieldSetElement).disabled).toBe(true);
+    expect($(container, "[data-an-problems]")!.textContent).toContain("退回第 1 次确认的理由没写");
+    fireEvent.change($(container, '[data-field="an-to-g1-why"]')!, { target: { value: "候选要重挑" } });
+    expect($(container, "[data-an-block]")!.textContent).toBe("【决定 v1】闸点 2\n退回：闸点1\n备注：退回第 1 次确认：候选要重挑");
+    expect($(container, '[data-action="an-submit"]')!.textContent).toBe("退回第 1 次确认");
+    await expect(r.api.analysisDecide(DELTA_G2, { block: "【决定 v1】闸点 2\n确认：C1", deliver_seq: 3 })).rejects.toMatchObject({ code: "undecided" });
+    await expect(r.api.analysisDecide(DELTA_G2, { block: "【决定 v1】闸点 2\n确认：C1\n退回：闸点1", deliver_seq: 3 })).rejects.toMatchObject({ code: "back_alone" });
+    await expect(r.api.analysisDecide(DELTA_G2, { block: "【决定 v1】闸点 2\n确认：C1，C2，C3\n改：C2.essence.mechanism.0.step = 2", deliver_seq: 3 })).rejects.toMatchObject({ code: "bad_edit" });
+    fireEvent.click($(container, '[data-action="an-submit"]')!);
+    await waitFor(() => expect($(container, "[data-an-submitted]")).not.toBeNull());
+  });
+
+  it("第 2 次确认：提炼不出的候选标出原因、不能确认，只能退回或放弃", async () => {
+    const r = rig();
+    const patched: typeof fetch = async (input, init) => {
+      const res = await r.fetch(input, init);
+      if (!decodeURIComponent(String(input)).endsWith(`/v1/analyses/${DELTA_G2}`)) return res;
+      const d = (await res.json()) as AnalysisDetail;
+      d.essences = d.essences.map((e) => (e.candidate === "C2" ? { ...e, masked: { statement: e.masked.statement }, undistilled: "缺 mechanism、premises 2 栏" } : e));
+      d.needs = ["C2 提炼不出（缺 mechanism、premises 2 栏）：不能确认，请退回重做或放弃"];
+      return new Response(JSON.stringify(d), { status: 200 });
+    };
+    const cfg = { ...r.cfg, fetch: patched };
+    const { container } = renderWith({ ...r, cfg, api: createApi(cfg) }, <Analysis run={DELTA_G2} tab="now" />);
+    await waitFor(() => expect($(container, '[data-an-g2-tab="C2"]')).not.toBeNull());
+    expect($(container, '[data-an-g2-tab="C2"]')!.textContent).toContain("提炼不出");
+    fireEvent.click($(container, '[data-an-g2-tab="C2"]')!);
+    expect($(container, "[data-an-undistilled]")!.textContent).toContain("缺 mechanism、premises 2 栏");
+    expect(($(container, '[data-an-fate="C2"] [data-field="an-fate-confirm"]') as HTMLInputElement).disabled).toBe(true);
+    expect($(container, '[data-an-essence="C2"] [data-an-mech]')).toBeNull();
+    expect($(container, '[data-an-essence="C2"] [data-action="an-edit"]')).toBeNull();
+    expect($(container, "[data-an-need]")!.textContent).toContain("C2 提炼不出");
   });
 
   it("第 3 次确认先只读：集成顺序、每个候选的映射、预登记的指标与实现步骤；提交被拒", async () => {
@@ -350,7 +486,7 @@ describe("方案分析：页面（假后端回放引擎在验收夹具上真跑�
     const r = rig();
     const { container } = renderWith(r, <Inbox />);
     await waitFor(() => expect($(container, "[data-inbox-analyses]")).not.toBeNull());
-    expect(container.querySelectorAll("[data-inbox-analysis]")).toHaveLength(3);
+    expect(container.querySelectorAll("[data-inbox-analysis]")).toHaveLength(4);
     expect($(container, `[data-inbox-analysis="${DELTA}"]`)!.textContent).toContain("3 个候选做法");
   });
 });

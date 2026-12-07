@@ -8,7 +8,7 @@
     GET  /v1/analyses/{run}                   详情：run.json、立项单、待你确认的交付（产物、人读报告、需要你做的）、
                                               观察库、产物清单、已提交还没被引擎取走的确认
     GET  /v1/analyses/{run}/artifacts/{sha}   一份产物（只认 run.json 里登记过的 sha256）
-    POST /v1/analyses/{run}/decision          人的令牌：{block, deliver_seq, budget_add_usd_milli?}，一期只收第 1 次确认
+    POST /v1/analyses/{run}/decision          人的令牌：{block, deliver_seq, budget_add_usd_milli?}，收第 1、2 次确认
     GET  /v1/fenjue/bang                      候选方案（异火榜），只读
 
 决定块的格式归引擎（paoding_fenjue.engine.decision）：这里用同一个解析器与 Schema 校验，校验过了才收，
@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import re
@@ -26,8 +27,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from paoding_fenjue.engine import cuiyi, schema, sections
 from paoding_fenjue.engine import decision as dblock
-from paoding_fenjue.engine import schema
 from paoding_fenjue.engine.budget import STAGE_SHARE
 from paoding_fenjue.engine.run import (
     ARM_ZH,
@@ -43,10 +44,15 @@ from paoding_fenjue.engine.run import (
     unpassed,
 )
 from paoding_graph.contract import BadBody, GraphHttp, MountError
+from paoding_graph.reducer.deliver import FOLLOW_UP_MAX
 
 RUN_RE = r"[A-Za-z0-9][A-Za-z0-9_.-]{0,95}"
 SHA_RE = r"[0-9a-f]{64}"
 MAX_BLOCK = 8_000  # 决定块原文的上限（字节）；第 1 次确认的块远小于它
+# 引擎接进内核以后，决定块经 follow_up 交给分析实例：内核的追问上限（字数）也就是决定块的上限，这里提前拦
+MAX_BLOCK_CHARS = FOLLOW_UP_MAX
+GATE_ZH = {"G1": "第 1 次确认", "G2": "第 2 次确认", "G3": "第 3 次确认"}
+OPEN_GATES = ("G1", "G2")  # 界面能提交的确认；第 3 次在后续一期
 MAX_BUDGET_ADD = 100_000  # 一次追加预算的上限（千分之一美元，即 100 美元）
 
 # 产物分三类（界面“文件”栏）：你给的材料、执行输出（确定性的勘察与快照）、分析写的（模型参与，只能当说明）
@@ -271,7 +277,14 @@ class AnalysisHub:
         for cid in eng.get("picked", []):
             ess = self._art(ws, state, f"essence:{cid}")
             if ess is not None:
-                essences.append({**ess, "validators": self._art(ws, state, f"essence:{cid}.v") or []})
+                essences.append(
+                    {
+                        **ess,
+                        "validators": self._art(ws, state, f"essence:{cid}.v") or [],
+                        # 九栏不齐（提炼不出）：不能确认，只能退回重做或放弃。与 Engine._undistilled 同口径
+                        "undistilled": _undistilled(ess, eng, cid),
+                    }
+                )
         if essences and dry is None:
             reports.append({"kind": "G2", "gate": "G2", "deliver_seq": seq("G2"), "text": report_g2(essences)})
         placements = []
@@ -336,6 +349,8 @@ class AnalysisHub:
                 ]
                 if bad:
                     out.append(f"{e['candidate']} 未过：{', '.join(bad)}")
+                if e.get("undistilled"):
+                    out.append(f"{e['candidate']} 提炼不出（{e['undistilled']}）：不能确认，请退回重做或放弃"[:300])
             return out
         if state.get("step") == "G3":
             out = []
@@ -382,7 +397,7 @@ class AnalysisHub:
             return {"v": 1, "entries": [], "source": None}
         return {**doc, "source": self.bang_path.name}
 
-    # ------------------------------------------------------------ 第 1 次确认
+    # ------------------------------------------------------------ 第 1、2 次确认
 
     def _decide(self, q: dict[str, str], body: dict[str, Any] | None) -> dict[str, Any]:
         """校验过才收：块解析得了、闸点对、没有读不懂的行、Schema 合、编号都在候选里、所见的交付没变、没重复提交。"""
@@ -396,8 +411,10 @@ class AnalysisHub:
         add = body.get("budget_add_usd_milli", 0)
         if not isinstance(add, int) or isinstance(add, bool) or not 0 <= add <= MAX_BUDGET_ADD:
             raise BadBody(f"budget_add_usd_milli 取 0 到 {MAX_BUDGET_ADD} 的整数")
-        if len(block.encode("utf-8")) > MAX_BLOCK:
-            raise BadBody("决定块太长")
+        if len(block.encode("utf-8")) > MAX_BLOCK or len(block.strip()) > MAX_BLOCK_CHARS:
+            raise BadBody(
+                f"决定块太长：最多 {MAX_BLOCK_CHARS} 字（引擎接进内核以后按追问交过去，追问的上限就是这么多）"
+            )
         run = q["run"]
         with self._lock:
             ws = self._ws(run)
@@ -406,13 +423,13 @@ class AnalysisHub:
             gate = next((g for g in reversed(state.get("gates", [])) if "decision" not in g), None)
             if gate is None or step != gate["gate"]:
                 raise MountError(409, "not_at_gate", f"这次分析现在不在等你确认（{step}）")
-            if gate["gate"] != "G1":
-                raise MountError(409, "not_yet", "第 2、3 次确认的提交在界面后续几期，这一期只读")
+            if gate["gate"] not in OPEN_GATES:
+                raise MountError(409, "not_yet", "第 3 次确认的提交在界面后续一期，这一期只读")
             if body["deliver_seq"] != gate["deliver_seq"]:
                 raise MountError(409, "stale_view", "你看的不是最新一次交付，请刷新")
             if self._pending(run, state):
                 raise MountError(409, "already_submitted", "这一次确认已经提交过，等引擎续做")
-            dec = self._check(block, ws, state)
+            dec = self._check(block, ws, state, gate["gate"])
             row = {
                 "run": run,
                 "gate": gate["gate"],
@@ -432,18 +449,22 @@ class AnalysisHub:
             self.forward(run, block, add)
         return {"ok": True, "submitted": row}
 
-    def _check(self, block: str, ws: Path, state: dict[str, Any]) -> dict[str, Any]:
+    def _check(self, block: str, ws: Path, state: dict[str, Any], gate: str) -> dict[str, Any]:
         try:
             dec = dblock.parse(block)
         except dblock.NoBlock as e:
             raise MountError(400, "no_block", str(e)) from e
-        if dec["gate"] != "G1":
-            raise MountError(400, "wrong_gate", f"决定块写的是{dec['gate']}，现在等的是第 1 次确认")
+        if dec["gate"] != gate:
+            raise MountError(
+                400, "wrong_gate", f"决定块写的是{GATE_ZH.get(dec['gate'], dec['gate'])}，现在等的是{GATE_ZH[gate]}"
+            )
         if dec.get("unparsed"):
             raise MountError(400, "unparsed", "这几行没读懂：" + "；".join(dec["unparsed"]))
         errs = schema.errors(dec, "decision")
         if errs:
             raise MountError(400, "bad_decision", "；".join(errs[:3]))
+        if gate == "G2":
+            return self._check_g2(dec, ws, state)
         doc = self._art(ws, state, "candidates.json") or {}
         ids = {c["id"] for c in doc.get("candidates", [])}
         picked = dec.get("pick", [])
@@ -462,6 +483,64 @@ class AnalysisHub:
         if dec.get("redo"):
             raise MountError(400, "not_yet", "重做发现在界面二期")
         return dec
+
+    def _check_g2(self, dec: dict[str, Any], ws: Path, state: dict[str, Any]) -> dict[str, Any]:
+        """第 2 次确认：与 Engine._apply_g2 同口径，并且把引擎会退回重交的情形提前拦下（没决定完、改了却不确认）。
+
+        每个选中的候选恰好一种去向：确认、退回重做、放弃；或者整个退回第 1 次确认（这时不再逐个定）。
+        改只改要确认的候选，只改核心机制里已有的文字栏，改完的形状仍要合 Schema。"""
+        eng = _read_json(ws / "engine.json") or {}
+        picked = list(eng.get("picked", []))
+        confirm, drop = list(dec.get("confirm", [])), list(dec.get("drop", []))
+        back = [b for b in dec.get("back", []) if b.startswith("C")]
+        to_gate = [b for b in dec.get("back", []) if not b.startswith("C")]
+        unknown = sorted({*confirm, *drop, *back} - set(picked))
+        if unknown:
+            raise MountError(400, "unknown_candidate", f"没有选中的候选 {', '.join(unknown)}")
+        if any(b != "闸点1" for b in to_gate):
+            raise MountError(400, "bad_back", "第 2 次确认只能整个退回到第 1 次确认")
+        if to_gate:
+            if confirm or drop or back or dec.get("edit"):
+                raise MountError(400, "back_alone", "退回第 1 次确认时，这一次不再逐个确认、改或放弃")
+            return dec
+        named = [*confirm, *drop, *back]
+        twice = sorted({c for c in named if named.count(c) > 1})
+        if twice:
+            raise MountError(400, "two_ways", f"同一个候选只能有一种去向：{', '.join(twice)}")
+        undecided = [c for c in picked if c not in named]
+        if undecided:
+            raise MountError(400, "undecided", f"还没有决定：{', '.join(undecided)}（确认、退回重做或放弃）")
+        essences = {c: self._art(ws, state, f"essence:{c}") for c in picked}
+        for cid in confirm:
+            if sections.gaps(essences[cid]):
+                why = _undistilled(essences[cid], eng, cid)
+                raise MountError(400, "undistilled", f"{cid} 提炼不出（{why}），不能确认：请退回重做或放弃"[:300])
+        edited: dict[str, dict[str, Any]] = {}
+        for e in dec.get("edit", []):
+            cid = e["pointer"].split(".")[0]
+            path = cuiyi.pointer(e["pointer"])
+            if path is None or cid not in confirm:
+                raise MountError(400, "bad_edit", f"只能改要确认的候选的核心机制：{e['pointer']}")
+            if not str(e["value"]).strip():
+                raise MountError(400, "bad_edit", f"改成的句子是空的：{e['pointer']}")
+            ess = edited.get(cid) or copy.deepcopy(essences[cid])
+            err = cuiyi.apply_edit(ess, path, str(e["value"]))
+            if err:
+                raise MountError(400, "bad_edit", err)
+            edited[cid] = ess
+        for cid, ess in edited.items():
+            before = set(schema.errors(essences[cid], "essence"))
+            after = [x for x in schema.errors(ess, "essence") if x not in before]
+            if after:
+                raise MountError(400, "bad_edit", f"{cid} 改完以后形状不对：{'；'.join(after[:3])}")
+        return dec
+
+
+def _undistilled(ess: Any, eng: dict[str, Any], cid: str) -> str:
+    """为什么这个候选进不了映射；空串即可以进。与 Engine._undistilled 同一判据：只看九栏齐不齐。"""
+    if not sections.gaps(ess):
+        return ""
+    return str((eng.get("undistilled") or {}).get(cid) or cuiyi.gaps_reason(ess))
 
 
 def _size(p: Path) -> int:
