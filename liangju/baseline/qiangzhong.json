@@ -1,0 +1,174 @@
+{
+ "rule": "1",
+ "sites": [
+  {
+   "file": "adapter/src/paoding_adapter/tunshi.py",
+   "n": 1,
+   "note": "沙箱里抓来源那条命令的时限，到时命令被停、本次抓取算失败",
+   "purpose": "看门狗",
+   "what": "timeout_s=",
+   "where": "fetch"
+  },
+  {
+   "file": "adapter/src/paoding_adapter/tunshi_cli.py",
+   "n": 2,
+   "note": "每次没成的尝试用了多久，只进调用流水",
+   "purpose": "读数",
+   "what": "time.monotonic()",
+   "where": "ModelDan._ask"
+  },
+  {
+   "file": "adapter/src/paoding_adapter/tunshi_cli.py",
+   "n": 1,
+   "note": "调用流水一行的时间戳",
+   "purpose": "读数",
+   "what": "time.time()",
+   "where": "ModelDan.call"
+  },
+  {
+   "file": "adapter/src/paoding_adapter/tunshi_cli.py",
+   "n": 1,
+   "note": "非流式请求的连接与读超时",
+   "purpose": "看门狗",
+   "what": "timeout=",
+   "where": "post"
+  },
+  {
+   "file": "adapter/src/paoding_adapter/tunshi_cli.py",
+   "n": 1,
+   "note": "流上静默的时限 idle_s：超过算这次尝试没成，照重试规矩重发",
+   "purpose": "看门狗",
+   "what": ".settimeout()",
+   "where": "stream_post"
+  },
+  {
+   "file": "adapter/src/paoding_adapter/tunshi_cli.py",
+   "n": 3,
+   "note": "起点、首字节用时、总用时，只进调用流水",
+   "purpose": "读数",
+   "what": "clock()",
+   "where": "stream_post"
+  },
+  {
+   "file": "adapter/src/paoding_adapter/tunshi_cli.py",
+   "n": 1,
+   "note": "一次调用的总时限 call_s：到点关套接字，这次尝试算没成",
+   "purpose": "看门狗",
+   "what": "threading.Timer()",
+   "where": "stream_post"
+  },
+  {
+   "file": "adapter/src/paoding_adapter/tunshi_cli.py",
+   "n": 1,
+   "note": "连接的时限 CONNECT_S",
+   "purpose": "看门狗",
+   "what": "timeout=",
+   "where": "stream_post"
+  },
+  {
+   "file": "adapter/src/paoding_adapter/tunshi_cli.py",
+   "n": 1,
+   "note": "注入的时钟，测试换假时钟；用途看同函数里读它的地方",
+   "purpose": "来源",
+   "what": "time.monotonic",
+   "where": "stream_post（缺省值）"
+  },
+  {
+   "file": "fenjue/src/paoding_fenjue/engine/checks.py",
+   "n": 2,
+   "note": "检验用时（checks.timings），不进产物与结论",
+   "purpose": "读数",
+   "what": "time.perf_counter()",
+   "where": "Context.__post_init__"
+  },
+  {
+   "file": "fenjue/src/paoding_fenjue/engine/checks.py",
+   "n": 2,
+   "note": "抄写比对用时，同上",
+   "purpose": "读数",
+   "what": "time.perf_counter()",
+   "where": "_copy_problems"
+  },
+  {
+   "file": "fenjue/src/paoding_fenjue/engine/checks.py",
+   "n": 1,
+   "note": "每条检验用时，同上",
+   "purpose": "读数",
+   "what": "time.perf_counter()",
+   "where": "_tick"
+  },
+  {
+   "file": "fenjue/src/paoding_fenjue/engine/checks.py",
+   "n": 1,
+   "note": "一组检验的起表，同上",
+   "purpose": "读数",
+   "what": "time.perf_counter()",
+   "where": "_timed.run"
+  },
+  {
+   "file": "fenjue/src/paoding_fenjue/engine/kernel.py",
+   "n": 1,
+   "note": "注入的时钟；用途看 Session._fetch",
+   "purpose": "来源",
+   "what": "time.monotonic",
+   "where": "Session.__init__（缺省值）"
+  },
+  {
+   "file": "fenjue/src/paoding_fenjue/engine/kernel.py",
+   "n": 2,
+   "note": "等人批准访问申请的时限 access_wait_s：等不到交付「受阻」。等的是人，不随模型快慢变；要不要另列一类请审读定",
+   "purpose": "看门狗",
+   "what": "self.clock()",
+   "where": "Session._fetch"
+  },
+  {
+   "file": "fenjue/src/paoding_fenjue/engine/qled.py",
+   "n": 1,
+   "note": "把用时往外递的小函数；用途看调 _elapsed() 的三处",
+   "purpose": "来源",
+   "what": "eng.cfg.clock()",
+   "where": "_elapsed"
+  },
+  {
+   "file": "fenjue/src/paoding_fenjue/engine/qled.py",
+   "n": 1,
+   "note": "核对到 verify_stop_s（1200 秒）就停：按墙钟决定核多少。第 2 步 K2a 去掉（15 第 8.3 节）",
+   "purpose": "截断",
+   "what": "_elapsed()",
+   "where": "answer_phase.run_round"
+  },
+  {
+   "file": "fenjue/src/paoding_fenjue/engine/qled.py",
+   "n": 1,
+   "note": "阅读到 read_stop_s（480 秒）就停：按墙钟决定读多少。第 2 步 K2a 去掉（15 第 8.3 节）",
+   "purpose": "截断",
+   "what": "_elapsed()",
+   "where": "read_phase"
+  },
+  {
+   "file": "fenjue/src/paoding_fenjue/engine/qled.py",
+   "n": 1,
+   "note": "簿记里的 elapsed_s",
+   "purpose": "读数",
+   "what": "_elapsed()",
+   "where": "tick"
+  },
+  {
+   "file": "fenjue/src/paoding_fenjue/engine/run.py",
+   "n": 1,
+   "note": "引擎配置注入的时钟；用途看 qled._elapsed",
+   "purpose": "来源",
+   "what": "time.monotonic",
+   "where": "Config"
+  },
+  {
+   "file": "fenjue/src/paoding_fenjue/engine/run.py",
+   "n": 1,
+   "note": "本次运行用时的起点（续跑时接着 elapsed_s 算）",
+   "purpose": "读数",
+   "what": "self.cfg.clock()",
+   "where": "Engine.__init__"
+  }
+ ],
+ "v": 1
+}

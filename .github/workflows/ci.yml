@@ -27,6 +27,8 @@ jobs:
         run: python ci/check_liangju.py HEAD^1 HEAD
       - name: 表项计数不增（哪一类比初值多了就红；要改初值只能改 liangju/baseline/biaoxiang.json）
         run: python -m liangju.biaoxiang --check liangju/baseline/biaoxiang.json
+      - name: 引擎里读墙钟的调用点不出清单（15 第 8.5 节；时间只做读数与看门狗；要改清单只能改 liangju/baseline/qiangzhong.json）
+        run: python -m liangju.qiangzhong --check liangju/baseline/qiangzhong.json
       - name: 前端类型与线格式 schema 一致（types.ts 是生成物）
         run: python scripts/gen-types.py --check
       - name: ruff lint（含 BLE：不许宽接 Exception）
