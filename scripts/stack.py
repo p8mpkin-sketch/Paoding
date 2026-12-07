@@ -296,6 +296,9 @@ def analysis_config(raw: object) -> dict:
     这样真正起作用的总是这一条）；model_call_s：一次模型调用的总时限（秒，60–7200，不小于 model_idle_s）；
     parallel：题面点名了问题、按题读时同时发出的模型调用数（1–8，缺省 4；通用勘察的路径始终顺序执行）；
     question_led：题面点名了问题时按题读（缺省开）；关掉则一律走通用勘察，出问题时不用改代码就能退回去。
+    run_limit_s：看门狗，整次分析的总时限（秒，60–86400；缺省不设）。到了整次运行记“未完成（超时）”，不交付截短的
+    内容（15 第 8.3 节）；它救挂死的运行，不控制做多少，所以要设得宽。
+    wall_lines：回退开关（缺省关）。开了回到第 2 步之前按墙钟截断阅读与核对的两条线。
     own_repo：我们自己仓库的地址（可空）。立项单里出处是它的来源当作“我们的实现”对照读，不当外部系统分析。
     外部方案榜与在途记录占着的模块槽取自仓库（docs/design/fenjue/），各档位的模型取自设置层的模型档案。"""
     out = {
@@ -309,6 +312,8 @@ def analysis_config(raw: object) -> dict:
         "parallel": 4,
         "own_repo": "",
         "question_led": True,
+        "run_limit_s": None,
+        "wall_lines": False,
     }
     if raw is None:
         return out
@@ -332,6 +337,11 @@ def analysis_config(raw: object) -> dict:
         raise ValueError("analysis.model_call_s 取 60 到 7200 秒，且不小于 model_idle_s")
     if not isinstance(out["question_led"], bool):
         raise ValueError("analysis.question_led 取 true/false")
+    lim = out["run_limit_s"]
+    if lim is not None and (isinstance(lim, bool) or not isinstance(lim, (int, float)) or not 60 <= lim <= 86400):
+        raise ValueError("analysis.run_limit_s 取 60 到 86400 秒，或不写")
+    if not isinstance(out["wall_lines"], bool):
+        raise ValueError("analysis.wall_lines 取 true/false")
     par = out["parallel"]
     if isinstance(par, bool) or not isinstance(par, int) or not 1 <= par <= 8:
         raise ValueError("analysis.parallel 取 1 到 8 的整数")
@@ -808,6 +818,8 @@ class Stack:
             "parallel": a["parallel"],
             "own_repo": a["own_repo"],
             "question_led": a["question_led"],
+            "run_limit_s": a["run_limit_s"],
+            "wall_lines": a["wall_lines"],
         }
 
     def _analysis_models(self) -> tuple[dict, dict]:

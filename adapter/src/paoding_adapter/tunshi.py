@@ -256,6 +256,10 @@ def intake(h: ToolHost, a: Obj) -> dict[str, Any]:
     for k in ("model_idle_s", "model_call_s"):  # 模型调用的两条时限（13 §3.2）；没配就用驱动程序的缺省
         if prof.get(k) is not None:
             out[k] = float(prof[k])
+    if prof.get("run_limit_s") is not None:  # 看门狗：整次运行的总时限（15 第 8.3 节）；没配就不设
+        out["run_limit_s"] = float(prof["run_limit_s"])
+    if prof.get("wall_lines"):  # 回退开关：回到按墙钟截断阅读与核对的两条线；缺省关，关着时简报不多一个字
+        out["wall_lines"] = True
     if doc is not None:
         out["intake"] = doc
     else:

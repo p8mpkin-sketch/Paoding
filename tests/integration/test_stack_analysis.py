@@ -117,6 +117,7 @@ def test_an_analysis_instance_runs_an_analysis_through_its_first_two_confirmatio
         # 在途的记录占着模块槽：此刻只有引擎自己的升级记录 002（H1，设计已裁、读数未出），cz 裁决后释放
         assert prof["locks"] == [{"slot": "H1", "dossier": "002"}]
         assert (prof["parallel"], prof["own_repo"], prof["question_led"]) == (4, "", True)
+        assert (prof["run_limit_s"], prof["wall_lines"]) == (None, False)  # 缺省不设总时限、开关关着
         assert {b["model"] for b in s.upstream.reply.requests} == {"claude-sonnet-5-5"}
         # 工作区导出给界面的读端点
         exported = s.cfg.home / "analyses" / "pa1"
@@ -158,6 +159,9 @@ def test_the_analysis_section_is_validated():
     assert analysis_config({"enabled": True})["access_wait_s"] == 600
     cfg = analysis_config({"parallel": 2, "own_repo": "https://example.test/us/ours", "question_led": False})
     assert (cfg["parallel"], cfg["question_led"]) == (2, False) and analysis_config(None)["parallel"] == 4
+    cfg = analysis_config({"run_limit_s": 5400, "wall_lines": True})
+    assert (cfg["run_limit_s"], cfg["wall_lines"]) == (5400, True)
+    assert (analysis_config(None)["run_limit_s"], analysis_config(None)["wall_lines"]) == (None, False)
     for bad in (
         {"enabeld": True},
         {"enabled": "yes"},
@@ -171,6 +175,11 @@ def test_the_analysis_section_is_validated():
         {"parallel": True},
         {"own_repo": "git@host:us/ours"},
         {"question_led": "no"},
+        {"run_limit_s": 59},
+        {"run_limit_s": 86401},
+        {"run_limit_s": True},
+        {"run_limit_s": "1h"},
+        {"wall_lines": "yes"},
         [],
     ):
         with pytest.raises(ValueError):

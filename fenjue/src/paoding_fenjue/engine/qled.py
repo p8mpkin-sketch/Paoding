@@ -9,9 +9,13 @@
 - `ql.json`：给人和 `trial.py report` 读的汇总（走哪条路、核对读数、读了多少、花了多少）；
 - `ql-calls.json`：模型调用的三个数——真做成的、失败的、取自上次记录没有再发的（每次调用后落盘，被打断也不少记）。
 
-三条硬线都在这里守（缺省值取自 2026-11-25 的基线，可由配置改）：模型调用次数、token、时间。任何一条到了就停止扩读，
+两条硬线都在这里守（缺省值取自 2026-11-25 的基线，可由配置改）：模型调用次数、token。任何一条到了就停止扩读，
 排了队没读的照实进「没读到」；来不及核对的结论标「未核对」。不追加、不借别的步骤的份额。
 调用次数那条线只数真做成的调用：失败后重试的、取自上次记录的都单列，不让线提前到。
+
+墙钟不决定内容（15 第 8 节，第 2 步 2a）：时间只做读数与看门狗。原来按墙钟截断阅读与核对的两条线缺省不起作用，
+只留在回退开关 `Limits.wall_lines` 后面；看门狗是整次运行的总时限 `Limits.run_limit_s`（`watchdog`），到了就整次
+运行记「未完成（超时）」，不交付截短的内容（`run.Engine._timed_out`）。
 """
 
 from __future__ import annotations
@@ -49,8 +53,18 @@ class Limits:
     core_per_question: int = 3  # 每个子问排在最前的几个文件（找对应的测试时用）
     reserve_calls: int = 28  # 阅读时留给后面各步（候选、答题、核对、审读、提炼、归位）的调用次数
     tail_calls: int = 14  # 回头核对时留给它后面的提炼与归位的调用次数（已含在上一行里）
-    read_stop_s: float = 480.0  # 时间线：过了这个点不再开新的一批阅读
-    verify_stop_s: float = 1200.0  # 时间线：过了这个点不再开新的一轮核对，剩下的标「未核对」
+    read_stop_s: float = 480.0  # 时间线（只在 wall_lines 开着时起作用）：过了这个点不再开新的一批阅读
+    verify_stop_s: float = 1200.0  # 时间线（同上）：过了这个点不再开新的一轮核对，剩下的标「未核对」
+    wall_lines: bool = False  # 回退开关：开了回到第 2 步之前按墙钟截断阅读与核对的两条线（15 第 8.3 节）
+    run_limit_s: float | None = None  # 看门狗：整次运行的总时限（秒，跨会话累计）；不给就不设
+
+
+class RunTimedOut(RuntimeError):
+    """看门狗到点：整次运行超过总时限。引擎收到后整次运行记「未完成（超时）」，不交付截短的内容。"""
+
+    def __init__(self, limit_s: float, elapsed_s: float) -> None:
+        super().__init__(f"整次运行用了 {elapsed_s:.0f} 秒，超过总时限 {limit_s:g} 秒")
+        self.limit_s, self.elapsed_s = limit_s, elapsed_s
 
 
 class Meter:
@@ -58,8 +72,14 @@ class Meter:
     取自上次记录没有再发的（`replayed`：会话被打断后接着做，问过的调用直接取调用备忘）。调用次数那条线只看 `made`。
     被预算挡下的不算一次调用（根本没发出去）。并发时几个线程一起数，所以带锁；按题读的题每次调用后把三个数落盘。"""
 
-    def __init__(self, inner: Dan, path: Path | None = None, active: Callable[[], bool] = lambda: False) -> None:
-        self.inner, self.path, self.active = inner, path, active
+    def __init__(
+        self,
+        inner: Dan,
+        path: Path | None = None,
+        active: Callable[[], bool] = lambda: False,
+        guard: Callable[[], None] = lambda: None,
+    ) -> None:
+        self.inner, self.path, self.active, self.guard = inner, path, active, guard
         self.made = self.failed = self.replayed = 0
         self._lock = threading.Lock()
         if path is not None and path.exists():
@@ -80,6 +100,7 @@ class Meter:
                 tmp.replace(self.path)
 
     def call(self, role: str, key: str, payload: Mapping[str, Any]) -> Reply:
+        self.guard()  # 看门狗：每次调用之前看一眼总时限（到点抛 RunTimedOut，这次不再发出去）
         try:
             r = self.inner.call(role, key, payload)
         except BudgetExhausted:
@@ -164,6 +185,16 @@ def _main_snapshot(eng: Engine) -> str:
 
 def _elapsed(eng: Engine) -> float:
     return float(eng._elapsed_base + eng.cfg.clock() - eng._t0)
+
+
+def watchdog(eng: Engine) -> None:
+    """看门狗（15 第 8.3 节）：整次运行到了总时限就抛 RunTimedOut。只在每次模型调用之前看，所以最多晚一次调用的
+    时长（一次调用自己另有总时限）。它只决定停不停，不决定读多少、核多少。"""
+    limit = eng.cfg.limits.run_limit_s
+    if limit is not None:
+        spent = _elapsed(eng)
+        if spent >= limit:
+            raise RunTimedOut(limit, spent)
 
 
 def tick(eng: Engine) -> None:
@@ -444,7 +475,7 @@ def read_phase(eng: Engine) -> Delivery | None:
             stop = "阅读的 token 份额用完"
         elif room_calls <= 0:
             stop = "调用次数接近上限"
-        elif _elapsed(eng) >= lim.read_stop_s and done:
+        elif lim.wall_lines and _elapsed(eng) >= lim.read_stop_s and done:
             stop = "到了阅读的时间线"
         if stop:
             break
@@ -657,7 +688,7 @@ def answer_phase(eng: Engine) -> Delivery | None:
         batches = [todo[i : i + dati.VERIFY_BATCH] for i in range(0, len(todo), dati.VERIFY_BATCH)]
         k = 0
         while k < len(batches):
-            if _elapsed(eng) >= lim.verify_stop_s:
+            if lim.wall_lines and _elapsed(eng) >= lim.verify_stop_s:
                 stops.append("到了核对的时间线")
                 return
             room = verify_cap - calls_made(eng)

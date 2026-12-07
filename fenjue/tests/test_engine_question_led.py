@@ -435,7 +435,7 @@ def test_a_draft_that_cites_unknown_facts_or_writes_line_numbers_is_sent_back(tm
 
 def test_time_and_call_lines_stop_the_work_and_say_what_was_left(tmp_path):
     # 核对的时间线一开始就到了：结论全部标“未核对”，单列，不混在回答里；未核对超过两成，过线那一栏如实是否
-    eng, d, dan = run(tmp_path / "t", limits=qled.Limits(verify_stop_s=0.0))
+    eng, d, dan = run(tmp_path / "t", limits=qled.Limits(verify_stop_s=0.0, wall_lines=True))
     assert not any(k.startswith("heyan:") for k in dan.calls)
     st = eng.get("ql:stats")
     assert st["unverified"] == st["items"] == 9 and st["unverified_share"] == 1.0
