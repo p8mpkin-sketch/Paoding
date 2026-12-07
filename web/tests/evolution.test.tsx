@@ -81,5 +81,15 @@ describe("能力配置页", () => {
     expect($(m4, '[data-ev-gate="unjudged"]')!.textContent).toContain("原方案臂还没有读数（原方案接入的条件不具备时就是这样）");
     expect($(m4, "thead")!.textContent).toBe("指标类别基线基线复跑外部方案移植融合方案门槛噪声底判");
     expect($(m4, "[data-ev-pairs]")).toBeNull();
+    // 本机原件：004 定版时存了原件、哈希核过，逐臂与逐项结论；003 还没定版，原件还没存进本机目录
+    await waitFor(() => expect($(m4, '[data-ev-original="ok"]')).not.toBeNull());
+    expect([...m4.querySelectorAll("[data-ev-arm]")].map((x) => x.getAttribute("data-ev-arm"))).toEqual(["B", "B1", "A1", "F"]);
+    expect($(m4, '[data-ev-arm="F"]')!.textContent).toMatch(/融合方案演示模型2026-117c1e04b2…a903302480%\$4\.65/);
+    expect(m4.querySelectorAll("[data-ev-items] [data-ev-q]")).toHaveLength(30);
+    expect($(m4, "[data-ev-items] summary")!.textContent).toBe("逐项结论（30 项 × 4 条臂）");
+    await waitFor(() => expect($(more, '[data-ev-original="missing"]')).not.toBeNull());
+    expect($(more, '[data-ev-original="missing"]')!.textContent).toBe("本机目录里没有 003.json：原件在定版评审时才存进去");
+    expect(await r.api.evolutionRecord("001")).toMatchObject({ state: "no_trial" });
+    await expect(r.api.evolutionRecord("009")).rejects.toMatchObject({ code: "unknown_ref" });
   });
 });

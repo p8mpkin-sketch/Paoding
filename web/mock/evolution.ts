@@ -2,7 +2,7 @@
 // 003、004 是演示用的过了划线的炼档：003 的读数、结局理由与原形门照判定函数的金丝雀「封顶」真判一遍的输出
 // （fenjue/tests/test_readings.py 同形），004 是出身手工、按手工修订装入、挂「原形门未判」的一份。
 // Holdout 两臂的数字是演示数。真实读数由组装根按每道题开题时记下的功法算（paoding_fenjue.evolution）。
-import type { EvoStats, Evolution } from "../src/api/evolution-types";
+import type { EvoStats, EvoTrialRecord, Evolution } from "../src/api/evolution-types";
 
 const stats = (tasks: number, open: number, done: number, spent: number, wall: number): EvoStats => {
   const closed = tasks - open;
@@ -89,5 +89,32 @@ export function evolutionDoc(seq: number): Evolution {
       main: stats(11, 3, 6, 600, 1170), held: stats(1, 0, 1, 690, 1260),
     }],
     as_of: seq,
+  };
+}
+
+/** GET /v1/evolution/records/{档号}：试火记录原件的摘要（演示）。001、002 在划线之前，没有试火记录；003 还没定版评审，
+ * 原件还没存进本机目录；004 定版时存了原件：30 道留出题、四条臂（原方案臂还没有读数）各跑一次，每个题次 155 毫美元。 */
+export function trialRecord(no: string): EvoTrialRecord | null {
+  if (no === "001" || no === "002") return { v: 1, dossier: no, state: "no_trial", detail: "这份集成记录没有试火记录（划线之前的，或还没出读数）" };
+  if (no === "003") return { v: 1, dossier: no, state: "missing", detail: "本机目录里没有 003.json：原件在定版评审时才存进去" };
+  if (no !== "004") return null;
+  const qs = Array.from({ length: 30 }, (_, i) => `q${String(i + 1).padStart(2, "0")}`);
+  const passes: [string, number, number][] = [["B", 22, 3], ["B1", 23, 11], ["A1", 21, 17], ["F", 24, 5]];
+  const items = passes.flatMap(([arm, k, seed]) => qs.map((q, i) => ({ arm, q, run: 1, passed: (i * 7 + seed) % 30 < k, cost_usd_milli: 155 })));
+  const model = { model: "演示模型", version: "2026-11" };
+  return {
+    v: 1, dossier: no, state: "ok",
+    record: {
+      purpose: "判定", status: "complete", plan_hash: "ffeeddccbbaa99887766554433221100f0e9d8c7b6a5948372615041f3e2d1c0", bench: "st-5d2e8f1a9c3b7e40",
+      questions: { set: "留出任务集（演示）", digest: "5a4b3c2d1e0f" }, judge: { model: "演示盲判模型", version: "2026-11" },
+      cost: { total_usd_milli: 18600 }, reuse: 0,
+      arms: passes.map(([arm]) => {
+        const mine = items.filter((x) => x.arm === arm);
+        // 基线两臂在当前配置下跑；外部方案移植与融合方案各在自己的候选配置下跑（演示摘要）
+        const digest = arm === "B" || arm === "B1" ? LIVE : arm === "F" ? "7c1e04b2d9a86f3e5512c0aa4b7d9e6f03c1b28a7e95d40f6c3b1a2e8d7f6a903" : "2b9d4e7f1a0c3b6d5e8f7a9c0b1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d";
+        return { arm, ...model, digest, attempts: mine.length, passed: mine.filter((x) => x.passed).length, cost_usd_milli: mine.length * 155 };
+      }),
+      items,
+    },
   };
 }

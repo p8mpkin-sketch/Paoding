@@ -99,6 +99,7 @@ from paoding_fenjue.contract import (  # noqa: E402
     kernel_config,
     slot_locks,
 )
+from paoding_fenjue.shihuo import digest as record_digest  # noqa: E402  试火记录的哈希（炼档 trial_record.hash 的算法）
 from paoding_graph.contract import (  # noqa: E402
     BadBody,
     BlobStore,
@@ -190,6 +191,9 @@ class StackConfig:
     judges_dir: Path | None = None  # 判官注册表；缺省 judgebox/judges.d
     connectors_dir: Path | None = None  # 外部平台的连接器档案；缺省 judgebox/connectors.d（测试另给目录）
     analyses_dir: Path | None = None  # 方案分析：引擎工作区的根目录（一个运行一个目录）；缺省 <home>/analyses
+    # 放试火记录原件的本机目录（18 异议 2 甲；与 scripts/lianhua.py jue/history 的 --records 同一个）。
+    # 原件里有逐臂的模型与版本、逐题次的结论，是读数，不进仓库；不设就不读原件，集成记录只显示炼档里记的那一笔
+    trial_records_dir: Path | None = None
 
     @classmethod
     def load(cls, home: Path, path: Path | None = None, **over) -> StackConfig:
@@ -269,6 +273,11 @@ class StackConfig:
         cfg.kaiti = kaiti_config(raw.get("kaiti"), base)
         if raw.get("analyses_dir"):
             cfg.analyses_dir = (base / str(raw["analyses_dir"])).resolve()
+        if raw.get("trial_records_dir"):
+            where = (base / Path(str(raw["trial_records_dir"])).expanduser()).resolve()
+            if where == ROOT or ROOT in where.parents:
+                raise ValueError("trial_records_dir 在仓库里面：试火记录的原件不进仓库（异议 2 甲），换一个本机目录")
+            cfg.trial_records_dir = where
         cfg.analysis = analysis_config(raw.get("analysis"))
         for k, v in over.items():
             if v is not None:  # 参数给的 bases 与配置文件里写的一个规矩：逐项盖上去，缺省的 full 不会被丢
@@ -280,6 +289,41 @@ class StackConfig:
     def log_file(self) -> Path | None:
         f = self.log.get("file")
         return (self.home / f) if f else None
+
+
+def _record_view(record: dict) -> dict:
+    """试火记录原件 → 界面读的摘要：逐臂的模型、版本、题次、过线、花费，逐题次的结论（不带任务号与日志头）。"""
+    items = [
+        {k: it[k] for k in ("arm", "q", "run", "passed", "cost_usd_milli") if k in it}
+        for it in record.get("items") or []
+    ]
+    arms = []
+    for name, reg in (record.get("arms") or {}).items():
+        mine = [it for it in items if it.get("arm") == name]
+        arms.append(
+            {
+                "arm": name,
+                "model": reg.get("model"),
+                "version": reg.get("version"),
+                "digest": reg.get("digest") or None,
+                "attempts": len(mine),
+                "passed": sum(1 for it in mine if it.get("passed")),
+                "cost_usd_milli": sum(int(it.get("cost_usd_milli") or 0) for it in mine),
+            }
+        )
+    return {
+        "purpose": record.get("purpose"),
+        "status": record.get("status"),
+        "plan_hash": record.get("plan_hash"),
+        "bench": record.get("bench"),
+        "questions": record.get("questions"),
+        "judge": {k: (record.get("judge") or {}).get(k) for k in ("model", "version")},
+        "cost": record.get("cost"),
+        "reuse": len(record.get("reuse") or []),
+        **({"note": record["note"]} if record.get("note") else {}),
+        "arms": arms,
+        "items": items,
+    }
 
 
 class StackError(RuntimeError):
@@ -690,6 +734,8 @@ class Stack:
         self.http.mount("GET", r"/v1/leases/(?P<id>l_[0-9]+)/activity", self._activity)
         # 进化读数（焚决 04 §7）：品阶史、已裁炼档与结局统计、常设留出两臂的读数。只读
         self.http.mount("GET", r"/v1/evolution", self._evolution)
+        # 一份集成记录的试火记录原件（18 U4）：只读本机目录，核过炼档里记的哈希才给
+        self.http.mount("GET", r"/v1/evolution/records/(?P<no>[0-9]{3})", self._trial_record)
 
         # 判官运行器、哮天犬
         self.judge = JudgeRunner(
@@ -798,6 +844,43 @@ class Stack:
         ds = [json.loads(p.read_text(encoding="utf-8")) for p in sorted(DOSSIERS.glob("[0-9][0-9][0-9]-*.json"))]
         items = views.problems(st, self.http._ts_of)["items"]
         return {**evolution(ds, st["problems"], items), "as_of": st["seq"]}
+
+    def _trial_record(self, q: dict, body: object) -> dict:
+        """GET /v1/evolution/records/{档号}：试火记录原件的摘要（逐臂的模型、版本、题次、过线、花费，逐题次的结论）。
+
+        原件留在跑试火的电脑上（异议 2 甲），由 `scripts/lianhua.py jue --records` 定版时存进本机目录，
+        文件名是档号。给之前核一次：原件的摘要要等于炼档里记的 `trial_record.hash`，对不上就只说对不上，
+        不给内容。应答里不写目录在哪。"""
+        no = q["no"]
+        hits = sorted(DOSSIERS.glob(f"{no}-*.json"))
+        if not hits:
+            raise MountError(404, "unknown_ref", f"没有集成记录 {no}")
+        d = json.loads(hits[0].read_text(encoding="utf-8"))
+        tr = d.get("trial_record") if isinstance(d.get("trial_record"), dict) else None
+        head = {"v": 1, "dossier": no}
+        if tr is None:
+            return {**head, "state": "no_trial", "detail": "这份集成记录没有试火记录（划线之前的，或还没出读数）"}
+        if self.cfg.trial_records_dir is None:
+            return {
+                **head,
+                "state": "not_configured",
+                "detail": "没有设本机放试火记录原件的目录（配置里的 trial_records_dir）",
+            }
+        f = self.cfg.trial_records_dir / f"{no}.json"
+        if not f.is_file():
+            return {**head, "state": "missing", "detail": f"本机目录里没有 {no}.json：原件在定版评审时才存进去"}
+        try:
+            record = json.loads(f.read_text(encoding="utf-8"))
+            got = record_digest(record)
+        except (OSError, ValueError) as e:
+            return {**head, "state": "unreadable", "detail": f"{no}.json 读不出来：{type(e).__name__}"}
+        if got != tr.get("hash"):
+            return {
+                **head,
+                "state": "mismatch",
+                "detail": f"本机的 {no}.json 与集成记录里记的哈希对不上：不显示它的内容",
+            }
+        return {**head, "state": "ok", "record": _record_view(record)}
 
     def _analysis_profile(self, pid: str) -> dict:
         """方案分析会话的参数（宿主 intake 工具交给驱动程序的那部分）。每个会话开头取一次，所以榜、模块槽占用、

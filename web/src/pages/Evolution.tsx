@@ -3,7 +3,7 @@
 // 数据：GET /v1/evolution（组装根按每道题开题时记下的功法版本分组、分臂，FJ6）。只读：读数不驱动任何按钮的默认值，
 // 回滚与评审是人的决定，这一页不给按钮。
 import { Fragment, useEffect, useState } from "react";
-import type { EvoCells, EvoDossier, EvoGateState, EvoHoldout, EvoOutcome, EvoPair, EvoReading, EvoStats, EvoStatus, Evolution as EvolutionDoc } from "../api/evolution-types";
+import type { EvoCells, EvoDossier, EvoTrialRecord, EvoGateState, EvoHoldout, EvoOutcome, EvoPair, EvoReading, EvoStats, EvoStatus, Evolution as EvolutionDoc } from "../api/evolution-types";
 import { useServices } from "../app/context";
 import { Mast } from "../kit";
 import { plain } from "../model/analysis";
@@ -47,6 +47,8 @@ const MARK_NOTE: Record<string, string> = { 原形门未判: GATE_WORD.unjudged.
 /** 成对比较的两边（03 §3.1）。 */
 const PAIR_WORD: Record<EvoPair, string> = { "F:A0": "融合方案 对 原方案", "F:B": "融合方案 对 基线", "F:A1": "融合方案 对 外部方案移植", "B:B1": "基线 对 基线复跑" };
 const PAIR_ORDER: EvoPair[] = ["F:B", "F:A1", "F:A0", "B:B1"];
+const ARM_WORD: Record<string, string> = { B: "基线", B1: "基线复跑", A1: "外部方案移植", F: "融合方案", A0: "原方案" };
+const ARM_ORDER = ["B", "B1", "A1", "F", "A0"];
 /** 读数表的各条臂；只列这份记录里有数的那几条。 */
 const ARM_COLS: [keyof EvoReading, string][] = [["B", "基线"], ["B1", "基线复跑"], ["A1", "外部方案移植"], ["F", "融合方案"], ["A0", "原方案"]];
 const FEW = 10; // 每臂已结束的任务少于这个数时只提示“样本少”，不下结论（界面提示，不是告警门槛）
@@ -168,6 +170,7 @@ function DossierMore({ d }: { d: EvoDossier }) {
           </p>
           {t.canaries && <p className="t2" data-ev-canaries>出结论之前，三只金丝雀对着这一版试火台（<span className="k-mono">{t.canaries.bench ?? "—"}</span>）都判对了：{t.canaries.records} 份金丝雀记录。</p>}
           <p className="t2">原件留在跑试火的那台电脑上（逐臂的模型与版本、逐题次的结论），仓库里只存它的哈希。</p>
+          <TrialOriginal no={d.dossier} />
         </section>
       )}
       <section>
@@ -212,6 +215,71 @@ function DossierMore({ d }: { d: EvoDossier }) {
       ))}
       {v?.conditions?.length ? <p className="t2">附加条件：{v.conditions.join("；")}</p> : null}
       {d.reverts.map((r, i) => <p key={i} className="t2">回滚{r.date ? `（${r.date}${r.by ? ` · ${r.by}` : ""}）` : ""}：<Plain text={r.why ?? ""} />{r.back_to ? <> → <span className="k-mono">{r.back_to}</span></> : null}</p>)}
+    </div>
+  );
+}
+
+/** 本机的试火记录原件（GET /v1/evolution/records/{档号}）：核过哈希才显示逐臂与逐题。点开集成记录时读一次。 */
+function TrialOriginal({ no }: { no: string }) {
+  const { api } = useServices();
+  const [got, setGot] = useState<EvoTrialRecord | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    let alive = true;
+    api.evolutionRecord(no).then((x) => { if (alive) setGot(x); }, (e: unknown) => { if (alive) setError(e instanceof Error ? e.message : String(e)); });
+    return () => { alive = false; };
+  }, [api, no]);
+  if (error) return <p className="t2" data-ev-original="error">读不到本机原件：<Plain text={error} /></p>;
+  if (!got) return <p className="t3" data-ev-original="loading">读本机原件…</p>;
+  if (got.state !== "ok" || !got.record) return <p className="t2" data-ev-original={got.state}><Plain text={got.detail ?? ""} /></p>;
+  const r = got.record;
+  const rank = (arm: string) => (ARM_ORDER.includes(arm) ? ARM_ORDER.indexOf(arm) : ARM_ORDER.length);
+  const arms = [...r.arms].sort((a, b) => rank(a.arm) - rank(b.arm));
+  const qs = [...new Set(r.items.map((x) => x.q))].sort();
+  const cell = (arm: string, q: string) => {
+    const mine = r.items.filter((x) => x.arm === arm && x.q === q);
+    if (!mine.length) return { text: "—", ok: false };
+    const n = mine.filter((x) => x.passed).length;
+    return mine.length === 1 ? { text: n ? "过" : "没过", ok: n > 0 } : { text: `${n}/${mine.length}`, ok: n === mine.length };
+  };
+  return (
+    <div className="ev-original" data-ev-original="ok">
+      <p className="t2">
+        本机原件，哈希与集成记录里记的一致：{r.purpose ?? "—"}，{r.status === "complete" ? "跑完了" : "中途停了"}；任务集 <Plain text={r.questions?.set ?? "—"} />；
+        盲判 {r.judge.model ?? "—"} {r.judge.version ?? ""}；试火台 <span className="k-mono">{r.bench ?? "—"}</span>{r.reuse ? `；${r.reuse} 条臂复用了别的批次` : ""}。
+      </p>
+      {r.note && <p className="t2"><Plain text={plain(r.note)} /></p>}
+      <div className="rd-tbl">
+        <table className="mini" aria-label={`集成记录 ${no} 的试火记录：逐臂`}>
+          <thead><tr><th>臂</th><th>模型</th><th>版本</th><th>配置摘要</th><th className="r">题次</th><th className="r">过线</th><th className="r">过线率</th><th className="r">花费</th></tr></thead>
+          <tbody>
+            {arms.map((a) => (
+              <tr key={a.arm} data-ev-arm={a.arm}>
+                <td>{ARM_WORD[a.arm] ?? a.arm}</td><td><Plain text={a.model ?? "—"} /></td><td className="k-mono">{a.version ?? "—"}</td>
+                <td className="k-mono" title={a.digest ?? undefined}>{a.digest ? shortHash(a.digest) : "—"}</td>
+                <td className="r k-mono">{a.attempts}</td><td className="r k-mono">{a.passed}</td><td className="r k-mono">{pct(a.attempts ? a.passed / a.attempts : null)}</td>
+                <td className="r k-mono">{usd(a.cost_usd_milli)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <details className="ev-items" data-ev-items>
+        <summary>逐项结论（{qs.length} 项 × {arms.length} 条臂）</summary>
+        <div className="rd-tbl">
+          <table className="mini" aria-label={`集成记录 ${no} 的试火记录：逐项结论`}>
+            <thead><tr><th>编号</th>{arms.map((a) => <th key={a.arm}>{ARM_WORD[a.arm] ?? a.arm}</th>)}</tr></thead>
+            <tbody>
+              {qs.map((q) => (
+                <tr key={q} data-ev-q={q}>
+                  <td className="k-mono">{q}</td>
+                  {arms.map((a) => { const c = cell(a.arm, q); return <td key={a.arm} className={c.ok ? "ev-pass" : "ev-fail"}>{c.text}</td>; })}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </details>
     </div>
   );
 }

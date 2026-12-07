@@ -32,12 +32,14 @@ for (const theme of THEMES) {
 }
 
 for (const theme of THEMES) {
-  test(`axe：集成记录展开（结论、原方案对照、试火记录、成对比较；${theme}）`, async ({ page }) => {
+  test(`axe：集成记录展开（结论、原方案对照、试火记录与本机原件、成对比较；${theme}）`, async ({ page }) => {
     await page.addInitScript((t) => localStorage.setItem("paoding.theme", t), theme);
     await page.goto("/capability");
     await expect(page.locator(".shell-status")).toContainText("已连接");
     for (const no of ["003", "004"]) await page.click(`[data-ev-dossier="${no}"] [data-action="ev-dossier"]`);
     await expect(page.locator('[data-ev-more="003"] [data-ev-pairs]')).toBeVisible();
+    await page.click('[data-ev-more="004"] [data-ev-items] summary');
+    await expect(page.locator('[data-ev-more="004"] [data-ev-q]').first()).toBeVisible();
     const r = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"]).analyze();
     const found = r.violations.map((v) => `${v.id}（${v.impact}）× ${v.nodes.length}：${v.nodes.slice(0, 3).map((n) => n.target.join(" ")).join(" | ")}`);
     expect(found).toEqual([]);
