@@ -77,10 +77,11 @@ def test_the_brief_comes_from_the_ledger_and_the_configured_profile(trig):  # no
     assert b["models"] == rig.profile["models"] and b["bang"] == rig.profile["bang"]
     assert b["access_wait_s"] == 3.0 and b["deliveries"] == 0
     assert "run_limit_s" not in b and "wall_lines" not in b  # 墙钟两样没配就不进简报：简报与以前逐字节相同
-    rig.profile.update(run_limit_s=5400, wall_lines=True)
+    assert "budget_lines" not in b  # 预算的回退开关关着（缺省）时同样不进简报
+    rig.profile.update(run_limit_s=5400, wall_lines=True, budget_lines=True)
     b2 = h.call("intake", {})
-    assert (b2["run_limit_s"], b2["wall_lines"]) == (5400.0, True)
-    rig.profile.update(run_limit_s=None, wall_lines=False)
+    assert (b2["run_limit_s"], b2["wall_lines"], b2["budget_lines"]) == (5400.0, True, True)
+    rig.profile.update(run_limit_s=None, wall_lines=False, budget_lines=False)
     # 已经在的材料不重拷；被动过的换回账上的那份；被换成链接的也换回来（不顺着链接写）
     before = blob.stat().st_mtime_ns
     h.call("intake", {})

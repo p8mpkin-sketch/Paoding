@@ -12,11 +12,12 @@ S0 立项 → S3 识火 → G1 → S4 萃意 → G2 → S5 入位与火序 → G
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 import time
-from collections.abc import Callable, Mapping, Sequence
-from contextlib import nullcontext
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -84,6 +85,7 @@ class Config:
     parallel: int = 1  # 按题读各步的并发调用数（通用勘察的路径始终顺序执行）
     limits: qled.Limits = field(default_factory=qled.Limits)
     clock: Callable[[], float] = time.monotonic
+    form: str = ENGINE_FIRE  # 会话形态（简报的 form）：预算账估一次调用的输入时，按它取系统提示，与驱动程序同一份
 
 
 @dataclass
@@ -100,6 +102,22 @@ class Delivery:
     stop: str | None = None
 
 
+def _charged[**P, R](step: str) -> Callable[[Callable[P, R]], Callable[P, R]]:
+    """这一步的模型调用都记在 `step` 那份预算上（`Engine.charging`）。里面若有别的用途（答题记在 S5），由里面再标。"""
+
+    def wrap(f: Callable[P, R]) -> Callable[P, R]:
+        @functools.wraps(f)
+        def g(*args: P.args, **kw: P.kwargs) -> R:
+            eng = args[0]
+            assert isinstance(eng, Engine)
+            with eng.charging(step):
+                return f(*args, **kw)
+
+        return g
+
+    return wrap
+
+
 class Engine:
     def __init__(self, workspace: Path, dan: Dan, materials: Mapping[str, Path], config: Config) -> None:
         self.ws = workspace
@@ -112,9 +130,22 @@ class Engine:
         self.x: dict[str, Any] = self._load("engine.json") or {}  # 引擎自己的簿记（run.json 的 Schema 之外的）
         self._snaps: dict[str, survey.Snapshot] = {}
         self._surveys: dict[str, survey.Survey] = {}
-        # 按题读的三条线要的读数：这次运行调了几次模型（真做成的、失败的、取自上次记录的分开数）、用了多久（跨会话累计）
+        # 单一预算账（15 第 3.2 节机制三）：每次调用先在账上预留、放行，回来记实际用量，单元收尾时结算进检查点
+        self._ledger = budget.Ledger(
+            total=lambda: int(self.x.get("budget_usd_milli") or 0),
+            settled=self._settled,
+            price=lambda tier: self.cfg.prior.price()[tier],
+            form=self.cfg.form,
+            on=not self.cfg.limits.budget_lines,
+        )
+        # 读数：这次运行调了几次模型（真做成的、失败的、取自上次记录的分开数）、用了多久（跨会话累计）
         self._meter = qled.Meter(
-            dan, self.ws / "ql-calls.json", lambda: bool(qled.questions(self)), lambda: qled.watchdog(self)
+            dan,
+            self.ws / "ql-calls.json",
+            lambda: bool(qled.questions(self)),
+            lambda: qled.watchdog(self),
+            ledger=self._ledger,
+            step=self._step_purpose,
         )
         self.dan = self._meter
         ql = self.x.get("ql")
@@ -205,10 +236,36 @@ class Engine:
         row = tk.setdefault(tier, [0, 0])
         row[0] += tin
         row[1] += tout
+        self._ledger.settle(step, tier, tin, tout)
+
+    def _settled(self, step: str) -> int:
+        """账上这个用途已结算的数（千分之一美元的百万分之一）：检查点里按步记的花费，加上不足一个单位的零头。"""
+        by_step = (self.state.get("spent") or {}).get("by_step", {})
+        return int(by_step.get(step, 0)) * 1_000_000 + int(self.x.get("spend_carry", {}).get(step, 0))
 
     def _stage_left(self, step: str) -> int:
+        """这一步的预算份额还剩多少（千分之一美元）。账上还要减去在途的预留与回来了还没结算的；回退开关开着时是
+        原来的算法（份额减已结算）。两者在没有在途、没有未结算时逐位相同。"""
+        if self._ledger.on:
+            return self._ledger.room(step)
         cap = budget.stage_cap(int(self.x["budget_usd_milli"]), step)
         return cap - int(self.state["spent"].get("by_step", {}).get(step, 0))
+
+    def _step_purpose(self) -> str:
+        step = self.state.get("step")
+        return step if step in budget.STAGE_SHARE else "S3"
+
+    @contextmanager
+    def charging(self, step: str, *, floor: int = 0) -> Iterator[None]:
+        """这一段的模型调用记在哪个用途上（S3 识别候选、S4 提炼要点、S5 归位；答题这一段记在 S5），
+        floor 是这一段不许动的那一份（千分之一美元）。可以嵌套，出来时恢复外面那一层的。"""
+        m = self._meter
+        was = (m.purpose, m.floor)
+        m.purpose, m.floor = step, floor
+        try:
+            yield
+        finally:
+            m.purpose, m.floor = was
 
     # ------------------------------------------------------------ S0 立项
 
@@ -230,6 +287,8 @@ class Engine:
         看门狗到点（整次运行超过总时限）则整次运行记「未完成（超时）」，不交付截短的内容。"""
         try:
             return self._out(go())
+        except budget.LedgerFull as e:
+            return self._out(self._ledger_cut(e))
         except BudgetExhausted as e:
             return self._out(self._stop(f"budget:{e.scope}"))
         except qled.RunTimedOut as e:
@@ -424,6 +483,7 @@ class Engine:
 
     # ------------------------------------------------------------ S3 识火
 
+    @_charged("S3")
     def _shihuo(self) -> Delivery:
         self.state["step"] = "S3"
         snaps = [(self._snaps[sid], self._surveys[sid]) for sid in self._snaps]
@@ -578,13 +638,15 @@ class Engine:
         extra = "\n\n" + "\n".join(notes) if notes else ""
         return f"{head}\n\n{ans}\n\n---\n\n{body.rstrip()}{extra}\n"
 
-    def _budget_cut(self, step: str, uid: str) -> Delivery:
-        self._mark(uid, step, "budget_cut")
+    def _budget_cut(self, step: str, uid: str | None) -> Delivery:
+        if uid is not None:
+            self._mark(uid, step, "budget_cut")
         self.x["paused_from"] = step
         self.state["step"] = "paused_budget"
         self._save_state()
         name = {"S3": "识别候选", "S4": "提炼要点", "S5": "归位与实验设计"}.get(step, step)
-        msg = f"“{name}”这一步的预算份额用完，停在单元 {uid}；追加预算后从这里接着做（已完成的单元不重做）"
+        at = f"单元 {uid}" if uid is not None else "并发的一批调用"
+        msg = f"“{name}”这一步的预算份额用完，停在{at}；追加预算后从这里接着做（已完成的单元不重做）"
         return Delivery(
             None,
             "partial",
@@ -594,6 +656,15 @@ class Engine:
             passed=False,
             stop="stage",
         )
+
+    def _ledger_cut(self, e: budget.LedgerFull) -> Delivery:
+        """预算账在调用之前拒了：与「这一步的预算份额用完」同一种停法（停在在做的单元、存检查点、部分交付，
+        追加预算后从这里接着做）。在做的单元不止一个时都标成待续；并发预取的那一批还没有标成在做的单元，就停在
+        这一步（接着做时那一批里做完了的取调用备忘，不再花钱）。"""
+        doing = [u for u in self.state.get("units", []) if u["state"] == "doing"]
+        for u in doing[1:]:
+            u["state"] = "budget_cut"
+        return self._budget_cut(e.purpose, str(doing[0]["id"]) if doing else None)
 
     def _shown(self) -> dict[str, str]:
         """中途停下时随交付带出的产物：已经成形、给人看得懂的那几样（快照、勘察等中间件不带）。"""
@@ -746,6 +817,7 @@ class Engine:
         cut = self._cuiyi_units()
         return cut if cut is not None else self._deliver_g2()
 
+    @_charged("S4")
     def _cuiyi_units(self) -> Delivery | None:
         """每个选中候选的萃意单元；只在预算份额用完时返回一次部分交付。"""
         doc = self.get("candidates.json")
@@ -894,6 +966,7 @@ class Engine:
 
     # ------------------------------------------------------------ S5 入位与火序
 
+    @_charged("S5")
     def _ruwei(self) -> Delivery:
         doc = self.get("candidates.json")
         confirmed = list(self.x.get("confirmed", []))

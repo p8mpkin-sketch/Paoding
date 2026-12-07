@@ -299,6 +299,8 @@ def analysis_config(raw: object) -> dict:
     run_limit_s：看门狗，整次分析的总时限（秒，60–86400；缺省不设）。到了整次运行记“未完成（超时）”，不交付截短的
     内容（15 第 8.3 节）；它救挂死的运行，不控制做多少，所以要设得宽。
     wall_lines：回退开关（缺省关）。开了回到第 2 步之前按墙钟截断阅读与核对的两条线。
+    budget_lines：预算的回退开关（缺省关）。关着时引擎的预算只认一本账，每次模型调用之前先在账上预留、放不下就拒；
+    开了回到原来的三条线（按步的份额、token、调用次数），账只记读数（15 第 10.2 节第 2 步）。
     own_repo：我们自己仓库的地址（可空）。立项单里出处是它的来源当作“我们的实现”对照读，不当外部系统分析。
     外部方案榜与在途记录占着的模块槽取自仓库（docs/design/fenjue/），各档位的模型取自设置层的模型档案。"""
     out = {
@@ -314,6 +316,7 @@ def analysis_config(raw: object) -> dict:
         "question_led": True,
         "run_limit_s": None,
         "wall_lines": False,
+        "budget_lines": False,
     }
     if raw is None:
         return out
@@ -342,6 +345,8 @@ def analysis_config(raw: object) -> dict:
         raise ValueError("analysis.run_limit_s 取 60 到 86400 秒，或不写")
     if not isinstance(out["wall_lines"], bool):
         raise ValueError("analysis.wall_lines 取 true/false")
+    if not isinstance(out["budget_lines"], bool):
+        raise ValueError("analysis.budget_lines 取 true/false")
     par = out["parallel"]
     if isinstance(par, bool) or not isinstance(par, int) or not 1 <= par <= 8:
         raise ValueError("analysis.parallel 取 1 到 8 的整数")
@@ -820,6 +825,7 @@ class Stack:
             "question_led": a["question_led"],
             "run_limit_s": a["run_limit_s"],
             "wall_lines": a["wall_lines"],
+            "budget_lines": a["budget_lines"],
         }
 
     def _analysis_models(self) -> tuple[dict, dict]:

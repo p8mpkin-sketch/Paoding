@@ -27,7 +27,7 @@ from typing import Any, Protocol
 from .. import shapes
 from . import budget, data, materials, qled, schema, survey
 from .dan import Dan, Memo, Reply, ReplyDefect, Unavailable
-from .run import Config, Delivery, Engine, EngineError
+from .run import ENGINE_FIRE, Config, Delivery, Engine, EngineError
 
 ANALYSIS = "analysis"  # 工作区里引擎的目录：run.json、engine.json、obs.jsonl、artifacts/、calls.jsonl
 MATERIALS = "materials"  # 工作区里定版的材料：s<编号>/ 是快照目录
@@ -205,11 +205,13 @@ class Feedback:
     def __init__(self, inner: Dan, rows: Callable[[], list[dict[str, Any]]]) -> None:
         self.inner, self.rows = inner, rows
 
-    def call(self, role: str, key: str, payload: Mapping[str, Any]) -> Reply:
+    def dress(self, role: str, key: str, payload: Mapping[str, Any]) -> Mapping[str, Any]:
+        """真正发出去的载荷（预算账估输入时用的也是它）。"""
         notes = [str(r["note"]) for r in self.rows() if r.get("note") and _unit_owns(str(r.get("unit") or ""), key)]
-        if notes:
-            payload = {**payload, "prior_failures": notes[-5:]}
-        return self.inner.call(role, key, payload)
+        return {**payload, "prior_failures": notes[-5:]} if notes else payload
+
+    def call(self, role: str, key: str, payload: Mapping[str, Any]) -> Reply:
+        return self.inner.call(role, key, self.dress(role, key, payload))
 
 
 def _unit_owns(unit: str, key: str) -> bool:
@@ -500,6 +502,7 @@ class Session:
             own_urls=tuple(str(u) for u in ([b["own_repo"]] if b.get("own_repo") else [])),
             parallel=max(1, min(8, int(b.get("parallel") or 1))),
             limits=_limits(b),
+            form=str(b.get("form") or ENGINE_FIRE),
         )
         self._eng = Engine(self.root, Feedback(self.dan, lambda: self.attempts), mats, cfg)
         return self._eng
@@ -688,11 +691,13 @@ class Session:
 
 def _limits(b: Mapping[str, Any]) -> qled.Limits:
     """按题读的各条线：简报里没写的照缺省。墙钟只进两样（15 第 8.3 节）：看门狗的总时限 `run_limit_s`，
-    与回退开关 `wall_lines`（开了回到按墙钟截断阅读与核对的两条线）。"""
+    与回退开关 `wall_lines`（开了回到按墙钟截断阅读与核对的两条线）。预算的回退开关 `budget_lines`：开了预算账
+    不拦，回到原来的三条线（按步的份额、token、调用次数）。"""
     limit = b.get("run_limit_s")
     return qled.Limits(
         run_limit_s=float(limit) if limit is not None else None,
         wall_lines=bool(b.get("wall_lines", False)),
+        budget_lines=bool(b.get("budget_lines", False)),
     )
 
 

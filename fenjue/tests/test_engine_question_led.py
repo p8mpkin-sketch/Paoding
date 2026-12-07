@@ -443,15 +443,16 @@ def test_time_and_call_lines_stop_the_work_and_say_what_was_left(tmp_path):
     assert "核对提前停下：到了核对的时间线" in d.answer
     ql = json.loads((eng.ws / "ql.json").read_text(encoding="utf-8"))
     assert ql["pass"]["unverified_within_20pct"] is False and ql["pass"]["all_answered"] is False
-    # 调用次数的线：阅读在线内停下，不悄悄超；停在哪、为什么写进报告
-    lim = qled.Limits(call_cap=38, reserve_calls=26, category_reads=8, batch=2)
+    # 调用次数的线（回退开关开着才有；缺省时预算只认一本账，见 test_engine_ledger.py）：阅读在线内停下，
+    # 不悄悄超；停在哪、为什么写进报告
+    lim = qled.Limits(call_cap=38, reserve_calls=26, category_reads=8, batch=2, budget_lines=True)
     eng, d, dan = run(tmp_path / "c", limits=lim, parallel=1)
     rd = eng.get("ql:read")
     assert rd["stop"] == "调用次数接近上限" and rd["theirs"]["parts"] == 2
     assert "停止原因：调用次数接近上限" in d.answer and "排了队没读" in d.answer
     assert json.loads((eng.ws / "ql.json").read_text(encoding="utf-8"))["calls"] <= 38
     # token 的线同理
-    eng, d, _ = run(tmp_path / "k", limits=qled.Limits(token_cap=20_000, batch=2), parallel=1)
+    eng, d, _ = run(tmp_path / "k", limits=qled.Limits(token_cap=20_000, batch=2, budget_lines=True), parallel=1)
     assert eng.get("ql:read")["stop"] == "阅读的 token 份额用完"
 
 
@@ -728,7 +729,8 @@ def test_depth_tells_mechanism_from_periphery(tmp_path):
 
 
 def test_verification_leaves_calls_for_the_steps_after_it(tmp_path):
-    lim = qled.Limits(call_cap=85, tail_calls=70)
+    # 回退开关开着：留给后面的是调用次数（缺省时留的是钱，见 test_engine_ledger.py）
+    lim = qled.Limits(call_cap=85, tail_calls=70, budget_lines=True)
     eng, d, dan = run(tmp_path / "v", limits=lim, parallel=1)
     assert not any(k.startswith("heyan:") for k in dan.calls)  # 核对没有开：再开就吃掉后面的次数
     assert any(k.startswith("cuiyi:") for k in dan.calls) and any(k.startswith("ruwei:") for k in dan.calls)
