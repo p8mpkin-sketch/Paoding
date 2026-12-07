@@ -53,7 +53,7 @@ class Held:
         return {"status": 500, "body": {"type": "error", "error": {"type": "held", "message": "测试放行"}}}
 
 
-def stand_up(tmp_path) -> Stack:
+def stand_up(tmp_path, **over) -> Stack:
     p = tmp_path / "config.yaml"
     cfg = {
         "backend": {"kind": "fake", "model": "claude-sonnet-5-5"},
@@ -62,7 +62,7 @@ def stand_up(tmp_path) -> Stack:
         "analysis": {"enabled": True, "canaries": cases.CANARIES},
     }
     p.write_text(yaml.safe_dump(cfg, allow_unicode=True), encoding="utf-8")
-    return Stack(StackConfig.load(tmp_path / "home", p, port=0, static_dir=None))
+    return Stack(StackConfig.load(tmp_path / "home", p, port=0, static_dir=None, **over))
 
 
 def active(s: Stack, pid: str) -> list[str]:
@@ -79,7 +79,7 @@ def test_closing_a_problem_at_the_time_limit_really_stops_its_session(tmp_path, 
         inst = shihuotai.Instance.parse(f"{url},{s.cfg.home}")
         pid = "st-stop-1"
         snapshot = shihuotai.archive(cases.HERE / "alpha" / "code")
-        shihuotai.open_problem(inst, pid, "这个仓库的重试是怎么做的？", snapshot, 20_000, "dry_run")
+        shihuotai.open_problem(inst, pid, "这个仓库的重试是怎么做的？", snapshot, 20_000, "dry_run", 14_400)
         assert held.arrived.wait(60), "会话没有跑到模型调用上"
         (lease,) = active(s, pid)
         proc = s.runner.live[lease]["proc"]
@@ -110,6 +110,64 @@ def test_closing_a_problem_at_the_time_limit_really_stops_its_session(tmp_path, 
         )
 
         # 再停一次：已经关了、没有在途的，什么都不用做
+        assert shihuotai.stop(inst, pid, "watchdog")["result"] == "not_needed"
+    finally:
+        held.go.set()
+        s.stop()
+
+
+R1 = {"resource": "net", "pattern": "127.0.0.1:9", "actions": ["connect"], "risk": "r1"}
+
+
+def test_a_problem_people_cannot_close_is_still_stopped_by_the_instance_wall(tmp_path, engine_env, monkeypatch):
+    """四顾清单非空的题（开题时给一条 r1 的范围规则，画像随范围里最高的风险算）：人的令牌关题被拒。试火台不因此
+    算停失败，接着核实；实例的哮天犬到开题写的墙钟终止在途会话并关题，不受四顾确认的约束。无人值守也停得住。"""
+    monkeypatch.setattr(shihuotai, "POLL_S", 0.1)
+    monkeypatch.setattr(shihuotai, "STOP_POLL_S", 0.1)
+    s = stand_up(tmp_path, dog_interval_s=0.3)
+    held = s.upstream.reply = Held()
+    real = shihuotai._http
+
+    def with_r1(inst, path, body=None, raw=None, timeout=120):  # 开题时多给一条 r1 的范围规则
+        if path == "/v1/problems" and body:
+            for op in body["ops"]:
+                if op["op"] == "open_problem":
+                    op["body"]["scope"] = [*op["body"]["scope"], R1]
+        return real(inst, path, body, raw, timeout)
+
+    monkeypatch.setattr(shihuotai, "_http", with_r1)
+    url = s.start()
+    try:
+        inst = shihuotai.Instance.parse(f"{url},{s.cfg.home}")
+        pid = "st-stop-r1"
+        snapshot = shihuotai.archive(cases.HERE / "alpha" / "code")
+        shihuotai.open_problem(inst, pid, "这个仓库的重试是怎么做的？", snapshot, 20_000, "dry_run", 4)
+        assert held.arrived.wait(60), "会话没有跑到模型调用上"
+        p = s.graph.state["problems"][pid]
+        assert p["profile"]["reversibility"] == "r1" and p["budget"]["wall_s"] == 4
+        (lease,) = active(s, pid)
+        proc = s.runner.live[lease]["proc"]
+        assert proc.poll() is None
+
+        assert shihuotai.wait(inst, pid, 1.0, threading.Event()) == "watchdog"  # 试火台的时限先到
+        st = shihuotai.stop(inst, pid, "watchdog", to_wall=True)
+        assert "四顾清单非空" in st["refused"]  # 人的令牌关不掉
+        assert (st["result"], st["failure"]) == ("stopped", None), st
+        # 墙钟用到九成时实例叫会话收尾交付，这次交付可能在关题之前落地（late_delivery 记下）；试火台的时限早过了，
+        # 它不收。墙钟取时限除以软线，就是为了这一步落在试火台的时限之后
+        assert st["closed_by"]["actor"].startswith("watchdog:") and st["closed_by"]["reason"] == "wall_s"
+
+        # 实例这一侧：题关了，租约结束了，会话的进程没了，此后没有新的模型调用
+        p = s.graph.state["problems"][pid]
+        assert p["closed"] and active(s, pid) == [] and proc.poll() is not None
+        before = held.calls
+        held.go.set()
+        time.sleep(1.5)
+        assert held.calls == before and active(s, pid) == []
+        late = [
+            v for v in s.graph.state["leases"].values() if v["problem_id"] == pid and v["issued_seq"] > p["closed_seq"]
+        ]
+        assert late == []
         assert shihuotai.stop(inst, pid, "watchdog")["result"] == "not_needed"
     finally:
         held.go.set()

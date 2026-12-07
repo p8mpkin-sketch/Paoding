@@ -32,14 +32,14 @@
 不过线。带计划的批次有总花费上限：各题次的花费加起来到了上限，不再开新的题次，试火中止，结局未判。
 没有计划的批次可以用 `--total-usd` 给一个总额，到了同样不再开新的题次。
 
-**到时停题。** 题次到了时限，试火台把实例上的那道题停掉，分两步：以人的令牌提交一条关题（`close_problem`，理由
-`shihuotai:watchdog`），实例看到题已关就叫停在途的会话；然后核实停住了，最多等 `STOP_WAIT_S`（60 秒）：事件里有
-这道题的关题，并且不再有在途的租约。试火中止时（总上限、整条臂不符、人按了中止）对每个正在跑的题次做同样的两步。
-时限到之前见到交付的收，时限到了还没见到的记「看门狗」，之后交出来的不收（`late_delivery` 记有没有来过）。
-实例不应答或报错、关题被拒、关了但等满时间仍有在途的租约，这三种算「停失败」：试火台不因此中止，题次照样记
-「看门狗」，题次记录的 `stop` 里写明，屏幕与汇总各报一行请人去手工停。停失败的题次花费还在涨，试火台读到的是
-提交关题那一刻的数，之后涨的不在账里：记录里标成下限（`cost_is_floor`），总花费照读到的数算。每一次停都记进
-批次目录的 `stops.json`。中止时停掉的题次不出题次记录，接着跑时另开一道新题（题号带 `-s<第几回>`）。
+**到时停题。** 题次到了时限，试火台把实例上的那道题停掉，两道闸：试火台以人的令牌提交一条关题（`close_problem`，
+理由 `shihuotai:watchdog`），实例看到题已关就叫停在途的会话；开题时写给实例的墙钟（`wall_for`）兜底，人关不掉的
+题（四顾清单非空）由实例的哮天犬到墙钟关。核实停住（事件里有关题，并且不再有在途的租约）一直等到墙钟再加
+`STOP_WAIT_S`；关题被拒不算停失败。试火中止时（总上限、整条臂不符、人按了中止）立刻去停每个正在跑的题次，不等
+墙钟。时限到之前见到交付的收，到了还没见到的记「看门狗」、不收回答。停不住的三种记「停失败」：试火台不中止，
+题次照样记「看门狗」，花费标成下限（`cost_is_floor`），屏幕与汇总各报一行请人手工停；接着跑之前先把它们再核一遍，
+仍停不住就不开新的题次。实例的单题墙钟硬顶比要的墙钟低，开第一道题就照实例的原话拒绝，不截短墙钟。每一次停都
+记进批次目录的 `stops.json`。中止时停掉的题次不出题次记录，接着跑时另开一道新题（题号带 `-s<第几回>`）。
 
 **金丝雀（9.3）。** 档号写作 canary 的计划登记出来的批次是金丝雀的批次：只有它可以换一个臂名来复用
 （`--reuse F:B1=…` 安慰剂的合火复用同火对照，`--reuse A0:B=…` 封顶的原形臂拿本火充当）。`record --reading
@@ -61,6 +61,7 @@ import dataclasses
 import hashlib
 import io
 import json
+import math
 import re
 import shutil
 import subprocess
@@ -87,6 +88,12 @@ POLL_S = 5.0
 STOP_WAIT_S = 60.0  # 提交关题之后核实停住，最多等这么久：实例自己收尾至多 30 秒，留一倍余量
 STOP_POLL_S = 1.0
 STOP_HTTP_S = 30.0  # 停题时对实例的每一次调用等多久算不应答
+# 开题时写给实例的墙钟（`budget.wall_s`）只做兜底：试火台自己的时限到了先停；试火台停不住的（例如开放道上扩过权、
+# 四顾清单非空，人关题要逐条确认），实例的哮天犬到墙钟终止在途会话并关题，不受四顾确认的约束。墙钟不能抢在
+# 试火台前头：哮天犬在墙钟用到 INSTANCE_SOFT_LINE 时就叫会话收尾交付，所以墙钟取「时限加余量」除以这个比例
+INSTANCE_SOFT_LINE = 0.9  # 实例哮天犬的软线（watchdog/dog.py 的 SOFT_LINE）；量具不 import 组件，这里抄一个数
+WALL_MARGIN_S = 120.0  # 实例开题计时早于试火台开始等，再加轮询的间隔：给墙钟留的余量
+ABORT_WHYS = ("total-cap", "abort", "interrupt")  # 试火中止时去停在途题次的三种理由
 DEFAULT_WATCHDOG_S = 3600.0
 DEFAULT_USD = 20.0  # 〔占位〕没有计划的批次每个题次的预算（美元）；带计划的批次用计划里的每题上限
 SAFE = re.compile(r"[^a-z0-9-]+")
@@ -190,8 +197,16 @@ def archive(snapshot: Path) -> bytes:
 # ---------------------------------------------------------------- 我们自己的臂：在实例上开题、等交付
 
 
-def open_problem(inst: Instance, pid: str, text: str, snapshot: bytes, usd_milli: int, mode: str) -> None:
-    """与人开一道方案分析相同的几步：上传归档、登记立项单、开题。题面就是那道题的原文，不添任何做法上的提示。"""
+def wall_for(watchdog_s: float) -> int:
+    """开题时写给实例的墙钟（秒）：试火台的时限加余量，再除以实例的软线，保证实例的收尾提醒与关题都在试火台的
+    时限之后。"""
+    return math.ceil((float(watchdog_s) + WALL_MARGIN_S) / INSTANCE_SOFT_LINE)
+
+
+def open_problem(inst: Instance, pid: str, text: str, snapshot: bytes, usd_milli: int, mode: str, wall_s: int) -> None:
+    """与人开一道方案分析相同的几步：上传归档、登记立项单、开题。题面就是那道题的原文，不添任何做法上的提示。
+
+    墙钟 `wall_s` 由 `wall_for` 算。实例的单题墙钟硬顶比它低时，实例拒开，这里照原话拒绝，不截短墙钟。"""
 
     def register(data: bytes, media: str, n: int) -> str:
         h = _http(inst, "/v1/blobs", raw=data)["hash"]
@@ -218,7 +233,7 @@ def open_problem(inst: Instance, pid: str, text: str, snapshot: bytes, usd_milli
         "origin": {"statement_ref": "$0", "materials": [aid, iid]},
         "goal": {"statement": text.strip(), "accept": "open"},
         "scope": [{"resource": "workspace", "pattern": "", "actions": ["read", "write"], "risk": "r0"}],
-        "budget": {"usd_milli": int(usd_milli), "wall_s": 14_400, "verify_share": 0.2, "bootstrap_share": 0.3},
+        "budget": {"usd_milli": int(usd_milli), "wall_s": int(wall_s), "verify_share": 0.2, "bootstrap_share": 0.3},
         "env": {"base": "basic", "baseline_ref": "base@1"},
         "judges": [],
     }
@@ -229,11 +244,19 @@ def open_problem(inst: Instance, pid: str, text: str, snapshot: bytes, usd_milli
     ops = [reg, {"op": "open_problem", "body": body}]
     out = _http(inst, "/v1/problems", {"id": pid, "idem_key": f"open-{pid}", "ops": ops})
     if not out.get("ok"):
-        raise Refused(f"实例没有开出这道题（{pid}）：{json.dumps(out, ensure_ascii=False)[:300]}")
+        said = json.dumps(out, ensure_ascii=False)[:400]
+        if "over_budget" in said and "wall_s" in said:
+            raise Refused(
+                f"实例的单题墙钟硬顶不够：试火台给每道题的墙钟是 {wall_s} 秒（时限的兜底，算法见 wall_for），实例拒开。"
+                f"把实例设置里的单题墙钟硬顶调到不低于 {wall_s} 秒，或者把时限调短；试火台不截短墙钟。实例原话：{said}"
+            )
+        raise Refused(f"实例没有开出这道题（{pid}）：{said}")
 
 
 def events_of(inst: Instance, pid: str, timeout: float = 120) -> list[dict[str, Any]]:
     got = _http(inst, f"/v1/problems/{pid}/events?after=0&limit=100000", timeout=timeout)
+    if not isinstance(got, dict) or not isinstance(got.get("events"), list):
+        raise Refused(f"实例 {inst.url} 回的事件没有 events 一栏（{pid}）：{json.dumps(got, ensure_ascii=False)[:200]}")
     return list(got["events"])
 
 
@@ -248,58 +271,108 @@ def in_flight(events: list[dict[str, Any]]) -> list[str]:
     return sorted(live)
 
 
+def _iso(epoch_s: float) -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(epoch_s))
+
+
+def wall_at(events: list[dict[str, Any]]) -> float | None:
+    """实例的墙钟最晚什么时候关这道题（秒，取实例事件上的时刻）：开题时刻加开题写的墙钟。走做完模型的题
+    （开题事件里带 exec_model）墙钟到点只停会话、不关题，没有这一道兜底，回 None。"""
+    opened = next((e for e in events if e.get("kind") == "open_problem"), None)
+    if opened is None:
+        return None
+    body = opened.get("body") or {}
+    wall, ts = (body.get("budget") or {}).get("wall_s"), opened.get("ts")
+    if body.get("exec_model") or not isinstance(wall, (int, float)) or not isinstance(ts, (int, float)):
+        return None
+    return float(ts) / 1000 + float(wall)
+
+
 def stop(
-    inst: Instance, pid: str, why: str, wait_s: float | None = None, poll_s: float | None = None
+    inst: Instance,
+    pid: str,
+    why: str,
+    *,
+    to_wall: bool = False,
+    wait_s: float | None = None,
+    poll_s: float | None = None,
 ) -> dict[str, Any]:
     """把实例上的一道题停掉，分两步：提交关题，核实停住。回这一次停的经过（写进题次记录的 `stop` 一栏）。
 
-    `result`：stopped 停住了（事件里有关题，并且没有在途的租约）；not_needed 去停的时候它已经关了、也没有在途的
-    租约；failed 停失败，`failure` 是哪一种（unreachable 实例不应答或报错、refused 关题被拒、still_running 关了但
-    等满时间仍有在途的租约），`detail` 是原话。
+    核实：事件里有这道题的关题，并且没有在途的租约。关题被拒不等于停失败：被拒之后照样在 `wait_s`（60 秒）里
+    接着核实，实例自己关了也算停住。`to_wall` 为真（到了试火台的时限）时，核实一直等到实例的墙钟（`wall_at`）再加
+    `wait_s`：试火台关不掉的题（四顾清单非空），实例的哮天犬到墙钟会关。试火中止时不等墙钟，立刻停不住的记
+    停失败并写明实例的墙钟最晚什么时候关它，接着跑之前再核一遍（`Runner.recheck`）。
+
+    `result`：stopped 停住了；not_needed 去停的时候它已经关了、也没有在途的租约；failed 停失败，`failure` 是哪一种
+    （unreachable 实例不应答或回的不对、refused 关题被拒而实例到最后也没关、still_running 关了但仍有在途的租约，
+    或者没被拒、事件里却一直没有关题），`detail` 是原话。`closed_by` 是谁关的、理由、什么时候（取关题那条事件）。
+    `late_delivery`：关题之前事件里落了交付（关题之后实例拒收交付，拒收不进事件，这一栏量不到）。
     这个函数自己不抛：停不停得住都要有一份经过。"""
     wait_s = STOP_WAIT_S if wait_s is None else wait_s
     poll_s = STOP_POLL_S if poll_s is None else poll_s
     began = time.monotonic()
     out: dict[str, Any] = {
-        "asked": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "asked": _iso(time.time()),
         "why": why,
         "result": "failed",
         "failure": None,
         "detail": "",
         "seconds": None,
         "late_delivery": False,
+        "refused": None,
+        "closed_by": None,
+        "wall_at": None,
     }
 
     def end(result: str, failure: str | None = None, detail: str = "") -> dict[str, Any]:
         out.update(result=result, failure=failure, detail=detail, seconds=round(time.monotonic() - began, 1))
         return out
 
-    def look() -> tuple[bool, list[str]]:
+    def look() -> tuple[bool, list[str], float | None]:
         events = events_of(inst, pid, STOP_HTTP_S)
         out["late_delivery"] = out["late_delivery"] or any(e.get("kind") == "deliver" for e in events)
-        return any(e.get("kind") == "close_problem" for e in events), in_flight(events)
+        close = next((e for e in events if e.get("kind") == "close_problem"), None)
+        if close is not None:
+            actor = close.get("actor") or {}
+            ts = close.get("ts")
+            out["closed_by"] = {
+                "actor": f"{actor.get('kind', '?')}:{actor.get('id', '?')}",
+                "reason": str((close.get("body") or {}).get("reason") or ""),
+                "at": _iso(float(ts) / 1000) if isinstance(ts, (int, float)) else None,
+            }
+        backstop = wall_at(events)
+        out["wall_at"] = _iso(backstop) if backstop is not None else None
+        return close is not None, in_flight(events), backstop
 
     try:
-        closed, left = look()
+        closed, left, backstop = look()
         if closed and not left:
             return end("not_needed")
         if not closed:
             body = {"reason": f"shihuotai:{why}"}
             ask = {"idem_key": f"stop-{pid}", "ops": [{"op": "close_problem", "body": body}]}
             got = _http(inst, f"/v1/problems/{pid}/proposals", ask, timeout=STOP_HTTP_S)
-            if not got.get("ok") and not look()[0]:  # 被拒，而且不是因为别处刚好先关了
-                return end("failed", "refused", f"关题被拒：{json.dumps(got, ensure_ascii=False)[:300]}")
+            if not (isinstance(got, dict) and got.get("ok")):
+                out["refused"] = json.dumps(got, ensure_ascii=False)[:300]
         deadline = began + wait_s
+        if to_wall and backstop is not None:
+            deadline = max(deadline, time.monotonic() + (backstop - time.time()) + wait_s)
         while True:
-            closed, left = look()
+            closed, left, backstop = look()
             if closed and not left:
                 return end("stopped")
             if time.monotonic() >= deadline:
-                what = f"仍有在途的租约 {left}" if closed else "事件里仍没有这道题的关题"
-                return end("failed", "still_running", f"提交关题之后等满 {wait_s:g} 秒，{what}")
+                waited = round(time.monotonic() - began)
+                later = f"；实例的墙钟最晚在 {out['wall_at']} 关它" if out["wall_at"] and not closed else ""
+                if closed:
+                    return end("failed", "still_running", f"关了题，等满 {waited} 秒仍有在途的租约 {left}")
+                if out["refused"] is not None:
+                    return end("failed", "refused", f"关题被拒：{out['refused']}；等满 {waited} 秒实例也没有关{later}")
+                return end("failed", "still_running", f"提交关题之后等满 {waited} 秒，事件里仍没有这道题的关题{later}")
             time.sleep(max(0.0, min(poll_s, deadline - time.monotonic())))
-    except Refused as e:
-        return end("failed", "unreachable", f"实例不应答或报错：{e}")
+    except Exception as e:  # noqa: BLE001  说好不抛：实例不应答、报错、回的形状不对，都记成一次停失败
+        return end("failed", "unreachable", f"实例不应答或回的不对：{type(e).__name__}: {e}")
 
 
 def wait(inst: Instance, pid: str, watchdog_s: float, halt: threading.Event, poll_s: float | None = None) -> str:
@@ -363,6 +436,11 @@ class Bench:
     total_cap: int | None
     mode: str
     limits: dict[str, int] = field(default_factory=dict)  # 臂名 → 这条臂每个题次的预算（毫美元）；只有金丝雀的批次有
+
+    @property
+    def wall_s(self) -> int:
+        """开题时写给实例的墙钟：试火台时限的兜底（`wall_for`）。"""
+        return wall_for(self.watchdog_s)
 
     @property
     def run_arms(self) -> list[str]:
@@ -570,7 +648,7 @@ class Runner:
     def _engine(self, job: Job, nth: int) -> tuple[tici.Attempt | None, dict[str, Any]]:
         inst, q = self.b.instances[job.arm], self.b.questions[job.question]
         with self.lock:
-            again = sum(s["key"] == job.key and s["why"] != "watchdog" for s in self.stops)
+            again = sum(s["key"] == job.key and s["why"] in ABORT_WHYS for s in self.stops)
         pid = pid_of(str(self.b.batch["id"]), job, nth, again)
         with self.lock:
             if job.question not in self.archives:
@@ -579,12 +657,14 @@ class Runner:
         began = time.monotonic()
         if not any(e.get("kind") == "open_problem" for e in self._events_or_none(inst, pid)):
             usd_milli = self.b.limits.get(job.arm, self.b.usd_milli)
-            open_problem(inst, pid, str(q["text"]), data, usd_milli, self.b.mode)
+            open_problem(inst, pid, str(q["text"]), data, usd_milli, self.b.mode, self.b.wall_s)
         state = wait(inst, pid, self.b.watchdog_s, self.halt)
         row: dict[str, Any] = {"pid": pid, "state": state, "seconds": round(time.monotonic() - began, 1)}
         st = None
         if state != "delivered":  # 到了时限，或试火中止时它还在跑：把实例上的这道题停掉，不让它接着花钱
-            st = stop(inst, pid, "watchdog" if state == "watchdog" else self.code or "abort")
+            # 到时限的核实到实例的墙钟为止（试火台关不掉的，墙钟会关）；中止时立刻停，不等墙钟
+            due = state == "watchdog"
+            st = stop(inst, pid, "watchdog" if due else self.code or "abort", to_wall=due)
             self._stopped(job, pid, inst.url, st)
         if state == "halted":
             return None, row
@@ -644,15 +724,18 @@ class Runner:
             prices=self.prices,
         )
         row.update(pid=rec["task"], state=rec["status"], log_head=rec["log_head"])
-        if att.status == "watchdog":  # 原形臂不在实例上：到时限由适配自己结束它起的进程，这里只补上记录
+        if att.status == "watchdog":  # 原形臂不在实例上：到时限由适配自己结束它起的那个进程，这里只补上记录
             att.stop = row["stop"] = {
                 "asked": None,
                 "why": "watchdog",
                 "result": "stopped",
                 "failure": None,
-                "detail": "原形臂：适配到时限结束了它自己起的进程",
+                "detail": "原形臂：适配到时限终止了它自己起的那个进程；运行环境里的程序是靠那个进程退出时断网断掉的",
                 "seconds": None,
                 "late_delivery": False,
+                "refused": None,
+                "closed_by": None,
+                "wall_at": None,
                 "cost_is_floor": False,
             }
             self._stopped(job, rec["task"], "原形适配", att.stop)
@@ -696,6 +779,28 @@ class Runner:
         if over:
             self.abort(f"花费合计 {self.spent} 毫美元到了总上限 {self.b.total_cap}：账说停，试火中止", "total-cap")
 
+    def recheck(self) -> None:
+        """接着跑之前，先把上一回停失败、到现在还没有核过停住的题核一遍：还开着的再停一次；仍停不住就不开新的
+        题次，说清是哪道、在哪个实例上。否则旧题还在花钱，新题又开了一道。"""
+        by_url = {i.url: i for i in self.b.instances.values()}
+        stuck = []
+        for s in huizong.still_failed(self.stops):
+            where = f"{s['key']}（实例 {s['instance']}，题号 {s['pid']}）"
+            inst = by_url.get(str(s["instance"]))
+            if inst is None:
+                stuck.append(f"{where}：这一回没有指到那个实例，核不了")
+                continue
+            st = stop(inst, str(s["pid"]), "recheck")
+            self._stopped(Job(s["arm"], s["question"], int(s["rep"])), str(s["pid"]), inst.url, st)
+            if st["result"] == "failed":
+                stuck.append(f"{where}：{st['detail']}")
+        if stuck:
+            raise Refused(
+                "上一回停失败的题还停不住，不开新的题次："
+                + "；".join(stuck)
+                + "。到那个实例上手工停掉（或等实例的墙钟到点关掉）之后，原样再跑这条命令"
+            )
+
     def run(self, jobs: list[Job], parallel: int) -> None:
         with ThreadPoolExecutor(max_workers=max(1, parallel)) as pool:
             futures = [pool.submit(self.one, j) for j in jobs]
@@ -731,6 +836,7 @@ def run(a: argparse.Namespace) -> int:
     reused = carry(bench)
     settings = {  # 这一轮是怎么摆的：以后照着复现（金丝雀的两台尤其要记）
         "mode": bench.mode,
+        "wall_s": bench.wall_s,
         "instances": {n: {"url": i.url, "home": str(i.home)} for n, i in sorted(bench.instances.items())},
         "limits_usd_milli": dict(sorted(bench.limits.items())),
     }
@@ -739,6 +845,7 @@ def run(a: argparse.Namespace) -> int:
         write_json(batch_dir / "batch.json", bench.batch)
     jobs = queue(sorted(bench.questions), bench.run_arms, int(bench.batch.get("runs_per_question") or 2))
     runner = Runner(bench, jiage.load())
+    runner.recheck()
     runner.run(jobs, int(bench.batch.get("parallel") or 4))
     done = sum(1 for j in jobs if j.key in runner.rows)
     print(
@@ -763,12 +870,11 @@ def run(a: argparse.Namespace) -> int:
 
 
 def stops_line(stops: list[dict[str, Any]]) -> str:
-    """屏幕上的那一行：到时限停下几个、中止时停下几个、停失败的是哪几道（要人去手工停）。"""
-    due = [s for s in stops if s["why"] == "watchdog"]
-    failed = [s for s in stops if s["result"] == "failed"]
-    line = (
-        f"到时限去停的题次 {len(due)} 个，试火中止时去停的在途题次 {len(stops) - len(due)} 个，停失败 {len(failed)} 个"
-    )
+    """屏幕上的那一行：到时限停下几个、中止时停下几个、到现在仍停失败的是哪几道（要人去手工停）。"""
+    due = sum(s["why"] == "watchdog" for s in stops)
+    halted = sum(s["why"] in ABORT_WHYS for s in stops)
+    failed = huizong.still_failed(stops)
+    line = f"到时限去停的题次 {due} 个，试火中止时去停的在途题次 {halted} 个，停失败 {len(failed)} 个"
     if failed:
         where = "；".join(f"{s['key']}（实例 {s['instance']}，题号 {s['pid']}）" for s in failed)
         line += f"：{where}。停失败的题可能还在跑，请手工停；它们的花费是提交关题那一刻读到的数，只是下限"

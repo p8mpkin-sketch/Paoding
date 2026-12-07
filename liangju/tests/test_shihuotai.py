@@ -13,7 +13,7 @@ import pytest
 from lj_rig import ARMS, CANARY, QDOC, attempt
 from test_tici import ANSWER, DELIVERED, FACTS
 
-from liangju import pici, shihuotai, tici
+from liangju import huizong, pici, shihuotai, tici
 from liangju.common import Refused, read_json, sha, write_json
 
 MODEL = "deepseek-flash"  # 要在价表里：试火台按仓库里的那张价表折算
@@ -26,7 +26,9 @@ class FakeInstance:
     `model(pid)` 定这道题的调用读回哪个模型；`deliver(pid)` 说这道题交不交付；`cost` 是每道题的花费。
 
     每道题开出来就有一个在途的会话（一条租约）：交付时释放；有人关题时照 `on_close` 办：`ok` 收下关题、过
-    `linger` 秒会话停下（租约释放）；`stuck` 收下关题但会话一直不停；`refuse` 拒掉关题；`down` 报错。"""
+    `linger` 秒会话停下（租约释放）；`stuck` 收下关题但会话一直不停；`refuse` 拒掉关题（四顾清单非空的题就是
+    这样）；`down` 报错。`wall_close` 为真时像实例的哮天犬：开题写的墙钟到了还没交付，就由它关题、会话停下，不受
+    四顾确认的约束。`wall_cap` 是实例的单题墙钟硬顶，开题要的墙钟比它高就照实例的样子拒开。"""
 
     def __init__(
         self,
@@ -38,10 +40,13 @@ class FakeInstance:
         cost=7,
         on_close="ok",
         linger=0.0,
+        wall_close=True,
+        wall_cap=14_400,
     ):
         self.home, self.delay, self.model, self.deliver, self.cost = home, delay, model, deliver, cost
-        self.on_close, self.linger = on_close, linger
-        self.closed: dict[str, dict] = {}  # pid → {at, reason, idem}
+        self.on_close, self.linger, self.wall_close, self.wall_cap = on_close, linger, wall_close, wall_cap
+        self.closed: dict[str, dict] = {}  # pid → {at, reason, idem, actor, ts}
+        self.refusals = 0
         (home / "human.token").write_text("tok\n", encoding="utf-8")
         self.blobs: dict[str, bytes] = {}
         self.artifacts: dict[str, dict] = {}
@@ -94,13 +99,21 @@ class FakeInstance:
                     assert op["op"] == "close_problem" and m[1] in fake.opened
                     if fake.on_close == "down":
                         return self._send(500, {"ok": False})
-                    if fake.on_close == "refuse":
-                        refusal = {"ok": False, "code": "schema_error", "message": "四顾清单非空"}
+                    if fake.on_close == "refuse" and m[1] not in fake.closed:
+                        fake.refusals += 1
+                        refusal = {"ok": False, "code": "schema_error", "detail": "四顾清单非空，需人确认"}
                         return self._send(200, {"ok": False, "results": [refusal]})
                     asked = {"at": time.monotonic(), "reason": op["body"]["reason"], "idem": body["idem_key"]}
+                    asked |= {"actor": {"kind": "human", "id": "human"}, "ts": int(time.time() * 1000)}
                     fake.closed.setdefault(m[1], asked)
                     return self._send(200, {"ok": True, "results": [{"ok": True}]})
                 assert self.path == "/v1/problems"
+                wall = body["ops"][1]["body"]["budget"]["wall_s"]
+                if wall > fake.wall_cap:
+                    detail = f"budget.wall_s={wall} 超过单题硬顶 {fake.wall_cap} 秒"
+                    return self._send(
+                        200, {"ok": False, "results": [{"ok": False, "code": "over_budget", "detail": detail}]}
+                    )
                 fake.open(body)
                 self._send(200, {"ok": True})
 
@@ -118,7 +131,8 @@ class FakeInstance:
         with self.lock:
             self.running += 1
             self.peak = max(self.peak, self.running)
-        self.opened[pid] = {"at": time.monotonic(), "body": body["ops"][1]["body"], "done": False}
+        self.opened[pid] = {"at": time.monotonic(), "ts": int(time.time() * 1000), "body": body["ops"][1]["body"]}
+        self.opened[pid]["done"] = False
         ws = self.home / "analyses" / pid  # 导出：与真实例的工作区导出同一种样子
         (ws / "artifacts").mkdir(parents=True)
         write_json(ws / "artifacts" / "aa.json", {**ANSWER, "stops": []})
@@ -135,8 +149,9 @@ class FakeInstance:
         if what == "budget":
             return {"spent": {"usd_milli": self.cost}, "cap": o["body"]["budget"]}
         cost = {"model": self.model(pid), "tokens_in": 1000, "tokens_cached": 0, "tokens_out": 100}
+        opened = {"gongfa": {"jie": 2, "digest": "gg"}, "budget": o["body"]["budget"]}
         evs = [
-            {"seq": 1, "kind": "open_problem", "ts": 1000, "body": {"gongfa": {"jie": 2, "digest": "gg"}}},
+            {"seq": 1, "kind": "open_problem", "ts": o["ts"], "body": opened},
             {"seq": 2, "kind": "cost", "ts": 2000, "body": cost},
             {"seq": 3, "kind": "lease", "ts": 2500, "body": {"kind": "solve"}},
         ]
@@ -150,9 +165,15 @@ class FakeInstance:
             evs.append(
                 {"seq": 9, "kind": "deliver", "ts": 9000, "body": {"outcome": "answered", "answer": f"answer-{pid}"}}
             )
+        wall = o["body"]["budget"].get("wall_s")
+        due = wall is not None and time.time() * 1000 >= o["ts"] + wall * 1000
+        if self.wall_close and due and end not in evs and pid not in self.closed:  # 哮天犬到墙钟关题
+            dog = {"kind": "watchdog", "id": "dog"}
+            self.closed[pid] = {"at": time.monotonic(), "reason": "wall_s", "actor": dog, "ts": int(time.time() * 1000)}
         c = self.closed.get(pid)
         if c:
-            evs.append({"seq": 20, "kind": "close_problem", "ts": 20000, "body": {"reason": c["reason"]}})
+            closing = {"seq": 20, "kind": "close_problem", "ts": c["ts"], "actor": c["actor"]}
+            evs.append({**closing, "body": {"reason": c["reason"]}})
             if end not in evs and self.on_close != "stuck" and time.monotonic() - c["at"] >= self.linger:
                 evs.append({**end, "seq": 21, "body": {"lease": "l_3", "outcome": "killed"}})
         return {"events": evs}
@@ -166,6 +187,7 @@ class FakeInstance:
 def quick(monkeypatch):
     monkeypatch.setattr(shihuotai, "POLL_S", 0.02)
     monkeypatch.setattr(shihuotai, "STOP_POLL_S", 0.02)
+    monkeypatch.setattr(shihuotai, "WALL_MARGIN_S", 0.0)  # 墙钟就是时限除以软线：时限 0.3 秒的题墙钟 1 秒
 
 
 @pytest.fixture
@@ -289,6 +311,11 @@ def test_a_run_past_the_watchdog_is_recorded_as_such_and_hands_over_nothing(tmp_
     st = by[("B2", 2)].stop
     assert (st["why"], st["result"], st["failure"], st["late_delivery"]) == ("watchdog", "stopped", None, False)
     assert st["cost_is_floor"] is False and st["asked"].endswith("Z") and st["seconds"] >= 0
+    assert st["refused"] is None and st["closed_by"]["actor"] == "human:human"  # 谁关的、什么时候关的
+    assert st["closed_by"]["reason"] == "shihuotai:watchdog" and st["closed_by"]["at"].endswith("Z")
+    # 开题写给实例的墙钟是时限的兜底：时限除以实例的软线（余量在这里设成了 0），记在批次头里
+    assert {o["body"]["budget"]["wall_s"] for o in fake.opened.values()} == {shihuotai.wall_for(0.3)} == {1}
+    assert read_json(bdir / "batch.json")["run_settings"]["wall_s"] == 1 and st["wall_at"].endswith("Z")
     (row,) = read_json(bdir / "stops.json")
     assert (row["key"], row["pid"], row["instance"], row["result"]) == ("B2/q1/2", stuck, fake.url, "stopped")
     assert next(r for r in read_json(bdir / "runs.json") if r["key"] == "B2/q1/2")["stop"]["result"] == "stopped"
@@ -309,18 +336,19 @@ def test_which_leases_are_still_out_is_read_off_the_events():
 @pytest.mark.parametrize(
     ("on_close", "failure", "said"),
     [
-        ("down", "unreachable", "实例不应答或报错"),
-        ("refuse", "refused", "关题被拒"),
+        ("down", "unreachable", "实例不应答或回的不对"),
+        ("refuse", "refused", "关题被拒：{"),
         ("stuck", "still_running", "仍有在途的租约 ['l_3']"),
     ],
 )
 def test_a_run_that_cannot_be_stopped_is_marked_and_the_trial_goes_on(
     tmp_path, inst, monkeypatch, capsys, on_close, failure, said
 ):
-    """三种停失败：试火台不中止，题次照样记「看门狗」，写明停失败与原因，花费标成下限，屏幕上请人去手工停。"""
+    """三种停失败：试火台不中止，题次照样记「看门狗」，写明停失败与原因，花费标成下限，屏幕上请人去手工停。
+    这里实例的墙钟不关题（假实例的哮天犬没在跑），被拒的那一种才会落成停失败。"""
     monkeypatch.setattr(shihuotai, "STOP_WAIT_S", 0.2)
     stuck = shihuotai.pid_of("B", shihuotai.Job("B2", "q1", 2))
-    fake = inst(deliver=lambda pid: pid != stuck, on_close=on_close)
+    fake = inst(deliver=lambda pid: pid != stuck, on_close=on_close, wall_close=False)
     bdir, qfile, cfg = register(tmp_path, n=1)
     assert shihuotai.run(args(bdir, qfile, cfg, instance=fake.spec, watchdog_s="0.3")) == 0
     by = {(a.arm, a.rep): a for a in tici.load_all(bdir)}
@@ -335,13 +363,78 @@ def test_a_run_that_cannot_be_stopped_is_marked_and_the_trial_goes_on(
 
 
 def test_what_is_handed_over_after_the_time_limit_is_not_taken_but_is_noted(tmp_path, inst):
-    """时限已到、会话停下之前恰好来了交付：不收，题次仍是「看门狗」，记一笔「时限之后有交付」。"""
+    """时限已到、关题之前恰好落了一次交付：不收，题次仍是「看门狗」，记一笔 late_delivery。关题之后实例拒收的
+    交付不进事件，这一栏量不到它们。"""
     fake = inst(delay=0.25, linger=0.4)
     bdir, qfile, cfg = register(tmp_path, arms={"B": ENGINE_ARMS["B"]}, n=1, runs_per_question=1)
     assert shihuotai.run(args(bdir, qfile, cfg, instance=fake.spec, watchdog_s="0.1")) == 0
     (a,) = tici.load_all(bdir)
     assert a.status == "watchdog" and a.answer is None and not (bdir / "attempts/B/q1/1/answer.md").exists()
     assert a.stop["late_delivery"] is True and a.stop["result"] == "stopped"
+
+
+def test_a_close_the_instance_refuses_is_followed_until_the_instance_closes_it_at_its_wall(tmp_path, inst, capsys):
+    """四顾清单非空的题人关不掉：被拒之后接着核实，实例的哮天犬到墙钟关了题、会话停了，记「停住」，写明谁关的。
+    无人值守也停得住；花费是确数，不是下限。"""
+    stuck = shihuotai.pid_of("B", shihuotai.Job("B2", "q1", 2))
+    fake = inst(deliver=lambda pid: pid != stuck, on_close="refuse")
+    bdir, qfile, cfg = register(tmp_path, n=1)
+    assert shihuotai.run(args(bdir, qfile, cfg, instance=fake.spec, watchdog_s="0.3")) == 0
+    a = next(x for x in tici.load_all(bdir) if (x.arm, x.rep) == ("B2", 2))
+    assert a.status == "watchdog" and fake.refusals >= 1
+    st = a.stop
+    assert (st["result"], st["failure"], st["cost_is_floor"]) == ("stopped", None, False)
+    assert "四顾清单非空" in st["refused"]  # 被拒的原话留着
+    assert (st["closed_by"]["actor"], st["closed_by"]["reason"]) == ("watchdog:dog", "wall_s")
+    assert "停失败 0 个" in capsys.readouterr().out
+    rows = read_json(bdir / "stops.json")  # 汇总里「由实例的墙钟关掉的」那一行数的就是这样的一条
+    assert [(r["why"], r["result"], r["refused"] is not None) for r in rows] == [("watchdog", "stopped", True)]
+
+
+def test_an_instance_whose_wall_cap_is_too_low_is_refused_at_the_first_problem(tmp_path, inst):
+    """实例的单题墙钟硬顶比试火台要的墙钟低：开第一道题就拒，留着实例的原话，不截短墙钟，也不跑到一半才失败。"""
+    fake = inst(wall_cap=30)
+    bdir, qfile, cfg = register(tmp_path, n=1, parallel=1)
+    want = shihuotai.wall_for(60)
+    with pytest.raises(Refused, match=f"单题墙钟硬顶不够.*{want} 秒.*超过单题硬顶 30 秒"):
+        shihuotai.run(args(bdir, qfile, cfg, instance=fake.spec, watchdog_s="60"))
+    assert fake.opened == {} and not (bdir / "attempts").exists()
+
+
+def test_a_reply_without_events_is_a_failed_stop_not_a_crash(tmp_path, inst, monkeypatch):
+    """stop() 说好不抛：实例回 200 而正文没有 events 一栏，也记成一次停失败。"""
+    fake = inst()
+    home = shihuotai.Instance.parse(fake.spec)
+    monkeypatch.setattr(shihuotai, "_http", lambda *a, **k: {"head": 3})
+    st = shihuotai.stop(home, "p", "watchdog")
+    assert (st["result"], st["failure"]) == ("failed", "unreachable") and "没有 events 一栏" in st["detail"]
+
+
+def test_a_resumed_batch_first_rechecks_the_runs_that_could_not_be_stopped(tmp_path, inst, monkeypatch, capsys):
+    """中止时停不住的题（这里关题被拒，实例的墙钟也还没到）记停失败，写明墙钟最晚什么时候关它。接着跑之前先核：
+    仍停不住就不开新的题次，说清是哪道、在哪个实例上；停住了才接着跑。"""
+    monkeypatch.setattr(shihuotai, "STOP_WAIT_S", 0.2)
+    slow = shihuotai.pid_of("B", shihuotai.Job("B2", "q1", 1))
+    fake = inst(deliver=lambda pid: pid != slow, on_close="refuse")
+    bdir, qfile, cfg = register(tmp_path, n=1, parallel=2)
+    with pytest.raises(Refused, match="总上限"):
+        shihuotai.run(args(bdir, qfile, cfg, instance=fake.spec, total_usd="0.002", watchdog_s="30"))
+    (row,) = [r for r in read_json(bdir / "stops.json") if r["pid"] == slow]
+    assert (row["why"], row["result"], row["failure"]) == ("total-cap", "failed", "refused")
+    assert f"实例的墙钟最晚在 {row['wall_at']} 关它" in row["detail"]
+    opened = set(fake.opened)
+    with pytest.raises(
+        Refused, match=f"上一回停失败的题还停不住，不开新的题次：B2/q1/1（实例 {fake.url}，题号 {slow}）"
+    ):
+        shihuotai.run(args(bdir, qfile, cfg, instance=fake.spec, watchdog_s="30"))
+    assert set(fake.opened) == opened  # 一道新题都没开
+    # 人到实例上确认、关掉之后（这里改成实例收下关题），原样再跑：先核到它停住了，再接着跑
+    fake.on_close, fake.deliver = "ok", lambda pid: True
+    assert shihuotai.run(args(bdir, qfile, cfg, instance=fake.spec, watchdog_s="30")) == 0
+    rechecked = [r for r in read_json(bdir / "stops.json") if r["pid"] == slow]
+    assert [(r["why"], r["result"]) for r in rechecked][-1] == ("recheck", "stopped")
+    assert huizong.still_failed(read_json(bdir / "stops.json")) == [] and "停失败 0 个" in capsys.readouterr().out
+    assert len(tici.load_all(bdir)) == 4 and slow + "-s1" in fake.opened
 
 
 def test_stopping_a_run_that_is_already_closed_and_idle_does_nothing(tmp_path, inst):
