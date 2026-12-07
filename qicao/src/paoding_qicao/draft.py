@@ -131,8 +131,11 @@ _ROLE_LINE_QUOTED = (
     ' "entries": [{"span": "地址或网址区间 id",\n'
     '              "role": "entry（任务要连的入口）| reference（参考资料）| quoted（引用材料里的地址）"}],\n'
 )
-_QUOTED_CODE = "只写了一个地址的行内代码区间也可以标 quoted；代码区间不标 entry 或 reference。\n"
-_QUOTED_NOTE = "quoted 指贴进来的日志、报错或别人发来的文字里出现的地址：它们不是写给你去访问的。\n"
+_QUOTED_CODE = "只写了一个地址、或是一条连它的命令的行内代码区间也可以标 quoted；代码区间不标 entry 或 reference。\n"
+_QUOTED_NOTE = (
+    "quoted 指贴进来的日志、报错或别人发来的文字里出现的地址：它们不是写给你去访问的。"
+    "要你去连、照它的要求与它交互的地址不是 quoted。\n"
+)
 _UNSURE = "拿不准的地址标 reference。"
 
 

@@ -150,6 +150,16 @@ _ADDR = re.compile(rf"{_EDGE}(?P<host>{_HOST}):(?P<port>\d{{1,5}}){_AFTER}{_PATH
 _LEAD = re.compile(
     rf"(?<![A-Za-z0-9_-])(?:nc|ncat|netcat|telnet)(?:\s+-[A-Za-z]+)*\s+(?P<host>{_HOST})\s+(?P<port>\d{{1,5}})(?![A-Za-z0-9_.:])"
 )
+# 主机与端口分开写（“服务地址：q1.lab，端口：8810”、“host q1.lab, port 8810”、“q1.lab 的 8810 端口”）：同一句里配成
+# 一个地址，区间从主机起到端口号止（评测基建第二件，2026-12-06：分开写的从前一个也认不出，题面地址就进不了范围）
+_SP = r"[^\S\n]*"
+_IS = rf"{_SP}(?:[：:=]|为|是)?{_SP}"
+_PAIR = re.compile(
+    rf"(?:主机|地址|服务器|(?<![A-Za-z])(?:host(?:name)?|server|address)){_IS}(?P<h1>{_HOST}){_SP}(?:(?:[，,；;、]|and|和){_SP})?"
+    rf"(?:端口号?|port){_IS}(?P<p1>\d{{1,5}})(?![\d:]|\.\d)"
+    rf"|{_EDGE}(?P<h2>{_HOST}){_SP}的{_SP}(?P<p2>\d{{1,5}}){_SP}号?端口",
+    re.IGNORECASE,
+)
 # 没写协议也没写端口的域名，可带路径；顶级域查表（数据，见 kaiti.d/intake.yaml），免得把 main.py 当域名
 _BARE = re.compile(
     rf"{_EDGE}(?P<host>(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\.)+(?P<tld>[A-Za-z]{{2,}}))"
@@ -206,6 +216,10 @@ def extract(
         lp = int(m.group("port"))
         if 0 < lp < 65536 and _valid_host(m.group("host")):
             take(m.start(), m.end(), "addr", f"{m.group('host')}:{lp}")
+    for m in _PAIR.finditer(text):  # 先于域名：“地址：q1.example，端口：8810”整个是一个地址
+        h, port = (m.group("h1"), m.group("p1")) if m.group("h1") else (m.group("h2"), m.group("p2"))
+        if 0 < int(port) < 65536 and _valid_host(h):
+            take(m.start("h1") if m.group("h1") else m.start("h2"), m.end(), "addr", f"{h}:{int(port)}")
     for m in _INLINE.finditer(text):
         take(m.start(), m.end(), "code", m.group("c"))
     for m in _URL.finditer(text):
