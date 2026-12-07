@@ -211,3 +211,44 @@ a.an-chip:hover { color: var(--ink); box-shadow: inset 0 0 0 1px var(--rule-2); 
   .an-kv dd { margin-bottom: 4px; }
   .an-dtbl { min-width: 560px; }
 }
+
+/* —— 第 2 次确认（engine-ui §4.2，界面二期 U2）：候选切换、核心机制卡、逐句改、三选一 —— */
+.an-g2-tabs { display: flex; flex-wrap: wrap; gap: 6px; }
+.an-g2-tabs [role="tab"] { display: inline-flex; gap: 8px; align-items: center; max-width: 100%; min-height: 34px; padding: 4px 10px; border: 1px solid var(--rule-2); border-radius: var(--r); background: var(--sheet); color: var(--ink-2); font: var(--fs-sm) var(--sans); cursor: pointer; text-align: left; }
+.an-g2-tabs [role="tab"][aria-selected="true"] { border-color: var(--ink); color: var(--ink); box-shadow: inset 0 -2px 0 var(--ink); }
+.an-g2-tt { min-width: 0; max-width: 30ch; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; line-height: 1.45; }
+.an-g2-tt .plain { white-space: normal; }
+.an-ess { display: grid; gap: 8px; }
+.an-ess h3 { display: block; margin: 0; font-size: var(--fs-md); line-height: 1.5; min-width: 0; }
+.an-ess h4 { margin: 8px 0 0; font-size: var(--fs-sm); font-weight: 600; color: var(--ink-2); }
+.an-ess p { margin: 0; }
+.an-ess-h { display: flex; gap: 12px; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; }
+.an-ess-h h3 { flex: 1 1 320px; }
+.an-fate { display: inline-flex; gap: 0; margin: 0; padding: 0; border: 1px solid var(--rule-2); border-radius: var(--r); overflow: hidden; flex: none; }
+.an-fate label { display: inline-flex; gap: 6px; align-items: center; padding: 4px 12px; font-size: var(--fs-sm); color: var(--ink-2); cursor: pointer; border-left: 1px solid var(--rule); }
+.an-fate label:first-of-type { border-left: 0; }
+.an-fate label.on { color: var(--ink); background: var(--paper-2); font-weight: 600; }
+.an-fate input { margin: 0; accent-color: var(--ink); }
+.an-fate label:has(input:disabled) { color: var(--ink-4); cursor: not-allowed; }
+.an-fate:disabled label { cursor: default; }
+.an-txt { overflow-wrap: anywhere; }
+.an-txt-btn { cursor: text; border-bottom: 1px dashed transparent; border-radius: 2px; }
+.an-txt-btn:hover, .an-txt-btn:focus-visible { border-bottom-color: var(--ink-3); background: var(--paper-2); }
+.an-txt.edited .plain { color: var(--dai); }
+.an-txt.edited .an-txt-btn, .an-txt.edited > .plain { border-bottom: 1px dashed var(--dai); }
+.an-edit { display: inline-flex; flex-wrap: wrap; gap: 6px; align-items: flex-end; width: 100%; margin: 2px 0; }
+.an-edit textarea { flex: 1 1 260px; min-width: 0; padding: 6px 8px; border: 1px solid var(--dai); border-radius: var(--r-sm); background: var(--sheet); color: var(--ink); font: var(--fs-sm) var(--sans); line-height: 1.5; resize: vertical; }
+.an-over { color: var(--zhe); }
+.an-mech { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; font-size: var(--fs-sm); }
+.an-mech > li { display: grid; grid-template-columns: 26px minmax(0, 1fr); gap: 10px; padding: 8px 10px; border: 1px solid var(--rule); border-radius: var(--r); }
+.an-mech > li > div { display: grid; gap: 3px; min-width: 0; }
+.an-mech-n { display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; background: var(--paper-2); color: var(--ink-2); font-size: var(--fs-xs); }
+.an-ess-list > li { display: grid; gap: 2px; padding-bottom: 6px; border-bottom: 1px solid var(--rule); overflow-wrap: anywhere; }
+.an-ess-list > li:last-child { border-bottom: 0; }
+.an-check { display: inline-flex; gap: 6px; align-items: center; }
+.an-decide .an-check input[type="checkbox"] { width: 16px; height: 16px; padding: 0; accent-color: var(--ink); }
+@media (max-width: 720px) {
+  .an-fate { width: 100%; }
+  .an-fate label { flex: 1; justify-content: center; padding: 6px 4px; }
+  .an-g2-tt { max-width: 18ch; }
+}

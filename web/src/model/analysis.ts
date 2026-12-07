@@ -190,3 +190,135 @@ export function budgetAdd(input: string): number | null {
   const m = Math.round(Number(t) * 1000);
   return m <= 100_000 ? m : null;
 }
+
+// ------------------------------------------------------------ 第 2 次确认的决定块（界面二期 U2）
+
+/** 核心机制里几种枚举的常规说法（engine-ui §4.2）。 */
+export const HOLDS_WORD: Record<string, { word: string; tone: Tone }> = {
+  yes: { word: "成立", tone: "ok" }, partial: { word: "部分成立", tone: "need" }, no: { word: "不成立", tone: "bad" },
+};
+export const COST_KIND_WORD: Record<string, string> = {
+  latency: "延迟", storage: "存储", security: "安全", complexity: "复杂度", auditability: "可审计性", spend: "花费", human_attention: "人的注意力",
+};
+export const COST_HERE_WORD: Record<string, string> = {
+  already_paid_by_kernel: "内核已经付过", would_pay: "我们要付", avoided_by_fusion: "融合后避开", not_applicable: "这里不适用",
+};
+export const OVERLAP_WORD: Record<string, string> = { duplicate: "重复", partial: "部分重叠", complement: "互补" };
+export const CONFLICT_KIND_WORD: Record<string, string> = { kernel: "内核", semantic: "语义", parametric: "参数" };
+/** 内核五项（01 §2）的常规说法：冲突与代价里出现的 T1–T5。 */
+export const KERNEL_WORD: Record<string, string> = { T1: "独立判定", T2: "唯一出口与授权", T3: "预算硬顶", T4: "事件账", T5: "证据分级" };
+export const kernelName = (ref: string) => (KERNEL_WORD[ref] ? `内核·${KERNEL_WORD[ref]}` : moduleName(ref));
+
+/** 内核的追问上限（graph FOLLOW_UP_MAX）：引擎接进内核以后，决定块按追问交过去，原文不能超过它。 */
+export const DECISION_MAX_CHARS = 2000;
+
+export type G2Fate = "confirm" | "back" | "drop";
+export const FATE_WORD: Record<G2Fate, string> = { confirm: "确认", back: "退回重做", drop: "放弃" };
+export type G2Choice = {
+  /** 每个选中的候选一种去向。 */
+  fate: Record<string, G2Fate>;
+  /** 退回或放弃的理由（必填，记进这次确认的备注）。 */
+  why: Record<string, string>;
+  /** 改过的句子：`C1.essence.mechanism.0.transform` → 新句子。只有确认的候选会提交。 */
+  edit: Record<string, string>;
+  /** 整个退回第 1 次确认（重新挑候选）；这时不再逐个定。 */
+  toG1: boolean;
+  toG1Why: string;
+  note: string;
+};
+export const emptyG2 = (): G2Choice => ({ fate: {}, why: {}, edit: {}, toG1: false, toG1Why: "", note: "" });
+
+/** 核心机制里可以改的一句：相对核心机制的路径、叫什么、最多几个字。只列已有的文字栏（引擎 cuiyi.apply_edit 只改已有的字符串）。 */
+export type EssenceField = { path: string; label: string; max: number };
+const S = 300;
+export function essenceFields(m: Record<string, unknown>): EssenceField[] {
+  const out: EssenceField[] = [];
+  const arr = (k: string) => (Array.isArray(m[k]) ? (m[k] as Record<string, unknown>[]) : []);
+  const add = (path: string, label: string, max: number, v: unknown) => { if (typeof v === "string") out.push({ path, label, max }); };
+  add("statement", "一句话", 80, m.statement);
+  arr("mechanism").forEach((s, i) => {
+    for (const [k, label, max] of [["trigger", "当", 120], ["input", "输入", 120], ["transform", "做", 200], ["output", "输出", 120], ["invariant", "始终保证", 160]] as const) add(`mechanism.${i}.${k}`, `第 ${i + 1} 步·${label}`, max, s[k]);
+  });
+  arr("premises").forEach((p, i) => {
+    for (const [k, label] of [["statement", "前提"], ["why", "理由"], ["replaced_by", "改用"]] as const) add(`premises.${i}.${k}`, `前提 ${i + 1}·${label}`, S, p[k]);
+  });
+  arr("costs").forEach((c, i) => add(`costs.${i}.cost`, `代价 ${i + 1}`, S, c.cost));
+  arr("conflicts").forEach((c, i) => {
+    for (const [k, label] of [["statement", "冲突"], ["how", "化解"]] as const) add(`conflicts.${i}.${k}`, `冲突 ${i + 1}·${label}`, S, c[k]);
+  });
+  const fusion = (m.fusion ?? {}) as Record<string, unknown>;
+  add("fusion.statement", "融合假设", S, fusion.statement);
+  (Array.isArray(fusion.emergent) ? (fusion.emergent as Record<string, unknown>[]) : []).forEach((x, i) => {
+    for (const [k, label] of [["why_zero_B", "为什么基线做不到"], ["why_zero_A1", "为什么照搬也做不到"], ["how", "怎么量"]] as const) add(`fusion.emergent.${i}.${k}`, `新增指标 ${i + 1}·${label}`, S, x[k]);
+  });
+  arr("implementations").forEach((x, i) => add(`implementations.${i}.sketch`, `实现思路 ${i + 1}`, S, x.sketch));
+  arr("split").forEach((x, i) => add(`split.${i}.part`, `拆出的部分 ${i + 1}`, S, x.part));
+  return out;
+}
+/** `C1.essence.<path>`：决定块里“改”那一行的指针（引擎 cuiyi.pointer 认这个形状）。 */
+export const editPointer = (cid: string, path: string) => `${cid}.essence.${path}`;
+
+/** 照引擎 decision.render 的顺序生成：确认、改、退回、放弃、备注（一行）。候选按选中的顺序，改按每个候选的栏目顺序。 */
+export function g2Block(ids: string[], c: G2Choice, fields: Record<string, EssenceField[]>): string {
+  const lines = ["【决定 v1】闸点 2"];
+  if (c.toG1) {
+    lines.push("退回：闸点1");
+    const note = [`退回第 1 次确认：${clean(c.toG1Why) || "未写理由"}`, cleanLine(c.note)].filter(Boolean).join("；");
+    lines.push(`备注：${note}`);
+    return lines.join("\n");
+  }
+  const of = (f: G2Fate) => ids.filter((id) => c.fate[id] === f);
+  const list = (xs: string[]) => (xs.length ? xs.join("，") : "无");
+  lines.push(`确认：${list(of("confirm"))}`);
+  for (const id of of("confirm")) {
+    for (const f of fields[id] ?? []) {
+      const v = c.edit[editPointer(id, f.path)];
+      if (v !== undefined && cleanLine(v)) lines.push(`改：${editPointer(id, f.path)} = ${cleanLine(v)}`);
+    }
+  }
+  lines.push(`退回：${list(of("back"))}`);
+  lines.push(`放弃：${list(of("drop"))}`);
+  const note = [
+    ...of("back").map((id) => `退回 ${id}：${clean(c.why[id] ?? "") || "未写理由"}`),
+    ...of("drop").map((id) => `放弃 ${id}：${clean(c.why[id] ?? "") || "未写理由"}`),
+    cleanLine(c.note),
+  ].filter(Boolean);
+  if (note.length) lines.push(`备注：${note.join("；")}`);
+  return lines.join("\n");
+}
+
+/** 提交前还差什么。undistilled：提炼不出的候选与原因（不能确认）。 */
+export function g2Problems(ids: string[], c: G2Choice, fields: Record<string, EssenceField[]>, undistilled: Record<string, string> = {}): string[] {
+  if (c.toG1) return clean(c.toG1Why) ? [] : ["退回第 1 次确认的理由没写"];
+  const out: string[] = [];
+  for (const id of ids) {
+    const f = c.fate[id];
+    if (!f) out.push(`${id} 还没有决定`);
+    else if (f === "confirm" && undistilled[id]) out.push(`${id} 提炼不出，不能确认：请退回重做或放弃`);
+    else if (f !== "confirm" && !clean(c.why[id] ?? "")) out.push(`${id} 的${f === "back" ? "退回" : "放弃"}理由没写`);
+    if (f === "confirm") {
+      for (const fl of fields[id] ?? []) {
+        const v = c.edit[editPointer(id, fl.path)];
+        if (v === undefined) continue;
+        if (!cleanLine(v)) out.push(`${id} 的“${fl.label}”改成了空的`);
+        else if ([...cleanLine(v)].length > fl.max) out.push(`${id} 的“${fl.label}”超过 ${fl.max} 字`);
+      }
+    }
+  }
+  return out;
+}
+
+/** 一个候选改了几处（只数确认时会提交的）。 */
+export const editsOf = (id: string, c: G2Choice) => Object.keys(c.edit).filter((p) => p.startsWith(`${id}.essence.`)).length;
+
+/** 已提交的第 2 次确认 → 卡片上照原样显示（去向、改过的句子）。理由在备注里，不再拆回各个候选。 */
+export function g2FromDecision(dec: AnDecision): G2Choice {
+  const ids = (xs: AnDecision["back"]) => (xs ?? []).map((x) => (typeof x === "string" ? x : x.candidate));
+  const c = emptyG2();
+  if (ids(dec.back).some((x) => !x.startsWith("C"))) return { ...c, toG1: true, note: dec.note ?? "" };
+  for (const id of dec.confirm ?? []) c.fate[id] = "confirm";
+  for (const id of ids(dec.back)) c.fate[id] = "back";
+  for (const id of ids(dec.drop)) c.fate[id] = "drop";
+  for (const e of dec.edit ?? []) c.edit[e.pointer] = e.value;
+  return { ...c, note: dec.note ?? "" };
+}

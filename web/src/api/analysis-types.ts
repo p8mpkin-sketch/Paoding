@@ -112,13 +112,34 @@ export type AnCandidatesDoc = {
   checks: AnCheck[];
   plain_summary: string;
 };
+/** 核心机制（引擎 essence.masked，10 §essence）。提炼不出的那份可能缺栏，所以各栏都按可缺读。 */
+export type AnMasked = {
+  statement?: string;
+  mechanism?: { step: number; trigger: string; input: string; transform: string; output: string; invariant?: string; primitives?: string[] }[];
+  premises?: { id: string; statement: string; holds_here: string; why: string; replaced_by?: string }[];
+  costs?: { id: string; cost: string; kind: string; here: string; kernel?: string }[];
+  overlaps?: { fire: string; dims: string[]; relation: string; note?: string }[];
+  conflicts?: { with: string; kind: string; statement: string; resolution: string; how?: string }[];
+  fusion?: {
+    statement?: string;
+    emergent?: { dim: string; dir?: string; why_zero_B?: string; why_zero_A1?: string; measure: string; how?: string; gate: number | string }[];
+    outcome_cap?: string;
+  };
+  split?: { part: string; kernel: string; to: string }[];
+  implementations?: { sketch: string; primitives: string[] }[];
+  [k: string]: unknown;
+};
 export type AnEssence = {
   candidate: string;
   plain_summary?: string;
-  masked: { statement: string; fusion: { emergent: { dim: string; measure: string; gate: number | string }[]; [k: string]: unknown }; [k: string]: unknown };
+  masked: AnMasked;
   checks: AnCheck[];
   validators: AnCheck[];
   drafts: { agreement?: number; n?: number; chosen?: string; disagreements?: string[] };
+  /** 九栏不齐（提炼不出）时的原因：不能确认，只能退回重做或放弃；齐全是空串（旧后端没有这一项）。 */
+  undistilled?: string;
+  /** 第 2 次确认时人改过的栏（引擎续做后写进来）。 */
+  human_edits?: { pointer: string; by: string; date: string; follow_up_seq?: number }[];
 };
 /** 映射（第 3 次确认交付的每个候选一份，10 §placement）：界面只读到的栏。 */
 export type AnModule = { id: string; ver?: number; slot: string; also_touches?: string[] };

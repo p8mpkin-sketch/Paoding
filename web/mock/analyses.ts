@@ -1,5 +1,5 @@
-// 假服务里的方案分析（界面一期）：只回放 scripts/analysis_mock.py 用引擎在验收夹具上真跑、再经 analysis_hub 读出的应答
-// （mock/analyses.json），不另写一份引擎。提交第 1 次确认时做与 analysis_hub 同口径的几项校验，收下后标“已提交”。
+// 假服务里的方案分析：只回放 scripts/analysis_mock.py 用引擎在验收夹具上真跑、再经 analysis_hub 读出的应答
+// （mock/analyses.json），不另写一份引擎。提交第 1、2 次确认时做与 analysis_hub 同口径的几项校验，收下后标“已提交”。
 import RECORDED from "./analyses.json" with { type: "json" };
 import type { AnDecision, AnSubmitted, AnalysesView, AnalysisDetail, BangView } from "../src/api/analysis-types";
 
@@ -9,24 +9,35 @@ const err = (status: number, code: string, detail: string): Res => ({ status, bo
 const clone = <T,>(x: T): T => JSON.parse(JSON.stringify(x)) as T;
 const HEAD = /【决定\s*v1】\s*闸点\s*([123])/;
 
-/** 与引擎 decision.parse 同形的最小解析：只认第 1 次确认的四个关键字，读不懂的行原样列出。 */
-function parseG1(block: string): { dec: AnDecision } | { error: [string, string] } {
+const GATE_ZH: Record<string, string> = { G1: "第 1 次确认", G2: "第 2 次确认", G3: "第 3 次确认" };
+const IDS = (val: string) => (val === "无" ? [] : val.split(/[，,、\s]+/).filter(Boolean));
+const MAX_CHARS = 2000; // 内核的追问上限（graph FOLLOW_UP_MAX），与 analysis_hub 同
+
+/** 与引擎 decision.parse 同形的最小解析：只认第 1、2 次确认的关键字，读不懂的行原样列出。 */
+function parseBlock(block: string, want: AnDecision["gate"]): { dec: AnDecision } | { error: [string, string] } {
   const lines = block.split("\n");
   const at = lines.findIndex((l) => HEAD.test(l));
   if (at < 0) return { error: ["no_block", "正文里没有【决定 v1】闸点 N 这一行"] };
   const gate = `G${HEAD.exec(lines[at])![1]}` as AnDecision["gate"];
-  if (gate !== "G1") return { error: ["wrong_gate", `决定块写的是${gate}，现在等的是第 1 次确认`] };
+  if (gate !== want) return { error: ["wrong_gate", `决定块写的是${GATE_ZH[gate]}，现在等的是${GATE_ZH[want]}`] };
   const out: AnDecision = { v: 1, gate };
   const bad: string[] = [];
+  const ids = (k: "pick" | "confirm" | "drop", line: string, val: string) => {
+    const xs = IDS(val);
+    if (xs.some((x) => !/^C\d+$/.test(x))) bad.push(line); else out[k] = [...((out[k] as string[] | undefined) ?? []), ...xs];
+  };
   for (const raw of lines.slice(at + 1)) {
     const line = raw.trim();
     if (!line) continue;
     const [k, v] = line.split(/[：:](.*)/s);
     const val = (v ?? "").trim();
-    if (k === "选") {
-      const ids = val === "无" ? [] : val.split(/[，,、\s]+/).filter(Boolean);
-      if (ids.some((x) => !/^C\d+$/.test(x))) bad.push(line); else out.pick = [...(out.pick ?? []), ...ids];
-    } else if (k === "排除") {
+    if (gate === "G1" && k === "选") ids("pick", line, val);
+    else if (gate === "G2" && k === "确认") ids("confirm", line, val);
+    else if (gate === "G2" && k === "放弃") ids("drop", line, val);
+    else if (gate === "G2" && k === "退回") {
+      if (/^闸点\s*[12]$/.test(val)) out.back = [...(out.back ?? []), val.replace(/\s/g, "")];
+      else { const xs = IDS(val); if (xs.some((x) => !/^C\d+$/.test(x))) bad.push(line); else out.back = [...(out.back ?? []), ...xs]; }
+    } else if (gate === "G1" && k === "排除") {
       const rows = val.split(/[；;]|(?<=[）)])\s*[，,、]\s*/).map((p) => p.trim()).filter(Boolean).map((p) => /^(C\d+)\s*[（(](.+)[）)]$/.exec(p));
       if (rows.some((r) => !r)) bad.push(line); else out.exclude = [...(out.exclude ?? []), ...rows.map((r) => ({ candidate: r![1], why: r![2].trim() }))];
     } else if (k === "改") {
@@ -37,6 +48,46 @@ function parseG1(block: string): { dec: AnDecision } | { error: [string, string]
   }
   if (bad.length) return { error: ["unparsed", `这几行没读懂：${bad.join("；")}`] };
   return { dec: out };
+}
+
+/** 引擎 cuiyi.apply_edit 的口径：只改核心机制里已有的字符串栏。 */
+function editable(masked: unknown, path: string[]): boolean {
+  let node: unknown = masked;
+  for (const part of path) {
+    if (Array.isArray(node)) node = /^\d+$/.test(part) ? node[Number(part)] : undefined;
+    else if (node && typeof node === "object") node = (node as Record<string, unknown>)[part];
+    else return false;
+  }
+  return typeof node === "string";
+}
+
+/** 第 2 次确认：与 analysis_hub._check_g2 同口径（没有 Schema 那一道，只核长度上限里最紧的一句话 80 字）。 */
+function checkG2(d: AnalysisDetail, dec: AnDecision): [string, string] | null {
+  const picked = d.picked;
+  const confirm = dec.confirm ?? [], drop = (dec.drop ?? []) as string[];
+  const back = (dec.back ?? []) as string[];
+  const backC = back.filter((b) => b.startsWith("C")), toGate = back.filter((b) => !b.startsWith("C"));
+  const unknown = [...new Set([...confirm, ...drop, ...backC])].filter((x) => !picked.includes(x)).sort();
+  if (unknown.length) return ["unknown_candidate", `没有选中的候选 ${unknown.join(", ")}`];
+  if (toGate.some((b) => b !== "闸点1")) return ["bad_back", "第 2 次确认只能整个退回到第 1 次确认"];
+  if (toGate.length) return confirm.length || drop.length || backC.length || dec.edit?.length ? ["back_alone", "退回第 1 次确认时，这一次不再逐个确认、改或放弃"] : null;
+  const named = [...confirm, ...drop, ...backC];
+  const twice = [...new Set(named.filter((c, i) => named.indexOf(c) !== i))].sort();
+  if (twice.length) return ["two_ways", `同一个候选只能有一种去向：${twice.join(", ")}`];
+  const undecided = picked.filter((c) => !named.includes(c));
+  if (undecided.length) return ["undecided", `还没有决定：${undecided.join(", ")}（确认、退回重做或放弃）`];
+  for (const cid of confirm) {
+    const u = d.essences.find((e) => e.candidate === cid)?.undistilled;
+    if (u) return ["undistilled", `${cid} 提炼不出（${u}），不能确认：请退回重做或放弃`];
+  }
+  for (const e of dec.edit ?? []) {
+    const m = /^(C\d+)\.essence\.(.+)$/.exec(e.pointer);
+    if (!m || !confirm.includes(m[1])) return ["bad_edit", `只能改要确认的候选的核心机制：${e.pointer}`];
+    const ess = d.essences.find((x) => x.candidate === m[1]);
+    if (!ess || !editable(ess.masked, m[2].split("."))) return ["bad_edit", `没有这一栏，或不是文字栏：${m[2]}`];
+    if (m[2] === "statement" && [...e.value].length > 80) return ["bad_edit", `${m[1]} 改完以后形状不对：一句话最多 80 字`];
+  }
+  return null;
 }
 
 export function analysesMock(now: () => number) {
@@ -58,25 +109,31 @@ export function analysesMock(now: () => number) {
     if (typeof add !== "number" || !Number.isInteger(add) || add < 0 || add > 100_000) return err(400, "schema_error", "budget_add_usd_milli 取 0 到 100000 的整数");
     const w = d.waiting;
     if (!w) return err(409, "not_at_gate", `这次分析现在不在等你确认（${d.step}）`);
-    if (w.gate !== "G1") return err(409, "not_yet", "第 2、3 次确认的提交在界面后续几期，这一期只读");
+    if (w.gate === "G3") return err(409, "not_yet", "第 3 次确认的提交在界面后续一期，这一期只读");
+    if ([...body.block.trim()].length > MAX_CHARS) return err(400, "schema_error", `决定块太长：最多 ${MAX_CHARS} 字`);
     if (body.deliver_seq !== w.deliver_seq) return err(409, "stale_view", "你看的不是最新一次交付，请刷新");
     if (w.submitted) return err(409, "already_submitted", "这一次确认已经提交过，等引擎续做");
-    const parsed = parseG1(body.block);
+    const parsed = parseBlock(body.block, w.gate);
     if ("error" in parsed) return err(400, parsed.error[0], parsed.error[1]);
     const dec = parsed.dec;
-    const ids = new Set((d.candidates_doc?.candidates ?? []).map((c) => c.id));
-    const picked = dec.pick ?? [];
-    const excluded = (dec.exclude ?? []).map((r) => r.candidate);
-    const unknown = [...new Set([...picked, ...excluded])].filter((x) => !ids.has(x)).sort();
-    if (unknown.length) return err(400, "unknown_candidate", `没有候选 ${unknown.join(", ")}`);
-    if (!picked.length) return err(400, "nothing_picked", "请至少选一个候选");
-    if (picked.some((x) => excluded.includes(x))) return err(400, "pick_and_exclude", "同一个候选不能既选又排除");
-    for (const e of dec.edit ?? []) {
-      const [cid, fld] = e.pointer.split(".");
-      if (!ids.has(cid) || fld !== "title" || !e.value.trim()) return err(400, "bad_edit", `第 1 次确认只能改候选的标题：${e.pointer}`);
+    if (w.gate === "G2") {
+      const bad = checkG2(d, dec);
+      if (bad) return err(400, bad[0], bad[1]);
+    } else {
+      const ids = new Set((d.candidates_doc?.candidates ?? []).map((c) => c.id));
+      const picked = dec.pick ?? [];
+      const excluded = (dec.exclude ?? []).map((r) => r.candidate);
+      const unknown = [...new Set([...picked, ...excluded])].filter((x) => !ids.has(x)).sort();
+      if (unknown.length) return err(400, "unknown_candidate", `没有候选 ${unknown.join(", ")}`);
+      if (!picked.length) return err(400, "nothing_picked", "请至少选一个候选");
+      if (picked.some((x) => excluded.includes(x))) return err(400, "pick_and_exclude", "同一个候选不能既选又排除");
+      for (const e of dec.edit ?? []) {
+        const [cid, fld] = e.pointer.split(".");
+        if (!ids.has(cid) || fld !== "title" || !e.value.trim()) return err(400, "bad_edit", `第 1 次确认只能改候选的标题：${e.pointer}`);
+      }
     }
     const row: AnSubmitted = {
-      run, gate: "G1", deliver_seq: w.deliver_seq, block: body.block, block_sha256: "", decision: dec,
+      run, gate: w.gate, deliver_seq: w.deliver_seq, block: body.block, block_sha256: "", decision: dec,
       budget_add_usd_milli: add, by: "human", at: new Date(now()).toISOString().replace(/\.\d+Z$/, "Z"), forwarded: false,
     };
     d.submitted = [row];
