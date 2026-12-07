@@ -260,6 +260,8 @@ def intake(h: ToolHost, a: Obj) -> dict[str, Any]:
         out["run_limit_s"] = float(prof["run_limit_s"])
     if prof.get("wall_lines"):  # 回退开关：回到按墙钟截断阅读与核对的两条线；缺省关，关着时简报不多一个字
         out["wall_lines"] = True
+    if prof.get("budget_lines"):  # 预算的回退开关：账不拦，回到原来的三条线；缺省关，关着时简报不多一个字
+        out["budget_lines"] = True
     if doc is not None:
         out["intake"] = doc
     else:

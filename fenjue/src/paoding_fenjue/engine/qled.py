@@ -9,9 +9,15 @@
 - `ql.json`：给人和 `trial.py report` 读的汇总（走哪条路、核对读数、读了多少、花了多少）；
 - `ql-calls.json`：模型调用的三个数——真做成的、失败的、取自上次记录没有再发的（每次调用后落盘，被打断也不少记）。
 
-两条硬线都在这里守（缺省值取自 2026-11-25 的基线，可由配置改）：模型调用次数、token。任何一条到了就停止扩读，
-排了队没读的照实进「没读到」；来不及核对的结论标「未核对」。不追加、不借别的步骤的份额。
-调用次数那条线只数真做成的调用：失败后重试的、取自上次记录的都单列，不让线提前到。
+预算只认一本账（15 第 3.2 节机制三，18 号计划的 K2b-1）：每次模型调用都经 `Meter`，先在 `budget.Ledger` 上
+预留、放行，回来再按实际用量记账；账按用途分份额（识别候选、提炼要点、归位，就是 `budget.STAGE_SHARE`），前面的
+步骤借不走后面的。阅读至多花识别候选那份的 `read_share`；答题这一段记在归位的份额里，其中可省的调用（核对、
+改写、审读）不许动给归位留的那一份。
+token 数与调用次数只是读数：失败后重试的、取自上次记录的都单列。账说停，阅读就停止扩读，排了队没读的照实进
+「没读到」；来不及核对的结论标「未核对」。不追加、不借别的步骤的份额。
+
+原来的两条硬线（模型调用次数、token；缺省值取自 2026-11-25 的基线）只留在回退开关 `Limits.budget_lines` 后面：
+开了账不拦，回到原来的三条线（按步的份额、token、调用次数）。
 
 墙钟不决定内容（15 第 8 节，第 2 步 2a）：时间只做读数与看门狗。原来按墙钟截断阅读与核对的两条线缺省不起作用，
 只留在回退开关 `Limits.wall_lines` 后面；看门狗是整次运行的总时限 `Limits.run_limit_s`（`watchdog`），到了就整次
@@ -20,6 +26,7 @@
 
 from __future__ import annotations
 
+import functools
 import json
 import threading
 from collections.abc import Callable, Mapping, Sequence
@@ -27,8 +34,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from . import data, dati, shihuo, survey, text, wenti
-from .dan import BudgetExhausted, Dan, Reply
+from . import budget, data, dati, shihuo, survey, text, wenti
+from .dan import ROLES, BudgetExhausted, Dan, Reply
 
 if TYPE_CHECKING:
     from .run import Delivery, Engine
@@ -40,11 +47,12 @@ OWN_SID_BASE = 90  # 我们自己那份材料的快照编号从 s91 起，与对
 
 @dataclass(frozen=True)
 class Limits:
-    """按题读的各条线〔占位〕。token 与调用次数取自 2026-11-25 同一道题五次运行的中位数 × 1.5。"""
+    """按题读的各条线〔占位〕。token 与调用次数取自 2026-11-25 同一道题五次运行的中位数 × 1.5；这两条线只在回退开关
+    `budget_lines` 开着时起作用，关着（缺省）时预算只认一本账，它们与 `reserve_calls` 都只作读数的参照。"""
 
     token_cap: int = 590_000  # 整次运行的 token（入 + 出）
     call_cap: int = 85  # 整次运行的模型调用次数
-    read_share: float = 0.50  # 领读、追读、读自家实现合计至多占 token 线的这么多
+    read_share: float = 0.50  # 领读、追读、读自家实现合计至多占这么多：账上是识别候选那份预算，回退时是 token 线
     reads_theirs: int = 20  # 对方仓库至多读这么多部分
     reads_own: int = 4  # 我们自己的实现至多读这么多部分
     category_reads: int = 8  # 通用勘察那一轮留的阅读次数（每个类别至多一段）
@@ -52,11 +60,12 @@ class Limits:
     batch: int = 8  # 一批至多读这么多部分
     core_per_question: int = 3  # 每个子问排在最前的几个文件（找对应的测试时用）
     reserve_calls: int = 28  # 阅读时留给后面各步（候选、答题、核对、审读、提炼、归位）的调用次数
-    tail_calls: int = 14  # 回头核对时留给它后面的提炼与归位的调用次数（已含在上一行里）
+    tail_calls: int = 14  # 回头核对时留给它后面的提炼与归位的调用次数（已含在上一行里）；账上折成这么多次的钱
     read_stop_s: float = 480.0  # 时间线（只在 wall_lines 开着时起作用）：过了这个点不再开新的一批阅读
     verify_stop_s: float = 1200.0  # 时间线（同上）：过了这个点不再开新的一轮核对，剩下的标「未核对」
     wall_lines: bool = False  # 回退开关：开了回到第 2 步之前按墙钟截断阅读与核对的两条线（15 第 8.3 节）
     run_limit_s: float | None = None  # 看门狗：整次运行的总时限（秒，跨会话累计）；不给就不设
+    budget_lines: bool = False  # 回退开关：开了账不拦，回到原来的三条线（按步的份额、token、调用次数；15 第 10.2 节）
 
 
 class RunTimedOut(RuntimeError):
@@ -68,9 +77,15 @@ class RunTimedOut(RuntimeError):
 
 
 class Meter:
-    """数这次运行的模型调用，分三样：真做成的（`made`）、失败的（`failed`：端点调不通、超时等，多半会被重试）、
-    取自上次记录没有再发的（`replayed`：会话被打断后接着做，问过的调用直接取调用备忘）。调用次数那条线只看 `made`。
-    被预算挡下的不算一次调用（根本没发出去）。并发时几个线程一起数，所以带锁；按题读的题每次调用后把三个数落盘。"""
+    """每一次模型调用都经过这里：先在预算账上预留、放行（`budget.Ledger.admit`，放不下就拒），回来再把实际用量记上
+    账。同时数这次运行的模型调用，分三样：真做成的（`made`）、失败的（`failed`：端点调不通、超时等，多半会被重试）、
+    取自上次记录没有再发的（`replayed`：会话被打断后接着做，问过的调用直接取调用备忘）。回退开关开着时调用次数那条线
+    只看 `made`。被预算挡下的不算一次调用（根本没发出去）。并发时几个线程一起数，所以带锁；按题读的题每次调用后把
+    三个数落盘。
+
+    这一次记在哪个用途上：`purpose`，由引擎在每一步开头标（`Engine.charging`）；没标的按当前步骤记，键记进
+    `Ledger.unlabeled`。`floor`：这一段的调用不许动的那一份（千分之一美元）。估输入时用的是真正发出去的载荷：
+    里面那一层若会给载荷添东西（`dress`，例如带上前几次失败的原因），先照样添上再估。"""
 
     def __init__(
         self,
@@ -78,8 +93,13 @@ class Meter:
         path: Path | None = None,
         active: Callable[[], bool] = lambda: False,
         guard: Callable[[], None] = lambda: None,
+        ledger: budget.Ledger | None = None,
+        step: Callable[[], str] = lambda: "S3",
     ) -> None:
         self.inner, self.path, self.active, self.guard = inner, path, active, guard
+        self.ledger, self.step = ledger, step
+        self.purpose: str | None = None
+        self.floor = 0
         self.made = self.failed = self.replayed = 0
         self._lock = threading.Lock()
         if path is not None and path.exists():
@@ -99,15 +119,35 @@ class Meter:
                 tmp.write_text(json.dumps(doc) + "\n", encoding="utf-8")
                 tmp.replace(self.path)
 
+    def _admit(self, role: str, key: str, payload: Mapping[str, Any]) -> budget.Ticket | None:
+        led = self.ledger
+        if led is None or not led.on:
+            return None
+        purpose = self.purpose
+        if purpose is None:
+            purpose = self.step()
+            with led.lock:
+                led.unlabeled.append(key)
+        dress = getattr(self.inner, "dress", None)
+        sent = dress(role, key, payload) if callable(dress) else payload
+        return led.admit(purpose, role, key, sent, self.floor)
+
     def call(self, role: str, key: str, payload: Mapping[str, Any]) -> Reply:
         self.guard()  # 看门狗：每次调用之前看一眼总时限（到点抛 RunTimedOut，这次不再发出去）
+        t = self._admit(role, key, payload)  # 账：放不下就在这里拒（LedgerFull），这次不发出去
         try:
             r = self.inner.call(role, key, payload)
         except BudgetExhausted:
+            if t is not None and self.ledger is not None:
+                self.ledger.release(t)
             raise
         except Exception:
+            if t is not None and self.ledger is not None:
+                self.ledger.release(t)
             self._bump("failed")
             raise
+        if t is not None and self.ledger is not None:
+            self.ledger.returned(t, key, r.tokens_in, r.tokens_out, r.cached)
         self._bump("replayed" if r.cached else "made")
         return r
 
@@ -461,25 +501,19 @@ def read_phase(eng: Engine) -> Delivery | None:
     while not stop:
         theirs_n = sum(1 for b in done for r in b["parts"] if r["side"] == "theirs")
         own_done = any(r["side"] == "ours" for b in done for r in b["parts"])
-        spent = sum(int(r["tokens_in"]) + int(r["tokens_out"]) for b in done for r in b["parts"])
-        reads = sum(len(b["parts"]) for b in done)
-        avg = spent // reads if reads else 10_000
-        room_tok = int((lim.token_cap * lim.read_share - spent) // max(avg, 1))
-        room_calls = lim.call_cap - lim.reserve_calls - lim.category_reads - calls_made(eng)
         theirs_b = [b for b in done if any(r["side"] == "theirs" for r in b["parts"])]
         dry = len(theirs_b) >= 2 and all(not any(r["facts"] for r in b["parts"]) for b in theirs_b[-2:])
         want_own = own is not None and not own_done and (len(theirs_b) >= 2 or theirs_n >= lim.reads_theirs)
+        room, room_line = _read_room(eng, done)
         if eng._stage_left("S3") <= 0:
             stop = "识别这一步的预算份额用完"
-        elif room_tok <= 0:
-            stop = "阅读的 token 份额用完"
-        elif room_calls <= 0:
-            stop = "调用次数接近上限"
+        elif room <= 0:
+            stop = room_line
         elif lim.wall_lines and _elapsed(eng) >= lim.read_stop_s and done:
             stop = "到了阅读的时间线"
         if stop:
             break
-        n = min(lim.batch, room_tok, room_calls)
+        n = min(lim.batch, room)
         batch: list[tuple[wenti.Part, str, str, str]] = []
         if want_own and own is not None:
             batch = [(p, "对照我们自己的实现", "ours", "") for p in _own_parts(eng, own[1], qs, plan)[:n]]
@@ -586,6 +620,30 @@ def read_phase(eng: Engine) -> Delivery | None:
     return None
 
 
+def _read_room(eng: Engine, done: Sequence[Mapping[str, Any]]) -> tuple[int, str]:
+    """阅读还能再读几部分，与到了 0 时停止的原因。按已读各部分的平均用量折算；一部分都还没读时按一批算。
+
+    账上（缺省）：阅读至多花识别候选那份预算的 `read_share`，按已读各部分的实际 token 乘价表算钱；调用次数不拦。
+    回退开关开着时是原来的两条线：token 线的 `read_share`，与调用次数（给后面各步留 `reserve_calls`、给通用勘察留
+    `category_reads`）。"""
+    lim = eng.cfg.limits
+    parts = [r for b in done for r in b["parts"]]
+    if lim.budget_lines:
+        spent = sum(int(r["tokens_in"]) + int(r["tokens_out"]) for r in parts)
+        avg = spent // len(parts) if parts else 10_000
+        room_tok = int((lim.token_cap * lim.read_share - spent) // max(avg, 1))
+        room_calls = lim.call_cap - lim.reserve_calls - lim.category_reads - calls_made(eng)
+        if room_tok <= 0:
+            return room_tok, "阅读的 token 份额用完"
+        return min(room_tok, room_calls), "调用次数接近上限"
+    pin, pout = eng.cfg.prior.price()[ROLES["reader"]]
+    spent = sum(int(r["tokens_in"]) * pin + int(r["tokens_out"]) * pout for r in parts)
+    share = int(budget.stage_cap(int(eng.x["budget_usd_milli"]), "S3") * lim.read_share) * 1_000_000
+    if not parts:
+        return (lim.batch if spent < share else 0), "阅读的预算份额用完"
+    return int((share - spent) // max(spent // len(parts), 1)), "阅读的预算份额用完"
+
+
 def read_paths(eng: Engine) -> set[tuple[str, str]]:
     """按题读已经读过的（文件, 类别）：通用勘察那一轮不再按同一个类别读同一个文件，别的类别照读。"""
     out: set[tuple[str, str]] = set()
@@ -643,12 +701,61 @@ def _profile(eng: Engine) -> list[dict[str, Any]]:
     return [{k: d[k] for k in ("dim", "meaning", "level")} for d in data.profile()["dims"] if d["slot"] in slots]
 
 
+def _tail_keep(eng: Engine) -> int:
+    """答题这一段里可省的调用（核对、改写、审读）不许动的那一份（千分之一美元）：给后面的归位留的。原来是调用次数
+    线里的 `tail_calls` 次，账上折成这么多次调用的钱，每次按这次运行到此为止的平均花费算（已结算的花费 ÷ 做成的与
+    取自上次记录的调用次数）。回退开关开着时是 0：那时留给后面的是调用次数，不是钱。"""
+    lim = eng.cfg.limits
+    if lim.budget_lines:
+        return 0
+    m = eng._meter
+    n = int(m.made) + int(m.replayed)
+    return lim.tail_calls * -(-eng._ledger.spent() // max(n, 1))
+
+
+def _spared[T](f: Callable[[], T]) -> Callable[[], T | None]:
+    """可省的调用（核对、改写、审读）：被账拒了就交回 None，由调用的地方照「预算用完」停下这一轮，不停整次运行。"""
+
+    def g() -> T | None:
+        try:
+            return f()
+        except budget.LedgerFull:
+            return None
+
+    return g
+
+
+def _settle_spared(eng: Engine) -> None:
+    """可省的那一轮被账拒了、整轮放弃时，已经回来却没有单元结算的用量照常记进花费：真花了的钱不漏记。"""
+    for tier, tin, tout in eng._ledger.unsettled("S5"):
+        eng._spend("S5", tier, tin, tout)
+
+
+def _answering(f: Callable[[Engine], Delivery | None]) -> Callable[[Engine], Delivery | None]:
+    """答题这一段的花费记在归位那份预算上（S5）。"""
+
+    @functools.wraps(f)
+    def g(eng: Engine) -> Delivery | None:
+        with eng.charging("S5"):
+            return f(eng)
+
+    return g
+
+
+@_answering
 def answer_phase(eng: Engine) -> Delivery | None:
-    """写答题稿，再对着源码逐条核对。结论最后的标注取核对的结果。只在归位这一步的预算份额用完时交回部分交付。"""
+    """写答题稿，再对着源码逐条核对。结论最后的标注取核对的结果。只在归位这一步的预算份额用完时交回部分交付。
+    核对、改写、审读是可省的：不许动给归位留的那一份（`_tail_keep`），账说停就停下，剩下的照实标「未核对」，
+    不停整次运行。"""
     qs = questions(eng)
     lim = eng.cfg.limits
     fx = facts(eng)
     doc = eng.get("candidates.json")
+    keep = _tail_keep(eng)
+
+    def left() -> int:
+        return eng._stage_left("S5") - keep
+
     if not eng._done("ql:draft"):
         if eng._stage_left("S5") <= 0:
             return eng._budget_cut("S5", "ql:draft")
@@ -680,9 +787,18 @@ def answer_phase(eng: Engine) -> Delivery | None:
     items = [{**it, "verdict": "unverified", "note": ""} for it in dati.items_of(draft)]
     snaps = _snaps(eng)
     stops: list[str] = []
-    # 核对的调用线：整条线减去留给后面提炼与归位的次数，再减去核对之后那一次审读。核对不许把后面的次数用掉。
+    lines = lim.budget_lines
+    # 回退开关开着：核对的调用线是整条线减去留给后面提炼与归位的次数，再减去核对之后那一次审读。
+    # 账上：核对、改写、审读都不许动给归位留的那一份钱。两样都是：后面的份额，前面的步骤借不走。
     verify_cap = lim.call_cap - lim.tail_calls - 1
-    kept_back = f"调用次数接近上限（给后面的提炼与归位留了 {lim.tail_calls} 次）"
+    if lines:
+        kept_back = f"调用次数接近上限（给后面的提炼与归位留了 {lim.tail_calls} 次）"
+        spent_out = "归位这一步的预算份额用完"
+    else:
+        kept_back = spent_out = f"答题能用的预算用完（给后面的归位留了约 {lim.tail_calls} 次调用的钱）"
+
+    def check(b: list[dict[str, Any]], tag: str) -> Callable[[], tuple[dict[str, Any], int, int]]:
+        return lambda: dati.verify(eng.dan, b, fx, snaps, tag, eng.cfg.nonce)
 
     def run_round(todo: list[dict[str, Any]], tag: str) -> None:
         batches = [todo[i : i + dati.VERIFY_BATCH] for i in range(0, len(todo), dati.VERIFY_BATCH)]
@@ -691,37 +807,51 @@ def answer_phase(eng: Engine) -> Delivery | None:
             if lim.wall_lines and _elapsed(eng) >= lim.verify_stop_s:
                 stops.append("到了核对的时间线")
                 return
-            room = verify_cap - calls_made(eng)
+            room = verify_cap - calls_made(eng) if lines else eng.cfg.parallel
             if room <= 0:
                 stops.append(kept_back)
                 return
-            if eng._stage_left("S5") <= 0:
-                stops.append("归位这一步的预算份额用完")
+            if left() <= 0:
+                stops.append(spent_out)
                 return
             wave = batches[k : k + max(1, min(eng.cfg.parallel, room))]
-            jobs = [
-                (lambda b=b, j=j: dati.verify(eng.dan, b, fx, snaps, f"{tag}:{j}", eng.cfg.nonce))
-                for j, b in enumerate(wave, k)
-            ]
-            for b, (got, tin, tout) in zip(wave, par(jobs, eng.cfg.parallel), strict=True):
+            jobs = [_spared(check(b, f"{tag}:{j}")) for j, b in enumerate(wave, k)]
+            refused = False
+            with eng.charging("S5", floor=keep):
+                results = par(jobs, eng.cfg.parallel)
+            for b, res in zip(wave, results, strict=True):
+                if res is None:
+                    refused = True
+                    continue
+                got, tin, tout = res
                 eng._spend("S5", "mid", tin, tout)
                 for it in b:
                     if it["n"] in got:
                         it["verdict"], it["note"] = got[it["n"]]["verdict"], got[it["n"]]["note"]
+            if refused:
+                _settle_spared(eng)
+                stops.append(spent_out)
+                return
             k += len(wave)
 
     run_round(items, "r1")
     partial = [it for it in items if it["verdict"] == "partial"]
-    if partial and not stops and calls_made(eng) < verify_cap and eng._stage_left("S5") > 0:
-        fixed, tin, tout = dati.fix(eng.dan, partial, fx)
-        eng._spend("S5", "heavy", tin, tout)
-        redo = []
-        for it in partial:
-            if it["n"] in fixed and fixed[it["n"]] != it["text"]:
-                it["text"], it["rewritten"] = fixed[it["n"]], True
-                it["verdict"], it["was"] = "unverified", it["note"]  # 改写过的文字还没核过：先按未核对算
-                redo.append(it)
-        run_round(redo, "r2")
+    if partial and not stops and (calls_made(eng) < verify_cap or not lines) and left() > 0:
+        with eng.charging("S5", floor=keep):
+            out = _spared(lambda: dati.fix(eng.dan, partial, fx))()
+        if out is None:
+            _settle_spared(eng)
+            stops.append(spent_out)
+        else:
+            fixed, tin, tout = out
+            eng._spend("S5", "heavy", tin, tout)
+            redo = []
+            for it in partial:
+                if it["n"] in fixed and fixed[it["n"]] != it["text"]:
+                    it["text"], it["rewritten"] = fixed[it["n"]], True
+                    it["verdict"], it["was"] = "unverified", it["note"]  # 改写过的文字还没核过：先按未核对算
+                    redo.append(it)
+            run_round(redo, "r2")
     # 每个子问答到哪一层：交给一个隔离的调用判（它只看问题、留下的结论、拿不准的、没读到定义的名字）
     sid = _main_snapshot(eng)
     fr, _ = _frontier(eng, wenti.Index.build(eng._snaps[sid], eng._surveys[sid]), eng.get("ql:plan"))
@@ -732,13 +862,21 @@ def answer_phase(eng: Engine) -> Delivery | None:
         qid: list(dict.fromkeys([*row["followed"]["unread"], *row["picked"]["unread"]])) for qid, row in report.items()
     }
     depth: dict[str, dict[str, str]] = {}
-    if calls_made(eng) >= lim.call_cap - lim.tail_calls:
+    if lines and calls_made(eng) >= lim.call_cap - lim.tail_calls:
         stops.append(kept_back)
-    elif eng._stage_left("S5") <= 0:
-        stops.append("归位这一步的预算份额用完")
+    elif left() <= 0:
+        stops.append(spent_out)
     else:
-        depth, tin, tout = dati.judge_depth(eng.dan, qs, items, draft.get("unsure", []), unread, eng.cfg.nonce)
-        eng._spend("S5", "mid", tin, tout)
+        with eng.charging("S5", floor=keep):
+            judged = _spared(
+                lambda: dati.judge_depth(eng.dan, qs, items, draft.get("unsure", []), unread, eng.cfg.nonce)
+            )()
+        if judged is None:
+            _settle_spared(eng)
+            stops.append(spent_out)
+        else:
+            depth, tin, tout = judged
+            eng._spend("S5", "mid", tin, tout)
     _tick(eng)
     ans = {
         "v": 2,
@@ -806,9 +944,16 @@ def _unread(eng: Engine) -> dict[str, Any]:
 
 def calls_line(eng: Engine) -> str:
     m, lim = eng._meter, eng.cfg.limits
+    if lim.budget_lines:
+        return (
+            f"真做成的模型调用 {m.made} 次（上限 {lim.call_cap}，只数这一样）；"
+            f"失败后重试的 {m.failed} 次，取自上次记录、没有再发的 {m.replayed} 次，这两样不计入上限。"
+        )
+    led = eng._ledger
     return (
-        f"真做成的模型调用 {m.made} 次（上限 {lim.call_cap}，只数这一样）；"
-        f"失败后重试的 {m.failed} 次，取自上次记录、没有再发的 {m.replayed} 次，这两样不计入上限。"
+        f"预算账上花了 {led.spent()}，上限 {int(eng.x['budget_usd_milli'])}（千分之一美元；预算只看这本账）；"
+        f"真做成的模型调用 {m.made} 次，失败后重试的 {m.failed} 次，取自上次记录、没有再发的 {m.replayed} 次，"
+        "调用次数只是读数。"
     )
 
 
@@ -870,7 +1015,11 @@ def export(eng: Engine) -> None:
                     # 墙钟进引擎的两样照实记（15 第 8.3 节）：回退开关开没开、看门狗的总时限（没设记 None）
                     "wall_lines": eng.cfg.limits.wall_lines,
                     "run_limit_s": eng.cfg.limits.run_limit_s,
+                    # 预算的回退开关（15 第 10.2 节）：开了回到原来的三条线，账只记读数
+                    "budget_lines": eng.cfg.limits.budget_lines,
                 },
+                # 预算账的读数（K2b-1）：上限、已花、各用途的份额与已花、被拒的几次、估低了的几次
+                "ledger": eng._ledger.summary(),
                 # 引擎自己数得出的几样。all_answered 只数条数；answered_mechanism 按 cz 2026-11-26 定的判法：
                 # 每问最后的层次（审读为主，引到定义的结论少于 2 条时降一档）都是「答到了做法本身」才算真。
                 "pass": {
