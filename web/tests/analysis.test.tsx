@@ -1,8 +1,8 @@
-// 方案分析界面（docs/design/engine-ui）：纯函数、路由，以及在假后端上回放引擎真跑的产物——列表、详情、第 1、2 次确认、候选方案、待你处理。
+// 方案分析界面（docs/design/engine-ui）：纯函数、路由，以及在假后端上回放引擎真跑的产物——列表、详情、三次确认、候选方案、待你处理。
 import { cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import { hrefOf, parseRoute, type Route } from "../src/app/router";
-import { budgetAdd, decisionLine, emptyG2, essenceFields, g1Block, g1Problems, g2Block, g2FromDecision, g2Problems, plain, stateOf, stepper } from "../src/model/analysis";
+import { budgetAdd, decisionLine, emptyG2, emptyG3, essenceFields, g1Block, g1Problems, g2Block, g2FromDecision, g2Problems, g3Block, g3FromDecision, g3Next, g3Problems, plain, stateOf, stepper } from "../src/model/analysis";
 import { Analyses, Analysis } from "../src/pages/Analyses";
 import { Candidates } from "../src/pages/Candidates";
 import { Inbox } from "../src/pages/Inbox";
@@ -19,6 +19,7 @@ const GAMMA = "p_fixture_gamma_code";
 const BETA = "p_fixture_beta_code";
 const DRY = "p_fixture_delta_code.dry";
 const DELTA_G2 = "p_fixture_delta_code.g2";
+const DELTA_G3 = "p_fixture_delta_code.g3";
 /** 界面上不该出现的内部名词（engine-ui §6 与 E-U4 的禁词）。 */
 const INTERNAL = /闸点|试算|遮蔽视图|火位|新火|定阶|常设留出|火意|功法|异火|炼档|体质|识火|萃意|入位|本火|新生维|A′|B′|A°/;
 /** 页面上给人读的字：折叠的“原文”是引擎的解析格式（关键字原样保留，E-U3），不算在内。 */
@@ -114,6 +115,45 @@ describe("方案分析：纯函数", () => {
     expect(g2FromDecision({ v: 1, gate: "G2", back: ["闸点1"] }).toG1).toBe(true);
   });
 
+  it("第 3 次确认的决定块照引擎 decision.render：交实现线、搁置（带理由）、排除（带理由）、存入资料库、退回、备注一行", () => {
+    const ids = ["C1", "C2", "C3"];
+    // 与 tests/integration/test_analysis_endpoints.py 的 test_ui_gate_3_block_is_what_the_engine_renders 同形
+    expect(g3Block(ids, { ...emptyG3(), fate: { C1: "impl", C2: "hold", C3: "exclude" }, why: { C2: "等 C1 定论后再看", C3: "与 C2 重复" }, library: true, note: "先做 C1" }))
+      .toBe("【决定 v1】闸点 3\n交实现线：C1\n搁置：C2（等 C1 定论后再看）\n排除：C3（与 C2 重复）\n存入资料库：报告\n退回：无\n备注：先做 C1");
+    expect(g3Block(["C1", "C2"], { ...emptyG3(), fate: { C1: "impl", C2: "back" }, why: { C2: "替换对象写错了" } }))
+      .toBe("【决定 v1】闸点 3\n交实现线：C1\n搁置：无\n排除：无\n存入资料库：无\n退回：C2\n备注：重新映射 C2：替换对象写错了");
+    expect(g3Block(ids, { ...emptyG3(), toG2: true, toG2Why: "C2 要再改", library: true, fate: { C1: "impl" }, note: "n" }))
+      .toBe("【决定 v1】闸点 3\n退回：闸点2\n备注：退回第 2 次确认：C2 要再改；n");
+    // 理由里的括号、分号、换行会打断解析：换掉，不多出一行或一个候选
+    const odd = g3Block(["C1", "C2"], { ...emptyG3(), fate: { C1: "hold", C2: "exclude" }, why: { C1: "等（C2）；再看", C2: "重复\n交实现线：C9" } });
+    expect(odd.split("\n")).toHaveLength(6);
+    expect(odd).toContain("搁置：C1（等〔C2〕，再看）");
+  });
+
+  it("第 3 次确认还差什么：每个候选要有去向、交实现线以外要写理由、挂起的不能交实现线；已提交的决定照原样回到卡片上；接下来按集成顺序排队", () => {
+    expect(g3Problems(["C1", "C2"], emptyG3())).toEqual(["C1 还没有决定", "C2 还没有决定"]);
+    expect(g3Problems(["C1", "C2", "C3"], { ...emptyG3(), fate: { C1: "hold", C2: "exclude", C3: "back" } })).toEqual(["C1 的搁置理由没写", "C2 的排除理由没写", "C3 的重新映射理由没写"]);
+    expect(g3Problems(["C1"], { ...emptyG3(), fate: { C1: "impl" } }, { C1: "模块槽占用，排队" })).toEqual(["C1 在挂起（模块槽占用，排队），不能直接交实现线：请搁置、排除或重新映射"]);
+    expect(g3Problems(["C1"], { ...emptyG3(), toG2: true })).toEqual(["退回第 2 次确认的理由没写"]);
+    expect(g3Problems(["C1"], { ...emptyG3(), toG2: true, toG2Why: "再改" })).toEqual([]);
+    const back = g3FromDecision({ v: 1, gate: "G3", to_implementation: ["C2", "C1"], hold: [{ candidate: "C3", why: "等 C2" }], library_import: true, back: [], note: "n" });
+    expect(back.fate).toEqual({ C2: "impl", C1: "impl", C3: "hold" });
+    expect(back.why).toEqual({ C3: "等 C2" });
+    expect(back.library).toBe(true);
+    expect(g3FromDecision({ v: 1, gate: "G3", back: ["闸点2"] }).toG2).toBe(true);
+    const order = [{ candidate: "C1", position: 2 }, { candidate: "C2", position: 1 }, { candidate: "C3", position: 3, waits_for: ["C2"] }];
+    expect(g3Next(back, order)).toEqual([
+      { candidate: "C2", fate: "impl", state: "等实现线导入" },
+      { candidate: "C1", fate: "impl", state: "排队：等前一个定论" },
+      { candidate: "C3", fate: "hold", state: "挂起：等 C2 定论后再看映射" },
+    ]);
+    expect(g3Next({ ...emptyG3(), fate: { C3: "hold", C2: "exclude" } }, order)).toEqual([
+      { candidate: "C3", fate: "hold", state: "搁置：候选方案里的状态不变" },
+      { candidate: "C2", fate: "exclude", state: "候选方案里记为已排除" },
+    ]);
+    expect(g3Next({ ...emptyG3(), toG2: true }, order)).toEqual([]);
+  });
+
   it("路由：能力配置下的方案分析与候选方案", () => {
     const rs: Route[] = [{ page: "analyses" }, { page: "analysis", run: DELTA, tab: "now" }, { page: "analysis", run: DELTA, tab: "files" }, { page: "candidates" }, { page: "candidates", id: "Y-002" }];
     for (const r of rs) {
@@ -126,14 +166,15 @@ describe("方案分析：纯函数", () => {
 });
 
 describe("方案分析：页面（假后端回放引擎在验收夹具上真跑的产物）", () => {
-  it("列表：六次分析（每种停法一次，第 2 次确认有一个候选与三个候选两次），在等你的标琥珀并汇总在顶上", async () => {
+  it("列表：七次分析（每种停法一次，第 2、3 次确认各有一个候选与三个候选两次），在等你的标琥珀并汇总在顶上", async () => {
     const r = rig();
     const { container } = renderWith(r, <Analyses />);
-    await waitFor(() => expect(container.querySelectorAll("[data-an-run]")).toHaveLength(6));
+    await waitFor(() => expect(container.querySelectorAll("[data-an-run]")).toHaveLength(7));
     expect($(container, `[data-an-run="${GAMMA}"]`)!.textContent).toContain("第 3 次");
     expect($(container, `[data-an-run="${BETA}"]`)!.textContent).toContain("已交接");
     expect($(container, `[data-an-run="${DRY}"]`)!.textContent).toMatch(/预评估.*报告已出/);
-    expect($(container, "[data-an-waiting]")!.textContent).toContain("4 个分析在等你");
+    expect($(container, "[data-an-waiting]")!.textContent).toContain("5 个分析在等你");
+    expect($(container, `[data-an-run="${DELTA_G3}"]`)!.textContent).toContain("第 3 次");
     expect($(container, `[data-an-run="${DELTA}"]`)!.textContent).toMatch(/只借思路.*3 个候选/);
     expect($(container, `[data-an-run="${ALPHA}"]`)!.textContent).toContain("第 2 次");
     expect($(container, '[data-cap-tab="analyses"]')!.getAttribute("aria-selected")).toBe("true");
@@ -317,12 +358,12 @@ describe("方案分析：页面（假后端回放引擎在验收夹具上真跑�
     expect($(container, "[data-an-need]")!.textContent).toContain("C2 提炼不出");
   });
 
-  it("第 3 次确认先只读：集成顺序、每个候选的映射、预登记的指标与实现步骤；提交被拒", async () => {
+  it("第 3 次确认（一个候选不出切换）：集成顺序、映射、预登记的指标与实现步骤；交实现线、存进资料库，提交后显示接下来", async () => {
     const r = rig();
     const { container } = renderWith(r, <Analysis run={GAMMA} tab="now" />);
     await waitFor(() => expect($(container, '[data-an-placement="C1"]')).not.toBeNull());
     const page = $(container, '[data-an-gate="G3"]')!;
-    expect(page.textContent).toContain("后续一期");
+    expect(container.querySelector("[data-an-g3-tab]")).toBeNull();
     expect($(container, "[data-an-order]")!.textContent).toMatch(/C1.*P = /);
     const card = $(container, '[data-an-placement="C1"]')!;
     expect(card.textContent).toMatch(/模块槽 · .*内核不改.*难度 \d/);
@@ -330,10 +371,22 @@ describe("方案分析：页面（假后端回放引擎在验收夹具上真跑�
     expect(card.textContent).toMatch(/基线保障|新增/);
     expect($(card, "[data-an-steps]")!.textContent).toContain("验收：");
     expect($(container, "[data-an-decided]")!.textContent).toMatch(/第 1 次确认.*选 C1.*第 2 次确认.*确认 C1/);
-    expect(container.querySelector('[data-action="an-submit"]')).toBeNull();
-    expect(page.textContent).not.toMatch(INTERNAL);
+    expect(readable(page)).not.toMatch(INTERNAL);
     expect($(container, '[data-an-step="G3"]')!.className).toContain("wait");
-    await expect(r.api.analysisDecide(GAMMA, { block: "【决定 v1】闸点 3\n交实现线：C1", deliver_seq: 5 })).rejects.toMatchObject({ code: "not_yet" });
+    expect($(container, "[data-an-problems]")!.textContent).toBe("还差：C1 还没有决定");
+    fireEvent.click($(container, '[data-an-fate="C1"] [data-field="an-fate-impl"]')!);
+    fireEvent.click($(container, '[data-field="an-library"]')!);
+    expect($(container, "[data-an-g3-sum]")!.textContent).toBe("第 3 次确认 · 交实现线 1 个；报告存入资料库");
+    expect($(container, "[data-an-block]")!.textContent).toBe("【决定 v1】闸点 3\n交实现线：C1\n搁置：无\n排除：无\n存入资料库：报告\n退回：无");
+    expect($(container, '[data-field="an-add"]')).toBeNull(); // 不重新映射就不再调用模型，不给追加预算
+    expect($(container, '[data-action="an-submit"]')!.textContent).toBe("确认，生成交接");
+    fireEvent.click($(container, '[data-action="an-submit"]')!);
+    await waitFor(() => expect($(container, "[data-an-submitted]")).not.toBeNull());
+    expect($(container, "[data-an-submitted]")!.textContent).toContain("第 3 次确认已提交");
+    expect($(container, "[data-an-next]")!.textContent).toMatch(/C1.*交实现线.*等实现线导入.*存进资料库/);
+    expect(($(container, '[data-an-fate="C1"]') as HTMLFieldSetElement).disabled).toBe(true);
+    const d = await r.api.analysis(GAMMA);
+    expect(d.submitted[0].decision).toMatchObject({ gate: "G3", to_implementation: ["C1"], library_import: true });
     cleanup();
     const rep = renderWith(r, <Analysis run={GAMMA} tab="report" />);
     await waitFor(() => expect(rep.container.querySelectorAll("[data-an-report]")).toHaveLength(3));
@@ -343,7 +396,90 @@ describe("方案分析：页面（假后端回放引擎在验收夹具上真跑�
     await waitFor(() => expect($(p.container, '[data-an-unit="ruwei:C1"]')).not.toBeNull());
     expect($(p.container, '[data-an-unit="ruwei:C1"]')!.textContent).toContain("映射 C1");
     expect($(p.container, '[data-an-proc="G2:3"]')!.textContent).toContain("确认 C1");
-    expect($(p.container, '[data-an-proc="G3:5"]')!.textContent).toContain("等你确认");
+    expect($(p.container, '[data-an-proc="G3:5"]')!.textContent).toContain("已提交，等分析接着做");
+  });
+
+  it("第 3 次确认：三个候选切换着看，逐个交实现线、搁置（理由必填）；接下来按集成顺序排队，等着的那个记为挂起", async () => {
+    const r = rig();
+    const { container } = renderWith(r, <Analysis run={DELTA_G3} tab="now" />);
+    await waitFor(() => expect(container.querySelectorAll("[data-an-g3-tab]")).toHaveLength(3));
+    const page = $(container, '[data-an-gate="G3"]')!;
+    expect(readable(page)).not.toMatch(INTERNAL);
+    expect($(container, "[data-an-order]")!.textContent).toMatch(/C3.*等 C2 定论/);
+    expect($(container, "[data-an-problems]")!.textContent).toContain("C1 还没有决定；C2 还没有决定；C3 还没有决定");
+    fireEvent.click($(container, '[data-an-fate="C1"] [data-field="an-fate-impl"]')!);
+    fireEvent.click($(container, '[data-an-g3-tab="C2"]')!);
+    expect($(container, '[data-an-placement="C2"]')).not.toBeNull();
+    fireEvent.click($(container, '[data-an-fate="C2"] [data-field="an-fate-impl"]')!);
+    fireEvent.click($(container, '[data-an-g3-tab="C3"]')!);
+    fireEvent.click($(container, '[data-an-fate="C3"] [data-field="an-fate-hold"]')!);
+    expect($(container, "[data-an-problems]")!.textContent).toBe("还差：C3 的搁置理由没写");
+    fireEvent.change($(container, '[data-an-why="C3"] input')!, { target: { value: "等 C2 定论后再看" } });
+    expect($(container, '[data-an-g3-tab="C1"]')!.getAttribute("data-fate")).toBe("impl");
+    expect($(container, "[data-an-g3-sum]")!.textContent).toBe("第 3 次确认 · 交实现线 2 个，搁置 1 个");
+    expect($(container, "[data-an-block]")!.textContent).toBe("【决定 v1】闸点 3\n交实现线：C1，C2\n搁置：C3（等 C2 定论后再看）\n排除：无\n存入资料库：无\n退回：无");
+    expect($(container, "[data-an-problems]")).toBeNull();
+    fireEvent.click($(container, '[data-action="an-submit"]')!);
+    await waitFor(() => expect($(container, "[data-an-next]")).not.toBeNull());
+    expect([...container.querySelectorAll("[data-an-next] li")].map((x) => x.textContent)).toEqual([
+      "C1 证据自动关联 交实现线等实现线导入",
+      "C2 阶段证据确认 交实现线排队：等前一个定论",
+      "C3 带锚压缩 搁置挂起：等 C2 定论后再看映射",
+    ]);
+    // 提交后卡片照原样只读，搁置理由照样能看
+    expect($(container, "[data-an-why-done]")!.textContent).toContain("等 C2 定论后再看");
+    const d = await r.api.analysis(DELTA_G3);
+    expect(d.submitted[0].decision.hold).toEqual([{ candidate: "C3", why: "等 C2 定论后再看" }]);
+  });
+
+  it("第 3 次确认：重新映射给追加预算、提示其余决定不保留；整个退回第 2 次确认时不逐个定、不存报告；提交端拒绝的几种块", async () => {
+    const r = rig();
+    const { container } = renderWith(r, <Analysis run={DELTA_G3} tab="now" />);
+    await waitFor(() => expect($(container, '[data-an-g3-tab="C2"]')).not.toBeNull());
+    fireEvent.click($(container, '[data-an-fate="C1"] [data-field="an-fate-back"]')!);
+    expect($(container, "[data-an-back-note]")!.textContent).toContain("其它候选的决定不保留");
+    expect($(container, '[data-field="an-add"]')).not.toBeNull();
+    expect($(container, '[data-action="an-submit"]')!.textContent).toBe("重新映射");
+    fireEvent.change($(container, '[data-an-why="C1"] input')!, { target: { value: "替换对象写错了" } });
+    fireEvent.click($(container, '[data-field="an-library"]')!);
+    fireEvent.click($(container, '[data-field="an-to-g2"]')!);
+    expect(($(container, '[data-an-fate="C1"]') as HTMLFieldSetElement).disabled).toBe(true);
+    expect(($(container, '[data-field="an-library"]') as HTMLInputElement).disabled).toBe(true);
+    expect($(container, "[data-an-problems]")!.textContent).toContain("退回第 2 次确认的理由没写");
+    fireEvent.change($(container, '[data-field="an-to-g2-why"]')!, { target: { value: "C2 的核心机制要再改" } });
+    expect($(container, "[data-an-block]")!.textContent).toBe("【决定 v1】闸点 3\n退回：闸点2\n备注：退回第 2 次确认：C2 的核心机制要再改");
+    expect($(container, '[data-action="an-submit"]')!.textContent).toBe("退回第 2 次确认");
+    const no = (block: string) => r.api.analysisDecide(DELTA_G3, { block: `【决定 v1】闸点 3\n${block}`, deliver_seq: 5 });
+    await expect(no("交实现线：C1，C2")).rejects.toMatchObject({ code: "undecided" });
+    await expect(no("退回：闸点1")).rejects.toMatchObject({ code: "bad_back" });
+    await expect(no("存入资料库：报告\n退回：闸点2")).rejects.toMatchObject({ code: "back_alone" });
+    await expect(no("交实现线：C1，C2，C3\n搁置：C3")).rejects.toMatchObject({ code: "two_ways" });
+    await expect(no("交实现线：C1，C2\n排除：C3")).rejects.toMatchObject({ code: "unparsed" });
+    await expect(no("交实现线：C1，C2，C9")).rejects.toMatchObject({ code: "unknown_candidate" });
+    fireEvent.click($(container, '[data-action="an-submit"]')!);
+    await waitFor(() => expect($(container, "[data-an-submitted]")).not.toBeNull());
+    expect($(container, "[data-an-next]")).toBeNull();
+  });
+
+  it("第 3 次确认：集成顺序里挂起的候选标出原因、不能交实现线；选搁置时理由先填上挂起的原因", async () => {
+    const r = rig();
+    const patched: typeof fetch = async (input, init) => {
+      const res = await r.fetch(input, init);
+      if (!decodeURIComponent(String(input)).endsWith(`/v1/analyses/${DELTA_G3}`)) return res;
+      const d = (await res.json()) as AnalysisDetail;
+      d.order = { order: d.order!.order.filter((o) => o.candidate !== "C3"), held: [{ candidate: "C3", why: "slot_locked" }] };
+      return new Response(JSON.stringify(d), { status: 200 });
+    };
+    const cfg = { ...r.cfg, fetch: patched };
+    const { container } = renderWith({ ...r, cfg, api: createApi(cfg) }, <Analysis run={DELTA_G3} tab="now" />);
+    await waitFor(() => expect($(container, '[data-an-g3-tab="C3"]')).not.toBeNull());
+    expect($(container, '[data-an-g3-tab="C3"]')!.textContent).toContain("挂起");
+    fireEvent.click($(container, '[data-an-g3-tab="C3"]')!);
+    expect($(container, "[data-an-held]")!.textContent).toContain("模块槽占用，排队");
+    expect(($(container, '[data-an-fate="C3"] [data-field="an-fate-impl"]') as HTMLInputElement).disabled).toBe(true);
+    fireEvent.click($(container, '[data-an-fate="C3"] [data-field="an-fate-hold"]')!);
+    expect(($(container, '[data-an-why="C3"] input') as HTMLInputElement).value).toBe("模块槽占用，排队");
+    expect($(container, "[data-an-problems]")!.textContent).toBe("还差：C1 还没有决定；C2 还没有决定"); // 挂起原因已作理由
   });
 
   it("三次确认都过了：交给实现线的、接下来谁做什么、你的三次确认；报告四份", async () => {
@@ -486,7 +622,7 @@ describe("方案分析：页面（假后端回放引擎在验收夹具上真跑�
     const r = rig();
     const { container } = renderWith(r, <Inbox />);
     await waitFor(() => expect($(container, "[data-inbox-analyses]")).not.toBeNull());
-    expect(container.querySelectorAll("[data-inbox-analysis]")).toHaveLength(4);
+    expect(container.querySelectorAll("[data-inbox-analysis]")).toHaveLength(5);
     expect($(container, `[data-inbox-analysis="${DELTA}"]`)!.textContent).toContain("3 个候选做法");
   });
 });

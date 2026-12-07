@@ -1,4 +1,4 @@
-// 方案分析界面（docs/design/engine-ui）：从侧栏进能力配置 › 方案分析，做完第 1、2 次确认；第 3 次确认与之后只读；手机宽度不横向滚动。
+// 方案分析界面（docs/design/engine-ui）：从侧栏进能力配置 › 方案分析，做完三次确认；交接完成与预评估只读；手机宽度不横向滚动。
 import { expect, test } from "@playwright/test";
 
 const TOKEN = "mock-human-token";
@@ -12,7 +12,7 @@ test.beforeEach(async ({ page, request }) => {
 
 test("从侧栏角标进到分析，勾选、排除带理由、改名，提交第 1 次确认", async ({ page }) => {
   await page.goto("/today");
-  await expect(page.locator('[data-nav="evolution"] .ct')).toHaveText(/^4/);
+  await expect(page.locator('[data-nav="evolution"] .ct')).toHaveText(/^5/);
   await page.click('[data-nav="evolution"]');
   await page.click('[data-cap-tab="analyses"]');
   await expect(page).toHaveURL(/\/capability\/analyses$/);
@@ -32,7 +32,7 @@ test("从侧栏角标进到分析，勾选、排除带理由、改名，提交�
   await expect(page.locator('[data-an-proc="G1:1"]')).toContainText("已提交");
   await page.goto("/capability/analyses");
   await expect(page.locator('[data-an-run="p_fixture_delta_code"]')).toHaveAttribute("data-state", "submitted");
-  await expect(page.locator('[data-nav="evolution"] .ct')).toHaveText(/^3/);
+  await expect(page.locator('[data-nav="evolution"] .ct')).toHaveText(/^4/);
 });
 
 test("第 2 次确认：切换三个候选，改一句、确认、退回、放弃，提交后卡片只读", async ({ page }) => {
@@ -59,10 +59,31 @@ test("第 2 次确认：切换三个候选，改一句、确认、退回、放�
   await expect(page.locator('[data-an-run="p_fixture_delta_code.g2"]')).toHaveAttribute("data-state", "submitted");
 });
 
+test("第 3 次确认：切换三个候选，交实现线、搁置带理由、存进资料库，提交后显示接下来", async ({ page }) => {
+  await page.goto("/capability/analyses/p_fixture_delta_code.g3");
+  await expect(page.locator("[data-an-g3-tab]")).toHaveCount(3);
+  await page.click('[data-an-fate="C1"] label:has([data-field="an-fate-impl"])');
+  await page.click('[data-an-g3-tab="C2"]');
+  await page.click('[data-an-fate="C2"] label:has([data-field="an-fate-impl"])');
+  await page.click('[data-an-g3-tab="C3"]');
+  await page.click('[data-an-fate="C3"] label:has([data-field="an-fate-hold"])');
+  await page.fill('[data-an-why="C3"] input', "等 C2 定论后再看");
+  await page.click('[data-field="an-library"]');
+  await page.click(".an-raw summary");
+  await expect(page.locator("[data-an-block]")).toHaveText("【决定 v1】闸点 3\n交实现线：C1，C2\n搁置：C3（等 C2 定论后再看）\n排除：无\n存入资料库：报告\n退回：无");
+  await page.click('[data-action="an-submit"]');
+  await expect(page.locator("[data-an-submitted]")).toContainText("第 3 次确认已提交");
+  await expect(page.locator("[data-an-next] li")).toHaveCount(3);
+  await expect(page.locator("[data-an-next] li").first()).toContainText("等实现线导入");
+  await expect(page.locator('[data-an-fate="C3"] [data-field="an-fate-hold"]')).toBeDisabled();
+  await page.goto("/capability/analyses");
+  await expect(page.locator('[data-an-run="p_fixture_delta_code.g3"]')).toHaveAttribute("data-state", "submitted");
+});
+
 // 只量页面内容区（外壳顶栏在手机宽度下的令牌框另有其事）；宽表在自己的横向滚动框里，不算
 test("手机宽度：分析详情与候选方案的内容不超出屏宽", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
-  for (const path of ["/capability/analyses", "/capability/analyses/p_fixture_delta_code", "/capability/analyses/p_fixture_delta_code.g2", "/capability/analyses/p_fixture_gamma_code", "/capability/analyses/p_fixture_beta_code", "/capability/analyses/p_fixture_delta_code.dry", "/capability/candidates"]) {
+  for (const path of ["/capability/analyses", "/capability/analyses/p_fixture_delta_code", "/capability/analyses/p_fixture_delta_code.g2", "/capability/analyses/p_fixture_delta_code.g3", "/capability/analyses/p_fixture_gamma_code", "/capability/analyses/p_fixture_beta_code", "/capability/analyses/p_fixture_delta_code.dry", "/capability/candidates"]) {
     await page.goto(path);
     await expect(page.locator(".shell-status")).toContainText("已连接");
     await page.waitForTimeout(300);
@@ -74,13 +95,13 @@ test("手机宽度：分析详情与候选方案的内容不超出屏宽", async
   }
 });
 
-test("后面几种停法只读：停在第 3 次确认、交接完成、预评估走完（地址带点号也能直达）", async ({ page }) => {
+test("第 3 次确认的映射卡、交接完成、预评估走完（地址带点号也能直达）", async ({ page }) => {
   await page.goto("/capability/analyses");
-  await expect(page.locator("[data-an-run]")).toHaveCount(6);
+  await expect(page.locator("[data-an-run]")).toHaveCount(7);
   await page.click('[data-an-run="p_fixture_gamma_code"] .an-name a');
-  await expect(page.locator('[data-an-gate="G3"]')).toContainText("第 3 次确认：映射与集成顺序");
+  await expect(page.locator('[data-an-gate="G3"] [data-an-order]')).toContainText("集成顺序");
   await expect(page.locator('[data-an-placement="C1"] .an-dtbl tbody tr').first()).toBeVisible();
-  await expect(page.locator('[data-action="an-submit"]')).toHaveCount(0);
+  await expect(page.locator('[data-action="an-submit"]')).toBeDisabled();
   await page.click("[data-an-steps] summary");
   await expect(page.locator("[data-an-steps] ol li").first()).toContainText("验收：");
   await page.click('[data-an-tab="report"]');
