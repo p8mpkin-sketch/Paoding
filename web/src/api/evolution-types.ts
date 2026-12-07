@@ -20,7 +20,18 @@ export type EvoHistory = { jie: number; change: string; dossier?: string; replac
 export type EvoRevision = { fire: string; from: string | null; change: string };
 export type EvoVersion = EvoStats & { jie: number; digest: string | null; current: boolean; repinned?: boolean };
 
-export type EvoReading = { dim: string; kind: string; dir?: string; B?: number; A1?: number; F?: number; gate?: number; verdict?: string };
+/** 成对比较的四格计数：同一道题两边各跑一次，都过、只有前者过、只有后者过、都没过（03 §3.1）。 */
+export type EvoCells = { both: number; first: number; second: number; neither: number };
+export type EvoPair = "F:A0" | "F:B" | "F:A1" | "B:B1";
+/** 一维读数：五条臂（基线、基线复跑、外部方案移植、融合方案、原方案）、门槛、噪声底与样本量、判、对原方案的一格。
+ * 旧的集成记录里臂上可能是一句话而不是数。吸收目标维只有成对计数（pairs），不收任何一条臂自己报的数。 */
+export type EvoReading = {
+  dim: string; kind: string; dir?: string;
+  B?: number | string; B1?: number | string; A1?: number | string; F?: number | string; A0?: number | string;
+  gate?: number | string; m?: number; n?: number; verdict?: string; yuanxing?: string; target?: boolean;
+  pairs?: Partial<Record<EvoPair, EvoCells>>;
+};
+export type EvoGateState = "passed" | "unjudged" | "failed";
 export type EvoDossier = {
   dossier: string;
   name: string;
@@ -34,7 +45,12 @@ export type EvoDossier = {
   measure_lines_changed?: number | null;
   origin?: string | null;
   gate_mark?: string | null;
+  /** 原方案对照（原形门）：状态与理由；还没出读数的、划线之前的是 null。 */
+  gate?: { state: EvoGateState; why: string[] } | null;
+  /** 试火记录在集成记录里的那一笔：原件留在跑试火的电脑上，这里只有哈希、题次数、花费与金丝雀。 */
+  trial?: { hash?: string; plan_hash?: string; items?: number; cost_usd_milli?: number; canaries?: { bench: string | null; records: number } } | null;
   outcome_proposed: EvoOutcome | null;
+  outcome_why?: string[];
   jie_proposed: number | null;
   verdict: { by: string; date: string; outcome: EvoOutcome; jie?: number; conditions?: string[]; basis?: string; system?: EvoOutcome; installed?: string; mark?: string } | null;
   reverts: { by?: string; date?: string; why?: string; back_to?: string }[];

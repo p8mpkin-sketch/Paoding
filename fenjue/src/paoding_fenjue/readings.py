@@ -15,6 +15,9 @@ from typing import Any
 from .shapes import archived_digests, at, current, fire_at, for_problem, gongfa, stamp_of
 
 MARKS = {"unjudged": "原形门未判", "failed": "原形门未过"}  # 两个记号公开显示（现行设计 4.4）；过了门的不挂
+GATE_STATES = ("passed", "unjudged", "failed")
+# 一维读数里给读的一侧看的栏：五条臂、门槛、噪声底与样本量、判、对原形的一格、是不是吸收目标维（03 §3）
+READING_KEYS = ("dim", "kind", "dir", "B", "B1", "A1", "F", "A0", "gate", "m", "n", "verdict", "yuanxing", "target")
 OUTCOMES = ("huolian", "helian", "buji", "binghuo", "fanshi")  # 火莲、合炼、不及原形、并火、反噬（03 §3）
 DONE = ("solved", "accepted", "delivered")  # 做成：本地或外部判定通过、人工验收、开放道交付
 
@@ -52,7 +55,12 @@ def _dossier_row(d: Mapping[str, Any]) -> dict[str, Any]:
         "origin": d.get("origin"),  # 出身：自炼、手工、修订；没登记的是 None
         # 原形门的记号：未判、未过；判过了的、还没出读数的、不归门管的炼档是 None
         "gate_mark": MARKS.get(str((d.get("yuanxing_gate") or {}).get("state"))),
+        # 原形门本身：状态与理由（判过了的也给，界面写“已过”）；还没出读数的是 None
+        "gate": _gate(d),
+        # 试火记录在炼档里的那一笔：原件留在跑试火的电脑上（异议 2 甲），这里只有哈希、题次数、花费与金丝雀
+        "trial": _trial(d),
         "outcome_proposed": d.get("outcome_proposed"),
+        "outcome_why": [str(w) for w in d.get("outcome_why") or []],
         "jie_proposed": d.get("jie_proposed"),
         "verdict": (
             {
@@ -64,11 +72,34 @@ def _dossier_row(d: Mapping[str, Any]) -> dict[str, Any]:
             else None
         ),
         "reverts": [dict(r) for r in d.get("reverts") or []],
-        "readings": [
-            {k: r[k] for k in ("dim", "kind", "dir", "B", "A1", "F", "gate", "verdict") if k in r}
-            for r in d.get("readings") or []
-        ],
+        "readings": [_reading(r) for r in d.get("readings") or []],
     }
+
+
+def _gate(d: Mapping[str, Any]) -> dict[str, Any] | None:
+    g = d.get("yuanxing_gate")
+    if not isinstance(g, dict) or g.get("state") not in GATE_STATES:
+        return None
+    return {"state": g["state"], "why": [str(w) for w in g.get("why") or []]}
+
+
+def _trial(d: Mapping[str, Any]) -> dict[str, Any] | None:
+    tr = d.get("trial_record")
+    if not isinstance(tr, dict):
+        return None
+    out = {k: tr[k] for k in ("hash", "plan_hash", "items", "cost_usd_milli") if k in tr}
+    c = tr.get("canaries")
+    if isinstance(c, dict):
+        out["canaries"] = {"bench": c.get("bench"), "records": len(c.get("records") or [])}
+    return out
+
+
+def _reading(r: Mapping[str, Any]) -> dict[str, Any]:
+    out = {k: r[k] for k in READING_KEYS if k in r}
+    pairs = r.get("pairs")
+    if isinstance(pairs, dict):  # 吸收目标维只有成对比较的四格计数（03 §3.1）
+        out["pairs"] = {p: dict(c) for p, c in pairs.items() if isinstance(c, dict)}
+    return out
 
 
 def _archive(live_digest: str) -> list[dict[str, Any]]:

@@ -134,6 +134,18 @@
 .ev-name[aria-expanded="true"]::after { content: " ▾"; }
 .ev-more > td { background: var(--paper-2); }
 .ev-more table { margin: 4px 0 6px; }
+.ev-more-body { display: grid; gap: 12px; padding: 6px 0 10px; min-width: 0; }
+.ev-more-body section { min-width: 0; }
+.ev-more-body h4 { margin: 0 0 4px; font-size: var(--fs-sm); font-weight: 600; overflow-wrap: anywhere; }
+.ev-more-body h4 .t2 { font-weight: 400; }
+.ev-more-body p { margin: 2px 0; overflow-wrap: anywhere; }
+.ev-why { margin: 4px 0 0; padding-left: 18px; font-size: var(--fs-sm); color: var(--ink-2); overflow-wrap: anywhere; }
+/* 原方案对照的记号：未判中性灰、未过琥珀、已过青（只在详情里出现） */
+.ev-mark { display: inline-block; padding: 0 6px; border: 1px solid var(--rule-2); border-radius: 3px; font-size: var(--fs-xs); font-weight: 400; line-height: 18px; color: var(--ink-2); white-space: nowrap; vertical-align: 1px; }
+.ev-mark.wait { border-color: var(--zhe); color: var(--zhe); background: var(--zhe-soft); }
+.ev-mark.bad { border-color: var(--zhu-line); color: var(--zhu-ink); background: var(--zhu-soft); }
+.ev-mark.ok { border-color: var(--qing); color: var(--qing); background: var(--qing-soft); }
+.ev-legend h4 + dl + h4 { margin-top: 12px; }
 tr.ev-revert td { color: var(--ink-2); }
 .ev-rev { margin: 4px 0 0; padding-left: 18px; font-size: var(--fs-sm); color: var(--ink-2); }
 .ev-legend { min-width: 0; }
