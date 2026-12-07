@@ -132,16 +132,18 @@ def test_write_keeps_labels_of_the_same_site(tmp_path):
 
 
 def test_committed_listing_matches_the_engine_now():
-    """提交的清单：现在的引擎逐处对得上（一处不多、一处不少），每处都标了合规的用途与说明。"""
+    """提交的清单：现在的引擎一处不多；少的只许是预先列进来、等 K2a 加的看门狗那一处。每处都标了合规的用途与说明。"""
     base = read_json(BASELINE)
     assert base["rule"] == qiangzhong.RULE
     bad, notes = qiangzhong.check(qiangzhong.scan(), base)
-    assert bad == [] and notes == []
+    ahead = [s for s in base["sites"] if s["note"].startswith("K2a 加")]
+    assert [(s["where"], s["purpose"]) for s in ahead] == [("watchdog", "看门狗")]
+    assert bad == [] and all("watchdog" in n for n in notes) and len(notes) <= 1
     assert all(s["purpose"] in qiangzhong.PURPOSES and s["note"] for s in base["sites"])
 
 
 def test_committed_listing_names_the_two_wall_clock_lines_as_truncation():
-    """按墙钟截断内容的，现在只有 15 第 8.2 节说的那两条；第 2 步（K2a）去掉它们之后，这里该是零处。"""
+    """按墙钟截断内容的，现在只有 15 第 8.2 节说的那两条。K2a 之后它们只在回退开关后面；撤开关时这里该是零处。"""
     base = read_json(BASELINE)
     cut = sorted((s["file"].rsplit("/", 1)[-1], s["where"]) for s in base["sites"] if s["purpose"] == "截断")
     assert cut == [("qled.py", "answer_phase.run_round"), ("qled.py", "read_phase")]

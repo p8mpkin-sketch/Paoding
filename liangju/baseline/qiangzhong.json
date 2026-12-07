@@ -154,6 +154,14 @@
    "where": "tick"
   },
   {
+   "file": "fenjue/src/paoding_fenjue/engine/qled.py",
+   "n": 1,
+   "note": "K2a 加（先列进清单）：整次运行的总时限 run_limit_s，每次模型调用之前看一眼；到点记「未完成（超时）」，不交付截短的内容",
+   "purpose": "看门狗",
+   "what": "_elapsed()",
+   "where": "watchdog"
+  },
+  {
    "file": "fenjue/src/paoding_fenjue/engine/run.py",
    "n": 1,
    "note": "引擎配置注入的时钟；用途看 qled._elapsed",
