@@ -49,6 +49,8 @@ class SinanConfig:
     order_by_gain: bool = True  # explore 之间按 expected_gain 从高到低（估值类字段，只读）
     wait_for_judges: bool = True  # 判定未决时不开新任务：让下一轮 Reason 看到裁决后的图
     thin_bootstrap: bool = True  # Bootstrap 先瘦：预留不超过 bootstrap_share × cap
+    # 故障退避用的钟（单调秒数）。司南自己不读时钟：组装根给 time.monotonic，测试给可拨的钟；不给就不退避
+    clock: Callable[[], float] | None = None
 
 
 class Sinan:
@@ -60,6 +62,7 @@ class Sinan:
         self._pool: ThreadPoolExecutor | None = None  # 用到时才建：只读的用法（pick）不起线程
         self._flying: dict[Future, dict] = {}  # 在途会话：{"pid", "item", "lease"}
         self._lock = threading.Lock()
+        self._backoff: dict[str, dict] = {}  # 题 → {"n": 接连第几次, "at": 钟上可以再派的时刻, "why": 最近一次的原因}
 
     # ---------- 在途 ----------
 
@@ -103,6 +106,12 @@ class Sinan:
             tasks = [w for w in tasks if w["kind"] != "explore"]
         if self._verify_room(st, pid) <= 0:  # 验证份额花完了：交付照常等人看，只是不复核
             tasks = [w for w in tasks if w["kind"] != "verify"]
+        # 故障退避只挡求解会话（cz 2026-12-02）：solve 在退避时把它从候选里拿掉、照常挑别的，都不剩才等
+        bo = self.backoff(pid) if any(w["kind"] == "solve" for w in tasks) else None
+        if bo is not None and bo["in_s"] > 0:
+            tasks = [w for w in tasks if w["kind"] != "solve"]
+            if not tasks:
+                return {"wait": "backoff", **bo}
         if not tasks:
             if judging:
                 return {"wait": "judge"}
@@ -220,8 +229,13 @@ class Sinan:
         self.history.extend(out)
         return out
 
+    def _done(self, info: dict, fut: Future) -> dict:
+        r = self._record(info, fut)
+        self._tally(info["pid"], r)
+        return r
+
     @staticmethod
-    def _done(info: dict, fut: Future) -> dict:
+    def _record(info: dict, fut: Future) -> dict:
         err = fut.exception()
         if err is not None:
             return {
@@ -232,12 +246,65 @@ class Sinan:
                 "detail": f"{type(err).__name__}: {err}",
             }
         rec = fut.result()
-        return {
+        out = {
             "did": info["item"],
             "lease": info["lease"],
             "status": rec.status,
             "outcome": (rec.release or {}).get("outcome"),
         }
+        calls = getattr(rec, "tool_calls", None)  # 别的 SessionPort 实现可以不报；不报即不知道
+        if calls is not None:
+            out["tool_calls"] = calls
+        if (rec.release or {}).get("why"):
+            out["detail"] = rec.release["why"]
+        return out
+
+    # ---------- 故障退避（h2.sinan@3） ----------
+
+    def _tally(self, pid: str, r: dict) -> None:
+        """一个会话收回之后记账：求解会话一次工具调用都没有就以故障或“什么都没做”结束，接连的次数加一、往后推
+        下次可派的时刻；别的结局（做了事、交付了、求助了）清零。只在开题时钉住的编排带 backoff、做完模型的题上算。"""
+        if r["did"]["kind"] != "solve":
+            return
+        p = self.reader.state["problems"].get(pid)
+        rule = _orch(p).get("backoff") if p is not None and p.get("exec_model") == "continuous" else None
+        if not rule or self.cfg.clock is None:
+            return
+        idle = r.get("tool_calls", 0) == 0  # 收不回记录（线程里抛了异常）的当作一次都没调
+        # 以“什么都没做”正常结束（nothing）而一次工具都没调的同样算（17 §4.3 第 4 条末句）：内核把它看成“正在安排”，
+        # 不退避的话会一个接一个地起空会话
+        failed = r["status"] == "crashed" or r["outcome"] in ("failed", "expired", "nothing")
+        with self._lock:
+            if not (idle and failed):
+                self._backoff.pop(pid, None)
+                return
+            n = self._backoff.get(pid, {}).get("n", 0) + 1
+            wait_s = min(int(rule["cap_s"]), int(rule["base_s"]) * 2 ** (n - 1))
+            why = r.get("detail") or f"会话以 {r['outcome'] or r['status']} 结束，一次工具调用都没有"
+            self._backoff[pid] = {"n": n, "at": self._now() + wait_s, "wait_s": wait_s, "why": why}
+
+    def backoff(self, pid: str) -> dict | None:
+        """这道题此刻是否在退避：{"retry": 下一次是接连第几次重试, "in_s": 还要等几秒, "wait_s": 这一档的间隔,
+        "why": 最近一次的原因}；没在退避 None。任务页顶部“出了故障，正在重试”读这个（17 §4.6），不进事件账。"""
+        with self._lock:
+            b = self._backoff.get(pid)
+            if b is None:
+                return None
+            left = max(0.0, b["at"] - self._now())
+            return {"retry": b["n"], "in_s": round(left, 1), "wait_s": b["wait_s"], "why": b["why"]}
+
+    def retry_now(self, pid: str) -> bool:
+        """人点了“立即重试”：这一次不用等，下一轮就派。接连的次数不清，再失败照旧往上加。没在退避回 False。"""
+        with self._lock:
+            b = self._backoff.get(pid)
+            if b is None:
+                return False
+            b["at"] = self._now()
+            return True
+
+    def _now(self) -> float:
+        assert self.cfg.clock is not None  # 只在给了钟时才有退避记录
+        return self.cfg.clock()
 
     # ---------- 一步（串行：开一个会话并等它跑完） ----------
 

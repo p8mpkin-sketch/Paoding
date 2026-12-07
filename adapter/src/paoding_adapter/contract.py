@@ -18,6 +18,7 @@ from .container import (  # noqa: F401
     ContainerLauncher,
     LaunchError,
     UnixBridge,
+    short_dir,
 )
 from .fakeupstream import FakeUpstream  # noqa: F401
 from .keyring import KeyRing  # noqa: F401
@@ -30,7 +31,8 @@ from .tools import KB_READ_MAX, KB_SEARCH_MAX, KnowledgePort  # noqa: F401
 class SessionPort(Protocol):
     """司南按租约启动会话的入口（§3.4.2）。一次调用 = 一个任务 = 一个租约；返回时租约已释放。
 
-    实现方：SessionRunner。司南只读返回的 SessionRecord.status 与 release，不读 Adapter 的内部状态。"""
+    实现方：SessionRunner。司南只读返回的 SessionRecord.status、release 与 tool_calls（故障退避），
+    不读 Adapter 的内部状态。"""
 
     def run(
         self,

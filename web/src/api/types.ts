@@ -47,6 +47,8 @@ export type ScopeRule = {
   risk: Risk;
   granted?: { seq: number; by: string; request: string };
   revoked?: number;
+  /** 开题时写下的规则出自题面的哪里（体质修炼 006-7）：题面文本里的码位区间 [start, end) 与第几句（从 1 起）；picked 为真是默认不进（引用材料里的、只是参考的）而人勾上的。任务页“开题时即可访问”读它。 */
+  from?: { start: number; end: number; sentence: number; picked?: boolean };
 };
 /** 一句话开题的出处账引用与道别（增量 13）；policy 只在练习道，由图服务从信封抄入。 */
 export type DraftRef = { record: ArtifactId; lane: "practice" | "confirm" | "open"; policy?: { version: number; digest: string } };
@@ -192,6 +194,8 @@ export type HintNode = {
   closed: boolean;
   about: string | null;
   text: Tagged;
+  /** 这句指导答复了哪几条求助（体质修炼 006-5） */
+  answers?: string[];
 };
 export type GraphNode = FactNode | IntentNode;
 export type GroundRef = { id: ArtifactId; class: ArtifactClass; src: string; register: RegisterName; hash: string; size: number };
@@ -264,6 +268,8 @@ export type StatusView = Envelope & {
     gongfa?: Gongfa;
     /** 人改钉的功法（体质修炼 003）；最后一条即此刻生效的 */
     repins?: Repin[];
+    /** 执行模型（体质修炼 006-1）：continuous 即做到做完为止；没有即班次模型 */
+    exec_model?: "continuous";
   };
   goal: {
     statement: Tagged;
@@ -281,6 +287,8 @@ export type StatusView = Envelope & {
     follow_ups?: FollowUp[];
     halted?: { seq: number };
     idle_close_at?: number | null;
+    /** 做完模型的求助（体质修炼 006-5）；有过求助才给 */
+    asks?: Ask[];
   };
   facts: FactNode[];
   intents: IntentNode[];
@@ -289,6 +297,52 @@ export type StatusView = Envelope & {
   requests: JudgeRequestRow[];
   review: boolean;
   closeout: unknown[];
+  /** 做完模型的题此刻的状态（体质修炼 006-4）；关了的题、别的题没有 */
+  run?: RunState;
+};
+/** 做完模型（17 §3.1 的 I-run）：没关的任务任何时刻恰好处在这七种状态之一，由内核从事件账派生。working 在做；scheduling 正在安排；retrying 出了故障、正在重试；asked 智能体停了、在等你；halted 你叫停了；exhausted 预算或时间用完；delivered 已交付。 */
+export type RunState = {
+  state: "working" | "scheduling" | "retrying" | "asked" | "halted" | "exhausted" | "delivered";
+  /** working：在途的求解租约 */
+  lease?: string;
+  /** retrying：最近连续以故障结束的求解租约数 */
+  fails?: number;
+  /** asked：最早一条没答复的、要等的求助 */
+  ask?: string;
+  /** halted：叫停事件的 seq */
+  seq?: number;
+  /** exhausted：到了哪条界限。继续要追加的就是这一条（FollowUpInput）；wall_s 不必追加 */
+  axis?: "usd_milli" | "tokens" | "wall_s";
+  /** delivered：这一轮最后一次交付 */
+  delivery?: string;
+  /** delivered：那次交付的结局 */
+  outcome?: "answered" | "partial" | "blocked";
+  /** 等人批的访问申请数；可以与任何一种状态同时出现，没有时不带 */
+  requests_pending?: number;
+};
+/** 做完模型的题的钟，取视图所在序号的事件时钟（不读本机时间）。用掉的墙钟与哮天犬判到点是同一个函数。 */
+export type RunClock = {
+  /** 这一轮用掉的墙钟（秒）：从开题或最后一次追问起，扣掉要等的求助等人的时段 */
+  wall_used_s: number;
+  /** 题的墙钟上限（秒）；每一轮都是这个数 */
+  wall_cap_s: number;
+  /** 时限的时刻（毫秒）；没有时限、或外部时限还没绑定的题不带 */
+  deadline_at?: number;
+  /** 时限从哪来：local 开题时给的，external 外部平台给的 */
+  deadline_source?: "local" | "external";
+};
+/** 求助（体质修炼 006-5）：不是交付，任务不结束。人用带 answers 的 hint 答复。 */
+export type Ask = {
+  id: string;
+  seq: number;
+  ts: number;
+  lease: string;
+  question: Tagged;
+  tried: Tagged[];
+  needs: Tagged[];
+  /** true：没有别的可做了，停下等；false：问了，接着做别的 */
+  wait: boolean;
+  answered: { hint: string; seq: number } | null;
 };
 export type GroundBrief = { id: ArtifactId; class: ArtifactClass };
 /** 开放道的一次交付（open-lane §3.4）。内核只校验依据真实存在、类别可采信，不校验结论对不对；supported=false 即这条主张没有任何留档支撑。 */
@@ -325,10 +379,34 @@ export type Review = {
   counterexamples: Tagged[];
   summary: Tagged;
 };
-/** 人在交付之后的追问（地图 Q31）：回到求解，带着工作区与上一轮交付。 */
-export type FollowUp = { id: string; seq: number; text: Tagged; after_delivery: string | null };
-/** why：needs_human（待审批的 Intent）、stalled（停滞，target 为题目 id）；开放道另有 delivered、blocked（交付了，等人看）；M1 起还有续期门等。 */
-export type HumanWorkItem = { kind: "human"; target: string; why: string };
+/** 人在交付之后的追问（地图 Q31）：回到求解，带着工作区与上一轮交付。做完模型的题停在预算或时间用完、或叫停而没有交付时也能追问，这时 after_delivery 为空、带 resume。 */
+export type FollowUp = {
+  id: string;
+  seq: number;
+  text: Tagged;
+  after_delivery: string | null;
+  /** 没有交付时的追问（体质修炼 006-3）：从哪一种停继续 */
+  resume?: "exhausted" | "halted";
+};
+/** 追问的提交体（操作 follow_up）。追加按需要：追加之后求解会话能用的余量不低于新上限的 10% 即可，金额与 token 两条轨各看各的；不够即 over_budget，消息里写明受限的是哪一条。 */
+export type FollowUpInput = {
+  text: string;
+  seen: { seq: number };
+  /** 追加的金额（毫美元，正整数）；追加后的题预算受单题硬顶管 */
+  budget_add_usd_milli?: number;
+  /** 追加的 token（个数，正整数）。只用于做完模型、开题时设了 token 上限的题（体质修炼 006-3）；受限的是 token（exhausted 的 axis 为 tokens）时必须附它，只追加金额会被拒。没有单题硬顶 */
+  budget_add_tokens?: number;
+};
+/** why：needs_human（待审批的 Intent）、stalled（停滞，target 为题目 id）；开放道另有 delivered、blocked（交付了，等人看）；M1 起还有续期门等。做完模型的题（体质修炼 006）没有 stalled，另有 exhausted（预算或时间用完）、halted（叫停后没有交付）、asked（求助，target 为求助的 id）。 */
+export type HumanWorkItem = {
+  kind: "human";
+  target: string;
+  why: string;
+  /** why=exhausted：到了哪条界限 */
+  axis?: "usd_milli" | "tokens" | "wall_s";
+  /** why=asked：这条求助标了要等（不答就不再派工） */
+  wait?: true;
+};
 export type WorkItem =
   | { kind: "bootstrap" | "recall" | "solve" }
   | { kind: "reason"; reflect?: boolean }
@@ -363,6 +441,8 @@ export type BudgetResponse = Envelope & {
   review: boolean;
   /** 按会话的花费（地图 Q15）；各行之和等于 spent */
   by_lease?: LeaseCost[];
+  /** 顶部状态条要的钟（体质修炼 006 第十八节）；与状态视图的 run 同在同不在。不放状态视图：那里的摘要随黄金日志冻结（焚决 R1） */
+  run_clock?: RunClock;
 };
 export type ArtifactView = Envelope & {
   id: ArtifactId;
@@ -439,6 +519,8 @@ export type ScopeDecision = {
   via: ("auto" | "approval") | null;
   policy_version: number | null;
   reason: Tagged;
+  /** 人批准时把端口改宽了（体质修炼 006-8）：逐条是批成的地址；没改过不出现 */
+  patterns?: string[];
 };
 export type ScopeDisplay = {
   status: "pending" | "granted" | "denied";
@@ -458,6 +540,10 @@ export type ScopeDisplay = {
   decision: ScopeDecision | null;
   /** 命中只读白名单（地图 Q36）时的白名单戳；没命中不出现 */
   readonly?: { version: number; digest: string };
+  /** 这张卡上人可以把申请的端口改宽成同一台主机的一段端口或整台主机（体质修炼 006-8，grant_scope 的 patterns）；不可以时不出现。 */
+  widen?: boolean;
+  /** 这道题的会话只开到这一档风险（体质修炼 007：班次模型的开放道题是 r1）。风险高于它的规则批了也连不上；没有题级上限的题不出现（严格道随 Intent 的风险，做完模型的题批了就开）。 */
+  ceiling?: Risk;
 };
 /** 续期卡随 M1 落地（真图服务现在返回 not_enabled）；字段形状是 F1 的暂行约定。 */
 export type ExtensionFields = { progress_since_50: string[]; spent_usd_milli: number; cap_usd_milli: number };

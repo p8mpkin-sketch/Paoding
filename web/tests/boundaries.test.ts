@@ -38,7 +38,10 @@ describe("HT-12 请求的去向", () => {
   it("只有 api/client.ts 与 api/stream.ts 发请求；没有别的出网手段", () => {
     expect(offenders(/\bfetch\s*\(/).sort()).toEqual(["src/api/client.ts", "src/api/stream.ts", "src/app/config.ts"]);
     expect(code(join(ROOT, "src/app/config.ts")).match(/fetch\s*\(/g)).toHaveLength(1); // 只是把全局 fetch 交给配置
-    expect(offenders(/XMLHttpRequest|WebSocket|EventSource|sendBeacon|importScripts|\bimport\s*\(/)).toEqual([]);
+    expect(offenders(/XMLHttpRequest|WebSocket|EventSource|sendBeacon|importScripts/)).toEqual([]);
+    // 按需加载只有一处：执行图的画布（连同图库单独成一块，打开“结构”才取）。取的是同源的本地模块，不是外部地址。
+    expect(offenders(/\bimport\s*\(/)).toEqual(["src/ui/ExecGraph.tsx"]);
+    expect(code(join(ROOT, "src/ui/ExecGraph.tsx")).match(/\bimport\s*\([^)]*\)/g)).toEqual(['import("./ExecCanvas")']);
   });
 
   it("请求的路径都在 /v1/ 之下，基址只来自本机配置", () => {
@@ -65,7 +68,7 @@ describe("HT-12 请求的去向", () => {
       "repin"];
     for (const o of HUMAN_OPS) expect(SPEC_HUMAN).toContain(o);
     const seen = { seq: 1, card_hash: "x" };
-    const built: Op[] = [ops.registerInput("h", 1, "t"), ops.hintAdd("t"), ops.hintAdd("t", "f_1"), ops.hintClose("h_1"), ops.approve("i_1", seen), ops.deny("i_1", "r", seen), ops.abandonIntent("i_1"), ops.profileOverride("judge", "none", "r"), ops.closeProblem("r"), ops.extend(seen), ops.budgetAdd(1), ops.grantScope("r_1", seen), ops.grantScope("r_1", seen, ["r2"]), ops.denyScope("r_1", "r", seen), ops.revokeScope(1, "r"), ops.shelve("trash"), ops.rename("x"), ops.pin(true), ops.followUp("x", { seq: 1 }), ops.followUp("x", { seq: 1 }, 500), ops.halt(), ops.repin({ jie: 1, digest: "a" }, "r"), ops.closeWithFeedback("adopted", "r")];
+    const built: Op[] = [ops.registerInput("h", 1, "t"), ops.hintAdd("t"), ops.hintAdd("t", "f_1"), ops.hintClose("h_1"), ops.approve("i_1", seen), ops.deny("i_1", "r", seen), ops.abandonIntent("i_1"), ops.profileOverride("judge", "none", "r"), ops.closeProblem("r"), ops.extend(seen), ops.budgetAdd(1), ops.grantScope("r_1", seen), ops.grantScope("r_1", seen, ["r2"]), ops.denyScope("r_1", "r", seen), ops.revokeScope(1, "r"), ops.shelve("trash"), ops.rename("x"), ops.pin(true), ops.followUp("x", { seq: 1 }), ops.followUp("x", { seq: 1 }, 500), ops.followUp("x", { seq: 1 }, undefined, 2000), ops.halt(), ops.repin({ jie: 1, digest: "a" }, "r"), ops.closeWithFeedback("adopted", "r")];
     for (const o of built) expect(HUMAN_OPS.has(o.op), o.op).toBe(true);
     expect(JSON.stringify(ops.closeProblem("r"))).not.toContain("terminal"); // 终态是派生量
     const r = rig();
@@ -81,8 +84,9 @@ describe("HMI §2 禁令", () => {
   it("不内嵌 reducer：源码里不按事件种类推导图的状态", () => {
     // 认识事件种类的只有时间轴刻度（model/ticks.ts）；别处出现 add_fact、judge_verdict 这类写状态的事件名就是在复刻 reducer
     // 任务页“过程”一栏（ui/TaskLog.tsx）也按事件种类给一句说法：只排版事件体已有的字段，不推导任何状态
-    // 轨迹合并（model/trace.ts）按事件种类把事件归到会话与筛选类别里，同样只排版、不推导图的状态
-    expect(offenders(/["'](add_fact|judge_verdict|request_judge|expire_lease|release)["']/).filter((f) => f !== "src/model/ticks.ts" && f !== "src/api/types.ts" && f !== "src/ui/TaskLog.tsx" && f !== "src/model/trace.ts")).toEqual([]);
+    // 轨迹合并（model/trace.ts）按事件种类把事件归到会话与筛选类别里，同样只排版、不推导图的状态；
+    // 工作记录（model/story.ts）只认“判定结果”这一种事件来挑要点，也只排版
+    expect(offenders(/["'](add_fact|judge_verdict|request_judge|expire_lease|release)["']/).filter((f) => f !== "src/model/ticks.ts" && f !== "src/api/types.ts" && f !== "src/ui/TaskLog.tsx" && f !== "src/model/trace.ts" && f !== "src/model/story.ts")).toEqual([]);
   });
 
   it("视图不读本机时钟与随机数", () => {

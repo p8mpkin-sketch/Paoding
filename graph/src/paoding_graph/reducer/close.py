@@ -169,8 +169,35 @@ def _a_accept(s: State, ev: Event) -> None:
     s["problems"] = {**s["problems"], pid: nxt}
 
 
-def _v_budget_mark(state: State, actor: Actor, pid: str, body: Obj, cfg: Config) -> Ok | Reject:
+def _v_budget_mark(state: State, actor: Actor, pid: str, body: Obj, cfg: Config, ts: int) -> Ok | Reject:
+    if actor["kind"] == "watchdog":
+        return _v_wall_out(state, pid, body, ts)
     return Ok({"mark": body.integer("mark"), "axis": body.text("axis")})
+
+
+WALL_OUT = {"mark": 100, "axis": "wall_s"}
+
+
+def _v_wall_out(state: State, pid: str, body: Obj, ts: int) -> Ok | Reject:
+    """墙钟到点的标记（体质修炼 006-3）：做完模型的题到了墙钟而这一轮没有交付时，哮天犬不关题，记这一条；
+    /work 据此给人一条 exhausted 项。内核按这条事件将得到的 ts 核对墙钟确实用完了（哮天犬的时钟不作数），
+    一轮只记一次。金额与 token 两轨不用标记：余量就在账里。"""
+    p = state["problems"][pid]
+    if p["goal"]["accept"] != "open" or not wk.continuous(state, pid):
+        return Reject("forbidden_op", "到点标记只用于做完模型的题：别的题到点由哮天犬关题")
+    if body.keys() != set(WALL_OUT) or body.integer("mark") != WALL_OUT["mark"] or body.text("axis") != "wall_s":
+        return Reject("schema_error", f"哮天犬的 budget_mark 只有一种：{WALL_OUT}")
+    if "wall_s" not in p["budget"]:
+        return Reject("schema_error", "这道题没有设墙钟")
+    start = wk.open_round(state, pid)
+    if any(d["seq"] > start for d in p.get("deliveries") or []):
+        return Reject("conflict", "这一轮已经交付：交付之后等人的时间不算墙钟")
+    if any(m["seq"] > start for m in p.get("limits") or []):
+        return Reject("conflict", "这一轮已经记过到点")
+    used = wk.wall_used_ms(state, pid, ts)
+    if used < int(p["budget"]["wall_s"]) * 1000:
+        return Reject("schema_error", f"墙钟还没有用完：这一轮用了 {used // 1000} 秒，上限 {p['budget']['wall_s']} 秒")
+    return Ok(dict(WALL_OUT))
 
 
 # ---------- 应用 ----------
@@ -188,6 +215,10 @@ def _a_close_problem(s: State, ev: Event) -> None:
 def _a_budget_mark(s: State, ev: Event) -> None:
     pid = ev["problem_id"]
     p = s["problems"][pid]
+    if ev["actor"]["kind"] == "watchdog":  # 到点标记：另记一栏，不进 marks（那是图服务的 50%、80% 复盘线）
+        hit = {"seq": ev["seq"], "ts": ev["ts"], "axis": ev["body"]["axis"]}
+        s["problems"] = {**s["problems"], pid: {**p, "limits": [*p.get("limits", []), hit]}}
+        return
     marked: Problem = {
         **p,
         "marks": p.get("marks", []) + [ev["body"]["mark"]],

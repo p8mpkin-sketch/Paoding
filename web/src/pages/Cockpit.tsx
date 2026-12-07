@@ -11,6 +11,7 @@ import { shortHash } from "../model/text";
 import { AcceptanceCard } from "../ui/AcceptanceCard";
 import { ApprovalCard } from "../ui/ApprovalCard";
 import { ScopeCard } from "../ui/ScopeCard";
+import { StatedReach } from "../ui/StatedReach";
 import { TerminalBadge } from "../ui/criterion";
 import { ExtensionDialog } from "../ui/ExtensionDialog";
 import { Frontier } from "../ui/Frontier";
@@ -21,17 +22,18 @@ import { Plain, Text } from "../ui/registers";
 import { Timeline } from "../ui/Timeline";
 import { Kbd, btnClass } from "../kit";
 import { MessageSquare } from "lucide-react";
-import { IN_RESULT, Todo, todoKey } from "../ui/Todo";
+import { IN_RESULT, ON_BAR, Todo, todoKey } from "../ui/Todo";
+import { RunBar } from "../ui/RunBar";
 import { flowLive, flowOf, type FlowStep } from "../model/flow";
 import { terminalWord } from "../model/levels";
 import type { ViewModel } from "../model/viewmodel";
 import { FeedbackButtons, HaltButton, TaskDock } from "../ui/TaskActions";
 import { TaskFiles } from "../ui/TaskLog";
+import { TaskStory } from "../ui/TaskStory";
 import { TaskTrace, TraceSummary, useTrace } from "../ui/TaskTrace";
 import { ExecGraph } from "../ui/ExecGraph";
 import type { Filter } from "../model/trace";
 import { TaskRail } from "../ui/TaskRail";
-import { SessionActivity } from "../ui/SessionActivity";
 import { TaskResult } from "../ui/TaskResult";
 import { Boundary } from "../ui/Boundary";
 
@@ -87,15 +89,16 @@ function CockpitView({ session, pid, asOf, node }: { session: ProblemSession; pi
   const [sheet, setSheet] = useState<Sheet>(null);
   const [tab, setTab] = useState<Tab | null>(node ? "struct" : null);
   // 开放道的会话活动面板：默认跟着在途（没有就最近）的求解会话；右栏“看活动”可以换一个看
-  const [pickLease, setPickLease] = useState<string | null>(null);
-  const [actOpen, setActOpen] = useState<boolean | null>(null); // null：按有没有在途的求解会话自动展开
-  const actRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const tabsRef = useRef<HTMLDivElement>(null);
   // 过程的筛选（概要条的数字点过来会套上）与执行图“在过程里定位”的条目
   const [filter, setFilter] = useState<Filter>("all");
   const [focus, setFocus] = useState<string | null>(null);
-  const [structView, setStructView] = useState<"exec" | "reason" | null>(node ? "reason" : null);
+  /** 从过程定位到执行图：那一条所在的节点被带进视野并选中。 */
+  const [graphFocus, setGraphFocus] = useState<string | null>(null);
+  const [structView, setStructView] = useState<"exec" | "trace" | "reason" | null>(node ? "reason" : null);
+  // 工作记录里要定位的条目或段落；执行图上要定位的条目或组（执行图支持定位后传给它）
+  const [storyFocus, setStoryFocus] = useState<string | null>(null);
 
   // H 打开“给出指导”，Esc 收起卡片；焦点在输入框里时不抢键
   useEffect(() => {
@@ -118,6 +121,10 @@ function CockpitView({ session, pid, asOf, node }: { session: ProblemSession; pi
   if (!vm) return <p className={s.error ? "error" : "muted"}>{s.error ? <>读不到任务 <Plain text={pid} />：<Plain text={s.error} /></> : "读取中…"}</p>;
 
   const open = vm.goal.accept === "open";
+  // 做到做完为止的任务：页头下方一条状态条（17 §9.1），状态、等人批的申请与求助、停下与继续都在条上；
+  // 页头不再另写一个状态，也不另放停下、采纳这些按钮（同一件事一页只有一处）
+  const bar = open && !vm.closed && (vm.run !== null || vm.execModel === "continuous");
+  const stopped = bar && vm.run !== null && ["asked", "halted", "exhausted"].includes(vm.run.state);
   const hasResult = vm.closed || (open && vm.open.deliveries.length > 0);
   const cur: Tab = tab === "result" && !hasResult ? "steps" : tab ?? (hasResult ? "result" : "steps");
   const graphEnabled = vm.rows.length > GRAPH_MIN_NODES || graphPref === "always";
@@ -125,8 +132,8 @@ function CockpitView({ session, pid, asOf, node }: { session: ProblemSession; pi
   const openTodo = sheet?.kind === "todo" ? vm.todo.find((t) => todoKey(t) === sheet.key) : undefined;
   const hint = sheet?.kind === "hint" ? vm.hints.find((h) => h.id === sheet.id) : undefined;
   const link = window.location.origin + hrefOf({ page: "problem", pid, asOf: vm.seq, node });
-  const cards = vm.todo.filter((t) => !IN_RESULT.has(t.why));
-  const scopeAsks = asOf === null ? vm.todo.filter((t) => t.why === "scope_request") : [];
+  const cards = vm.todo.filter((t) => !IN_RESULT.has(t.why) && !(bar && (ON_BAR.has(t.why) || t.why === "scope_request")));
+  const scopeAsks = asOf === null && !bar ? vm.todo.filter((t) => t.why === "scope_request") : [];
   const live = vm.leases.some((l) => l.active);
   const st = statusOf(vm);
   const last = vm.open.deliveries.at(-1);
@@ -136,17 +143,32 @@ function CockpitView({ session, pid, asOf, node }: { session: ProblemSession; pi
     todo: vm.todo.map((t) => t.why), deliveries: vm.open.deliveries.length, lastDeliverySeq: last?.seq ?? 0, lastHadSelfCheck: (last?.self_check.length ?? 0) > 0,
     lastFollowUpSeq: vm.open.followUps.at(-1)?.seq ?? 0, judged: vm.goal.predicate.verdicts.length > 0, lastReviewed: !!last?.review,
   };
-  const solves = vm.leases.filter((l) => l.kind === "solve");
-  // 回放时也给面板（可回放的实时性）：只排那一刻已入账的活动
-  const actLease = open ? (pickLease ?? (solves.filter((l) => l.active).at(-1) ?? solves.at(-1))?.id ?? null) : null;
-  const actKind = vm.leases.find((l) => l.id === actLease)?.kind ?? "solve";
-  const actHidden = !(actOpen ?? solves.some((l) => l.active));
-  const openLease = (id: string) => { setPickLease(id); setActOpen(true); requestAnimationFrame(() => actRef.current?.scrollIntoView?.({ block: "nearest" })); };
   const elapsed = vm.budget.wallSpent;
   // 结构：开放道只有执行图；严格判定缺省推理图（原来的前沿与图），可切到执行图
-  const sview = open ? "exec" : structView ?? "reason";
+  const sview: "exec" | "trace" | "reason" = structView === "trace" ? "trace" : open ? "exec" : structView ?? "reason";
+  // 统一的定位：思考、模型调用、自述、工具调用在“结构 → 执行轨迹”里逐条看；人的操作、交付、判定、会话起止在“过程”的工作记录里
+  const toExec = (key: string | null, f: Filter = "all") => { setFocus(key); setFilter(f); setTab("struct"); setStructView("trace"); };
+  const toStory = (key: string) => { setStoryFocus(key); setTab("steps"); };
+  const toGraph = (key: string) => { setGraphFocus(key); setTab("struct"); setStructView("exec"); };
+  // 右栏会话上的“看过程”：落到过程里这个会话开始的那个章节（原来是打开顶上的会话活动面板，面板已撤）
+  const openLease = (id: string) => toStory(`lease:${id}`);
+  const canHalt = open && !vm.closed && live && !vm.open.halted;
+  // 过程的进度带右侧：往下翻了以后页头不在眼前，指导与叫停在吸顶的带子上也够得着
+  const bandActions = asOf === null && !vm.closed ? (
+    <>
+      <button type="button" className={btnClass("bare", "sm")} data-action="band-inject" title="给出指导" aria-label="给出指导" aria-pressed={sheet?.kind === "inject"} onClick={() => { setSheet(sheet?.kind === "inject" ? null : { kind: "inject" }); scrollRef.current?.scrollTo?.({ top: 0 }); }}>
+        <MessageSquare aria-hidden="true" />指导
+      </button>
+      {canHalt && <HaltButton pid={pid} disabled={!writable} action="band-halt" short />}
+    </>
+  ) : null;
+  const locate = (key: string) => {
+    const x = tr.trace?.entries.find((e) => e.key === key);
+    if (!x || ["think", "turn", "cost", "say", "call", "end", "file"].includes(x.kind)) toExec(key); else toStory(key);
+  };
   const openScope = (rid: string) => { const t = vm.todo.find((x) => x.why === "scope_request" && x.target === rid); if (t) { countUsage("todo"); setSheet({ kind: "todo", key: todoKey(t) }); } };
-  const dock = open && !vm.closed && asOf === null;
+  // 停在等你的三种状态（求助、叫停、额度用完）时底部不放输入条：让它接着做的那一句写在状态条上，免得写在补充一句里却没有接着做
+  const dock = open && !vm.closed && asOf === null && !stopped;
   const replyInDock = () => document.getElementById("tk-dock-in")?.focus();
   // 换栏：新的一栏从头看起。标签条已经吸在顶上时，把它留在顶上（不跳回页首）；没吸顶就不动
   const pickTab = (k: Tab) => {
@@ -170,18 +192,18 @@ function CockpitView({ session, pid, asOf, node }: { session: ProblemSession; pi
   const meta = vm.closed ? `用了 ${Math.floor(elapsed / 60)} 分 ${elapsed % 60} 秒` : `已跑 ${Math.floor(elapsed / 60)} 分 ${elapsed % 60} 秒`;
 
   return (
-    <div className="cockpit task" data-seq={vm.seq} data-conn={asOf !== null ? "replay" : s.conn} data-inspect={node ? "node" : "none"} data-tab={cur} data-lane={vm.goal.accept}>
+    <div className="cockpit task" data-seq={vm.seq} data-conn={asOf !== null ? "replay" : s.conn} data-inspect={node ? "node" : "none"} data-tab={cur} data-lane={vm.goal.accept} data-runbar={bar || undefined}>
       <div className="tk-col">
         <div className="tk-scroll" data-task-scroll ref={scrollRef}>
         <header className="topbar tk-head">
           <div className="topbar-primary tk-l1">
-            <span className={`tk-st ${st.key}`} data-status={st.key}><i aria-hidden="true" />{st.word}</span>
+            {!bar && <span className={`tk-st ${st.key}`} data-status={st.key}><i aria-hidden="true" />{st.word}</span>}
             <span className="t2">{meta}</span>
             <span className="conn t2" data-conn-label>{conn}</span>
             <span className="grow" />
-            {open && waitingLook && <FeedbackButtons pid={pid} head={s.head} disabled={!writable} />}
-            {open && !vm.closed && live && !vm.open.halted && <HaltButton pid={pid} disabled={!writable} />}
-            {!vm.closed && (
+            {!bar && open && waitingLook && <FeedbackButtons pid={pid} head={s.head} disabled={!writable} />}
+            {!bar && canHalt && <HaltButton pid={pid} disabled={!writable} />}
+            {!vm.closed && !bar && (
               <button type="button" className={btnClass(open ? "bare" : "ink", "sm")} data-action="open-inject" aria-pressed={sheet?.kind === "inject"} onClick={() => setSheet(sheet?.kind === "inject" ? null : { kind: "inject" })}>
                 <MessageSquare aria-hidden="true" />给出指导<Kbd>H</Kbd>
               </button>
@@ -213,8 +235,13 @@ function CockpitView({ session, pid, asOf, node }: { session: ProblemSession; pi
           </div>
           <Flow steps={flowOf(flowIn)} live={flowLive(flowIn)} />
           <p className="tk-said" data-said><span className="t2">你说的：</span><Plain text={vm.goal.statement.value} /></p>
-          <TraceSummary trace={tr.trace} spent={vm.budget.spent} onPick={(f) => { setFilter(f); setFocus(null); setTab("steps"); }} />
+          <TraceSummary trace={tr.trace} spent={vm.budget.spent} onPick={(f) => toExec(null, f)} />
         </header>
+        {bar && (
+          <RunBar pid={pid} vm={vm} head={s.head} writable={writable} asOf={asOf}
+            stale={asOf === null && s.conn !== "live" && s.conn !== "connecting" ? `连接断开，停在 seq ${vm.seq}` : null}
+            onHint={() => setSheet({ kind: "inject" })} onFollow={dock ? replyInDock : undefined} onResult={hasResult ? () => pickTab("result") : undefined} />
+        )}
 
         {cards.length > 0 && (
           <section className="tk-todo" aria-label="等你处理">
@@ -241,16 +268,6 @@ function CockpitView({ session, pid, asOf, node }: { session: ProblemSession; pi
           </div>
         )}
 
-        {actLease && !actHidden && (
-          <div ref={actRef} className="tk-act-wrap">
-            <SessionActivity key={`${actLease}@${asOf ?? "live"}`} lease={actLease} kind={actKind} spent={vm.budget.byLease.find((l) => l.lease === actLease)?.usd_milli}
-              asOf={asOf} seq={vm.seq} onClose={() => setActOpen(false)} />
-          </div>
-        )}
-        {actLease && actHidden && (
-          <button type="button" className="ws-banner tk-act-show" data-action="activity-show" onClick={() => setActOpen(true)}>会话活动<span className="t2">{solves.some((l) => l.active) ? "已收起，点开看智能体在做什么" : "会话已结束，点开看它做过的每一步"}</span></button>
-        )}
-
         <div className="tk-tabs" role="tablist" aria-label="任务视图" ref={tabsRef} onKeyDown={(e) => onTabKey(e, tabKeys)}>
           {tabKeys.map((k) => (
             <button key={k} type="button" role="tab" id={`tk-tab-${k}`} aria-selected={cur === k} aria-controls="tk-pane" tabIndex={cur === k ? 0 : -1} data-task-tab={k} onClick={() => pickTab(k)}>{TAB_WORD[k]}</button>
@@ -259,20 +276,24 @@ function CockpitView({ session, pid, asOf, node }: { session: ProblemSession; pi
           {live && asOf === null && <span className="tl-live t2"><span className="tl-dot" aria-hidden="true" />实时更新</span>}
         </div>
         <div className="tk-pane" role="tabpanel" id="tk-pane" aria-labelledby={`tk-tab-${cur}`} data-pane={cur}>
+          {/* 开题时即可访问：放在这一栏的错误边界外面。图排不出来时，这一块（连同撤销）照样在 */}
+          {cur === "struct" && <StatedReach pid={pid} scope={vm.scope} canWrite={writable} />}
           {/* 每一栏包一层错误边界：一栏排不出来，只换掉这一栏，标题、别的栏与输入框照常可用 */}
           <Boundary resetKey={`${cur}@${vm.seq}`} fallback={(e) => <div className="tk-broken" role="alert" data-pane-broken={cur}><b>“{TAB_WORD[cur]}”这一栏显示不出来</b><p>原因：<Plain text={e.message || e.name} /></p><p className="t2">别的栏、时间轴与输入框照常可用；任务有新进展时会自动再试一次。</p></div>}>
           {cur === "result" && <TaskResult vm={vm} onReply={dock ? replyInDock : undefined} />}
-          {cur === "steps" && <TaskTrace data={tr} vm={vm} seq={vm.seq} live={live && asOf === null} filter={filter} onFilter={setFilter} focus={focus} onScope={openScope} />}
+          {cur === "steps" && <TaskStory data={tr} vm={vm} seq={vm.seq} live={live && asOf === null} replay={asOf !== null} focus={storyFocus} actions={bandActions} onExec={(k) => toExec(k)} onGraph={toGraph} onScope={openScope} />}
           {cur === "files" && <TaskFiles pid={pid} seq={vm.seq} />}
           {cur === "struct" && (
             <nav className="tabs ws-tabs tk-structnav" aria-label="结构">
               <button type="button" aria-pressed={sview === "exec"} data-action="struct-exec" onClick={() => setStructView("exec")}>执行图</button>
+              <button type="button" aria-pressed={sview === "trace"} data-action="struct-trace" onClick={() => setStructView("trace")}>执行轨迹</button>
               {!open && <button type="button" aria-pressed={sview === "reason"} data-action="struct-reason" onClick={() => setStructView("reason")}>推理图</button>}
               <span className="grow" />
-              <span className="t2">{sview === "exec" ? "会话、模型调用、工具调用与留档，按时间从左到右；在做的节点闪动" : "事实、计划与前沿：严格判定任务的推理结构"}</span>
+              <span className="t2">{sview === "exec" ? "会话是框，轮是框里的框；连续的几步并成一组，点开看每一步；在做的节点闪动" : sview === "trace" ? "逐条的完整记录：每次思考、模型调用、命令与输出" : "事实、计划与前沿：严格判定任务的推理结构"}</span>
             </nav>
           )}
-          {cur === "struct" && sview === "exec" && <ExecGraph data={tr} vm={vm} seq={vm.seq} live={live && asOf === null} onLocate={(k) => { setFocus(k); setFilter("all"); setTab("steps"); }} />}
+          {cur === "struct" && sview === "exec" && <ExecGraph data={tr} vm={vm} seq={vm.seq} live={live && asOf === null} onLocate={locate} focus={graphFocus} />}
+          {cur === "struct" && sview === "trace" && <TaskTrace data={tr} vm={vm} seq={vm.seq} live={live && asOf === null} filter={filter} onFilter={setFilter} focus={focus} onScope={openScope} onStory={toStory} onGraph={toGraph} />}
           {cur === "struct" && sview === "reason" && (
             <div className="tk-struct">
               <div className="main">
@@ -308,7 +329,7 @@ function CockpitView({ session, pid, asOf, node }: { session: ProblemSession; pi
         )}
       </div>
       <TaskRail vm={vm} trace={tr.trace} onSelect={select} onOpenHint={(id) => setSheet({ kind: "hint", id })}
-        {...(open && asOf === null ? { onOpenLease: openLease, openLease: actHidden ? null : actLease } : {})} />
+        {...(open ? { onOpenLease: openLease } : {})} />
     </div>
   );
 }

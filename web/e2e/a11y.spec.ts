@@ -2,9 +2,12 @@
 // 只查外壳与页面上真实可交互、可读的部分；标志图形对读屏器隐藏。
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test } from "@playwright/test";
+import { KAITI } from "../mock/kaiti";
+import { runTask, type RunScene } from "./run-task";
+import { WIDEN_PID, widenTask } from "./widen-task";
 
 const TOKEN = "mock-human-token";
-const PAGES = ["/", "/today", "/inbox", "/problems", "/new", "/import", "/import/platform", "/readings", "/capability", "/capability/analyses", "/capability/analyses/p_fixture_delta_code", "/capability/analyses/p_fixture_alpha_code/process", "/capability/analyses/p_fixture_gamma_code", "/capability/analyses/p_fixture_beta_code", "/capability/analyses/p_fixture_delta_code.dry", "/capability/candidates", "/models", "/knowledge", "/knowledge/memory", "/settings", "/p/demo-1", "/p/demo-3", "/p/demo-4", "/p/demo-5", "/p/demo-6", "/p/demo-7", "/p/demo-8"];
+const PAGES = ["/", "/today", "/inbox", "/problems", "/new", "/import", "/import/platform", "/readings", "/capability", "/capability/analyses", "/capability/analyses/p_fixture_delta_code", "/capability/analyses/p_fixture_alpha_code/process", "/capability/analyses/p_fixture_gamma_code", "/capability/analyses/p_fixture_beta_code", "/capability/analyses/p_fixture_delta_code.dry", "/capability/candidates", "/models", "/knowledge", "/knowledge/memory", "/settings", "/p/demo-1", "/p/demo-3", "/p/demo-4", "/p/demo-5", "/p/demo-6", "/p/demo-7", "/p/demo-8", "/p/demo-11"];
 const THEMES = ["light", "dark", "contrast"];
 
 test.beforeEach(async ({ page, request }) => {
@@ -89,8 +92,12 @@ for (const theme of THEMES) {
     await scan("采纳确认");
     await page.keyboard.press("Escape");
     await page.locator('[data-task-tab="steps"]').click();
-    await expect(page.locator("[data-step]").first()).toBeVisible();
+    await expect(page.locator("[data-story] [data-para]").first()).toBeVisible();
     await scan("过程");
+    await page.locator('[data-task-tab="struct"]').click();
+    await page.locator('[data-action="struct-trace"]').click();
+    await expect(page.locator("[data-trace] [data-step]").first()).toBeVisible();
+    await scan("执行轨迹");
   });
 }
 
@@ -131,8 +138,12 @@ for (const theme of THEMES) {
     await expect(page.locator("[data-file-trust]")).toBeVisible();
     await scan("文件");
     await page.locator('[data-task-tab="steps"]').click();
-    await expect(page.locator("[data-step]").first()).toBeVisible();
+    await expect(page.locator("[data-story] [data-para]").first()).toBeVisible();
     await scan("过程");
+    await page.locator('[data-task-tab="struct"]').click();
+    await page.locator('[data-action="struct-trace"]').click();
+    await expect(page.locator("[data-trace] [data-step]").first()).toBeVisible();
+    await scan("执行轨迹");
     await page.locator('[data-task-tab="struct"]').click();
     await expect(page.locator('[role="tabpanel"]')).toHaveAttribute("data-pane", "struct");
     await scan("结构");
@@ -277,3 +288,261 @@ for (const theme of THEMES) {
     await scan("严格判定");
   });
 }
+
+// 原文里写明的地址（执行模型重做 §7.3）：新建页那一行、任务页结构一栏顶部那一块与撤销的输入框，各扫一遍。
+for (const theme of THEMES) {
+  test(`axe：新建后直接可以访问一行、新建时即可访问一块（${theme}）`, async ({ page }) => {
+    await page.addInitScript((t) => localStorage.setItem("paoding.theme", t), theme);
+    const scan = async (what: string) => {
+      await page.waitForTimeout(200);
+      const r = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"]).analyze();
+      expect(r.violations.map((v) => `${what} ${v.id}（${v.impact}）× ${v.nodes.length}：${v.nodes.slice(0, 3).map((n) => n.target.join(" ")).join(" | ")}`)).toEqual([]);
+    };
+    await page.goto("/new");
+    await expect(page.locator(".shell-status")).toContainText("已连接");
+    await page.locator('[data-field="kaiti-text"]').fill(KAITI.drafts.stated.text);
+    await expect(page.locator("[data-kaiti-stated] [data-stated]")).toHaveCount(3);
+    await scan("新建页那一行");
+    await page.locator('[data-field="kaiti-text"]').press("Enter");
+    await expect(page).toHaveURL(new RegExp(`/p/${KAITI.drafts.stated.out.pid}`));
+    await page.locator('[data-task-tab="struct"]').click();
+    await expect(page.locator("[data-stated-reach] [data-stated-rule]")).toHaveCount(1);
+    await scan("任务页那一块");
+    await page.locator('[data-action="stated-revoke"]').click();
+    await scan("撤销的输入框");
+    await page.locator('[data-field="stated-revoke-reason"]').fill("不该开");
+    await page.locator('[data-action="stated-revoke-go"]').click();
+    await expect(page.locator("[data-stated-reach] [data-stated-off]")).toBeVisible();
+    await scan("撤销之后");
+  });
+}
+
+// 扩权卡上把申请的端口改宽：三种选法、填错时的提示，各扫一遍。
+for (const theme of THEMES) {
+  test(`axe：扩权卡上把端口改宽（${theme}）`, async ({ page, request }) => {
+    await page.addInitScript((t) => localStorage.setItem("paoding.theme", t), theme);
+    const scan = async (what: string) => {
+      await page.waitForTimeout(200);
+      const r = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"]).analyze();
+      expect(r.violations.map((v) => `${what} ${v.id}（${v.impact}）× ${v.nodes.length}：${v.nodes.slice(0, 3).map((n) => n.target.join(" ")).join(" | ")}`)).toEqual([]);
+    };
+    await widenTask(request);
+    await page.goto(`/p/${WIDEN_PID}`);
+    await expect(page.locator("[data-conn-label]")).toHaveText("实时");
+    await page.locator('[data-action="run-requests"]').click();
+    const card = page.locator('[data-runbar-body] [data-card="scope"]');
+    await expect(card.locator("[data-widen]")).toBeVisible();
+    await scan("只这个端口");
+    await card.locator('[data-widen-mode="span"]').check();
+    await expect(card.locator("[data-widen-error]")).toBeVisible();
+    await scan("端口段没填全");
+    await card.locator("[data-widen-hi]").fill("32767");
+    await expect(card.locator("[data-widen-note]")).toBeVisible();
+    await scan("端口段填好");
+    await card.locator('[data-widen-mode="all"]').check();
+    await scan("整台主机");
+  });
+}
+
+// 设置页的包源一节：自己的表、就地标出的问题行，各扫一遍（内置的那张在上面 /settings 里已扫过）。
+for (const theme of THEMES) {
+  test(`axe：设置页包源表（${theme}）`, async ({ page }) => {
+    await page.addInitScript((t) => localStorage.setItem("paoding.theme", t), theme);
+    const scan = async (what: string) => {
+      await page.waitForTimeout(200);
+      const r = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"]).analyze();
+      expect(r.violations.map((v) => `${what} ${v.id}（${v.impact}）× ${v.nodes.length}：${v.nodes.slice(0, 3).map((n) => n.target.join(" ")).join(" | ")}`)).toEqual([]);
+    };
+    await page.goto("/settings");
+    const sec = page.locator("[data-settings-packages]");
+    await sec.locator('[data-action="own-packages"]').click();
+    await expect(sec.locator('[data-field="net.packages.0"]')).toBeVisible();
+    await scan("自己的表");
+    await sec.locator('[data-action="add-package"]').click();
+    await sec.locator('[data-field="net.packages.4"]').fill("127.0.0.1:3142");
+    await expect(sec.locator("[data-package-issue]")).toBeVisible();
+    await scan("有问题的行");
+  });
+}
+
+// 过程列表改成一条一行之后（长会话 demo-9）：收着的行、会话活动面板、全部展开后的全文与输出、点开的组，各扫一遍。
+for (const theme of THEMES) {
+  test(`axe：过程列表一条一行、展开、连续同类的组（${theme}）`, async ({ page }) => {
+    await page.addInitScript((t) => localStorage.setItem("paoding.theme", t), theme);
+    const scan = async (what: string) => {
+      await page.waitForTimeout(200);
+      const r = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"]).analyze();
+      expect(r.violations.map((v) => `${what} ${v.id}（${v.impact}）× ${v.nodes.length}：${v.nodes.slice(0, 3).map((n) => n.target.join(" ")).join(" | ")}`)).toEqual([]);
+    };
+    await page.goto("/p/demo-9");
+    await expect(page.locator("[data-conn-label]")).toHaveText("实时");
+    await page.locator('[data-task-tab="struct"]').click();
+    await page.locator('[data-action="struct-trace"]').click();
+    await expect(page.locator("[data-trace] [data-run]")).toHaveCount(3);
+    await scan("执行轨迹（收着）");
+    await page.locator('[data-action="trace-follow"]').click();
+    await page.locator("[data-trace] [data-run] .tr-line").first().click();
+    await page.locator('[data-trace] [data-flags~="truncated"] .tr-line').click();
+    await page.locator('[data-trace] [data-flags~="truncated"]').scrollIntoViewIfNeeded();
+    await scan("执行轨迹（点开一组与一条出错的命令）");
+    await page.locator('[data-action="trace-expand"]').click();
+    await expect(page.locator("[data-trace] [data-row-detail]").first()).toBeVisible();
+    await scan("执行轨迹（全部展开）");
+    await page.locator("[data-task-scroll]").evaluate((e) => { e.scrollTop = e.scrollHeight; });
+    await scan("执行轨迹（全部展开，滚到底）");
+  });
+}
+
+
+// 执行图（结构栏）：骨架、全部展开、检视抽屉打开、全屏，各扫一遍；宽屏与手机。
+for (const theme of THEMES) {
+  for (const [name, width, height] of [["宽屏", 1360, 900], ["手机", 390, 844]] as const) {
+    test(`axe：执行图的骨架、展开、检视与全屏，${name}（${theme}）`, async ({ page }) => {
+      await page.setViewportSize({ width, height });
+      await page.addInitScript((t) => localStorage.setItem("paoding.theme", t), theme);
+      const scan = async (what: string) => {
+        await page.waitForTimeout(300);
+        const r = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"]).analyze();
+        expect(r.violations.map((v) => `${what} ${v.id}（${v.impact}）× ${v.nodes.length}：${v.nodes.slice(0, 3).map((n) => n.target.join(" ")).join(" | ")}`)).toEqual([]);
+      };
+      await page.goto("/p/demo-9");
+      await page.locator('[data-task-tab="struct"]').click();
+      await expect(page.locator("[data-exec-graph] [data-node]").first()).toBeVisible();
+      await scan("全部展开");
+      await page.locator('[data-action="xg-fold-all"]').click();
+      await expect(page.locator("[data-exec-graph]")).toHaveAttribute("data-level", "skeleton");
+      await scan("骨架");
+      await page.locator('[data-exec-graph] [data-node-kind="group"]').first().click();
+      await expect(page.locator("[data-exec-inspect]")).toBeVisible();
+      await scan("检视一组");
+      await page.locator('[data-action="xg-insp-open-group"]').click();
+      await expect(page.locator('[data-action="xg-group-close"]')).toHaveCount(1);
+      await scan("展开一组");
+      await page.locator('[data-action="xg-open-steps"]').click();
+      await expect(page.locator('[data-exec-graph] [data-node-kind="run"]')).toHaveCount(3);
+      await scan("展开到步");
+      await page.locator(".xg-legend summary").click();
+      await scan("图例");
+      await page.locator(".xg-legend summary").click();
+      await page.locator('[data-exec-graph] [data-node-kind="run"]').first().click();
+      await expect(page.locator("[data-exec-inspect]")).toBeVisible();
+      await page.locator("[data-exec-inspect] .tr-line").nth(1).click();
+      await scan("检视");
+      await page.locator('[data-action="xg-insp-close"]').click();
+      // 细节层：一步展开成一小列、选中着；一个框收成节点；搜索时其余变淡；按种类筛
+      const more = page.locator('[data-action="xg-step-open"]').first();
+      const id = (await more.getAttribute("data-step"))!;
+      await more.click();
+      await expect(page.locator(`[data-detail="${id}"]`)).toBeVisible();
+      await page.locator(`[data-node="${id}"]`).click();
+      await scan("步展开");
+      await page.locator('[data-action="xg-insp-close"]').click();
+      await page.locator('[data-action="xg-box-fold"]').first().click();
+      await expect(page.locator('[data-node-kind="fold"]')).toHaveCount(1);
+      await scan("框收起");
+      await page.locator('[data-node-kind="fold"]').click();
+      await scan("检视收起的框");
+      await page.locator('[data-action="xg-insp-open-box"]').click();
+      await page.locator('[data-action="xg-search"]').fill("py");
+      await expect(page.locator("[data-exec-hits]")).toBeVisible();
+      await scan("搜索");
+      await page.locator('[data-action="xg-find-clear"]').click();
+      await page.locator('[data-action="xg-filter"]').selectOption("error");
+      await scan("按种类筛");
+      await page.locator('[data-action="xg-find-clear"]').click();
+      await page.locator('[data-action="xg-full"]').click();
+      await expect(page.locator("[data-exec-graph]")).toHaveAttribute("data-full", "true");
+      await scan("全屏");
+    });
+  }
+}
+
+// 过程一栏的工作记录（demo-10：两个会话、八十多次模型调用）：收着、展开到动作清单、点开原始输出与思考、
+// 点开一个“数出来的”标记、搜索时其余段落变淡、滚到底（吸顶的进度带盖在内容上）；宽屏与手机各一遍。
+for (const theme of THEMES) {
+  for (const [name, width, height] of [["宽屏", 1360, 900], ["手机", 390, 844]] as const) {
+    test(`axe：过程的工作记录，${name}（${theme}）`, async ({ page }) => {
+      await page.setViewportSize({ width, height });
+      await page.addInitScript((t) => localStorage.setItem("paoding.theme", t), theme);
+      const scan = async (what: string) => {
+        await page.waitForTimeout(200);
+        const r = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"]).analyze();
+        expect(r.violations.map((v) => `${what} ${v.id}（${v.impact}）× ${v.nodes.length}：${v.nodes.slice(0, 3).map((n) => n.target.join(" ")).join(" | ")}`)).toEqual([]);
+      };
+      await page.goto("/p/demo-10");
+      await expect(page.locator("[data-conn-label]")).toHaveText("实时");
+      await page.locator('[data-task-tab="steps"]').click();
+      await expect(page.locator("[data-story] [data-para]").first()).toBeVisible();
+      await page.locator('[data-action="story-follow"]').click();
+      await scan("工作记录（收着）");
+      // 进度带上的入账说明与右侧的操作（原来在会话活动面板里）
+      if (width > 720) await expect(page.locator('[data-story-band] [data-action="band-inject"]')).toBeVisible();
+      await page.locator('[data-story] [data-mark]').first().click();
+      await expect(page.locator("[data-story] [data-mark-list]").first()).toBeVisible();
+      await scan("工作记录（点开一个标记）");
+      await page.locator('[data-action="story-expand"]').click();
+      await expect(page.locator("[data-story] [data-acts]").first()).toBeVisible();
+      await scan("工作记录（展开到动作清单）");
+      const bad = page.locator('[data-story] [data-act][data-call-state="bad"] [data-action="act-toggle"]').first();
+      await bad.scrollIntoViewIfNeeded();
+      await bad.click();
+      await expect(page.locator("[data-story] [data-raw]").first()).toBeVisible();
+      await page.locator('[data-story] [data-action="heads-toggle"]').first().click();
+      await scan("工作记录（原始输出与思考）");
+      await page.locator("[data-story-search]").fill("pytest");
+      await expect(page.locator("[data-story] [data-para].dim").first()).toBeAttached();
+      await scan("工作记录（搜索）");
+      await page.locator("[data-story-search]").fill("");
+      await page.locator("[data-task-scroll]").evaluate((e) => { e.scrollTop = e.scrollHeight; });
+      await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight));
+      await scan("工作记录（滚到底）");
+    });
+  }
+}
+
+// 顶部状态条（17 §9.1；1f）：每种状态、展开的表单与扩权卡，三套主题各扫一遍；手机宽度与宽屏上吸顶的那一行另扫。
+const SCENES: RunScene[] = ["working", "asked", "halted", "exhausted", "retrying", "requests", "delivered"];
+for (const theme of THEMES) {
+  test(`axe：任务页顶部状态条（${theme}）`, async ({ page, request }) => {
+    await page.addInitScript((t) => localStorage.setItem("paoding.theme", t), theme);
+    const scan = async (what: string) => {
+      await page.waitForTimeout(200);
+      const r = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"]).analyze();
+      expect(r.violations.map((v) => `${what} ${v.id}（${v.impact}）× ${v.nodes.length}：${v.nodes.slice(0, 3).map((n) => n.target.join(" ")).join(" | ")}`)).toEqual([]);
+    };
+    for (const scene of SCENES) {
+      await runTask(request, `run-${scene}`, scene);
+      await page.goto(`/p/run-${scene}`);
+      await expect(page.locator("[data-conn-label]")).toHaveText("实时");
+      await expect(page.locator("section[data-runbar]")).toHaveAttribute("data-runbar", scene === "requests" ? "working" : scene);
+      if (scene === "working") await expect(page.locator('[data-run-doing="ok"]')).toBeVisible();
+      if (scene === "retrying") await expect(page.locator('[data-run-retry="ok"]')).toBeVisible();
+      await scan(scene);
+      if (scene === "requests") {
+        await page.locator('[data-action="run-requests"]').click();
+        await expect(page.locator('[data-runbar-body] [data-card="scope"]')).toBeVisible();
+        await scan("条上展开的扩权卡");
+      }
+      if (scene === "asked") {
+        await page.locator('[data-field="ask-answer"]').fill("用 reader");
+        await scan("写了回答");
+      }
+    }
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto("/p/run-asked");
+    await expect(page.locator("section[data-runbar]")).toHaveAttribute("data-runbar", "asked");
+    await page.mouse.wheel(0, 600);
+    await scan("手机上吸顶");
+    // 宽屏（cz 2026-12-06）：条吸在正文滚动盒的顶上；滚到底再点“回答”，回话的输入框露在条下面
+    await runTask(request, "run-wide-a11y", "asked", { long: true });
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto("/p/run-wide-a11y");
+    await expect(page.locator("section[data-runbar]")).toHaveAttribute("data-runbar", "asked");
+    await page.locator("[data-task-scroll]").evaluate((e) => { e.scrollTop = e.scrollHeight; });
+    await scan("宽屏上吸顶（滚到底）");
+    await page.locator('[data-action="run-answer"]').click();
+    await expect(page.locator('[data-field="ask-answer"]')).toBeFocused();
+    await scan("宽屏上点了回答");
+  });
+}
+

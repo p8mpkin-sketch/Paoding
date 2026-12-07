@@ -4,7 +4,7 @@ from .envelope import ACTOR_KINDS, GENESIS, ROLES, ChainError, event_hash, verif
 from .jcs import JCSError, canonicalize  # noqa: F401
 from .parse import BadBody, Obj  # noqa: F401
 from .practice import PolicyError, PracticePolicy, load_policy  # noqa: F401
-from .resources import RESOURCE_EXTERNAL, external_resources  # noqa: F401
+from .resources import RESOURCE_EXTERNAL, external_resources, rule_target, span_like  # noqa: F401
 
 # 拒绝码（§3.1.2）。stale_view 由人的决策操作的 seen 校验产生（§3.1.9）；bad_seal 为 M3，先占位。
 REJECT_CODES = frozenset(
@@ -72,9 +72,11 @@ from .state import (  # noqa: E402,F401
 from .tokens import TokenRegistry, UnknownToken  # noqa: E402,F401
 from .views import LEVEL_WORDS, REGISTER, REGISTERS  # noqa: E402,F401
 from .work import (  # noqa: E402,F401
+    OPEN_SHIFT_CEILING,
     BudgetView,  # noqa: E402,F401
     in_flight,
     leases_of,
+    open_ceiling,
 )
 
 
@@ -136,6 +138,27 @@ def closeout_items(state: State, pid: str) -> list[Body]:
     from .work import closeout_items as _items
 
     return _items(state, pid)
+
+
+def run_state(state: State, pid: str) -> Body | None:
+    """做完模型的题此刻处在哪一种写明的状态（体质修炼 006-4，17 §3.1）；别的题、关了的题 None。"""
+    from .work import run_state as _rs
+
+    return _rs(state, pid)
+
+
+def wall_used_ms(state: State, pid: str, now: int) -> int:
+    """做完模型的题这一轮用掉的墙钟（毫秒）：要等的求助在等人时不算。now 由调用方给（哮天犬的时钟）。"""
+    from .work import wall_used_ms as _used
+
+    return _used(state, pid, now)
+
+
+def waiting_since(state: State, pid: str) -> int | None:
+    """开放道的题等人的起点（毫秒）；不在等人时 None。闲置自动关从它计时。"""
+    from .work import waiting_since as _since
+
+    return _since(state, pid)
 
 
 def seen_card(state: State, pid: str, kind: str, target: str) -> Body:

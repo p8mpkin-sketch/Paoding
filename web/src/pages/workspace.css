@@ -63,6 +63,7 @@
 .scope-table tr[data-rule="new"] td:first-child { color: var(--zhu); font-weight: 600; }
 .scope-risk { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin: 0 0 10px; font-size: var(--fs-sm); }
 .scope-risk select { margin-left: 6px; }
+.scope-ceiling { margin: 0 0 10px; font-size: var(--fs-sm); font-weight: 600; color: var(--zhu-ink); }
 
 /* 会话流 */
 .sess-list { list-style: none; margin: 0; padding: 0; }
@@ -202,3 +203,11 @@
 .card.acceptance .accept-row input:not([type]) { flex: 1 1 12em; min-width: 0; }
 .card.acceptance .accept-four { list-style: none; padding: 0; margin: 0; display: grid; gap: 4px; }
 .result [data-result-head] { margin: 0 0 4px; }
+/* 扩权卡上把申请的端口改宽（执行模型重做 §7.3）：只这个端口、一段端口、整台主机 */
+.scope-widen { display: grid; gap: 6px; margin: 0 0 10px; padding: 8px 12px 10px; border: 1px solid var(--rule-2); border-radius: var(--r); font-size: var(--fs-sm); min-width: 0; }
+.scope-widen legend { padding: 0 6px; font-size: var(--fs-xs); font-weight: 600; color: var(--ink-2); }
+.scope-widen label { display: block; margin: 0; }
+.scope-widen input[inputmode="numeric"] { width: 6.5em; margin: 0 2px; }
+.scope-widen p { margin: 2px 0 0; font-size: var(--fs-xs); }
+/* 选了整台主机：人批的是最宽的一种，这一句要看得见 */
+.scope-widen p.widen-own { margin: 0 0 2px 1.6em; font-size: var(--fs-sm); font-weight: 600; color: var(--ink); }

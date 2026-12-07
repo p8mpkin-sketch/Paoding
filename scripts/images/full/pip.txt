@@ -1,0 +1,20 @@
+# 能力完整的镜像装进系统 python 的库（pip 的写法，一行一个）。首版清单〔占位，待 cz 定〕。
+# 不钉版本：建镜像时装上的版本写进 manifest.txt，镜像摘要定了这一版。
+# 密码学
+pycryptodome
+cryptography
+# 数论与符号计算
+sympy
+gmpy2
+# 数值
+numpy
+# 约束求解
+z3-solver
+# 网络与协议
+requests
+httpx
+pwntools
+# 解析
+beautifulsoup4
+lxml
+pyyaml

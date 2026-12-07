@@ -49,6 +49,7 @@ REGISTER = {
     "candidate": "叙述",
     "review": "叙述",  # 开放道的复核意见（地图 Q34）：复核会话写的，读数由确定性代码数出
     "delivery": "叙述",  # 开放道的交付：答案、主张、自检、未验证项都是会话写的（docs/design/open-lane/ §3.4）
+    "ask": "叙述",  # 做完模型的求助（体质修炼 006-5）：问题、试过什么、需要什么都是会话写的
     # 人：Hint、裁决与拒绝的理由、豁免、覆盖理由、开题时人写下的目标陈述
     "hint": "人",
     "human_reason": "人",
@@ -381,6 +382,35 @@ def _hint(h: Hint) -> View:
         "closed": bool(h.get("closed")),
         "about": h.get("about"),
         "text": tag("hint", h["text"]),
+        **({"answers": list(h["answers"])} if h.get("answers") else {}),  # 答复了哪几条求助（体质修炼 006-5）
+    }
+
+
+def _ask(a: Mapping[str, Any]) -> View:
+    """一条求助的投影（体质修炼 006-5）。内容是会话写的，语域“叙述”；答复只给是哪一句指导。"""
+    return {
+        "id": a["id"],
+        "seq": a["seq"],
+        "ts": a["ts"],
+        "lease": a["lease"],
+        "question": tag("ask", a["question"]),
+        "tried": [tag("ask", x) for x in a["tried"]],
+        "needs": [tag("ask", x) for x in a["needs"]],
+        "wait": bool(a["wait"]),
+        "answered": {"hint": a["answered"]["hint"], "seq": a["answered"]["seq"]} if "answered" in a else None,
+    }
+
+
+def _run_clock(state: State, pid: str) -> View:
+    """任务页顶部状态条要的钟（17 §9.1；体质修炼 006 第十八节）：这一轮用掉的墙钟与题的墙钟上限，有时限的题另带
+    时限的时刻与来源。用掉的墙钟扣掉要等的求助等人的时段，与哮天犬判到点、处境里告诉会话的是同一个函数
+    （work.wall_used_ms），所以三处说的是同一个数。“现在”取视图所在序号的事件时钟：回放时就是那时的读数，不读本机时间。"""
+    p = state["problems"][pid]
+    d = p.get("deadline") or {}
+    return {
+        "wall_used_s": wk.wall_used_ms(state, pid, state["now"]) // 1000,
+        "wall_cap_s": int(p["budget"]["wall_s"]),
+        **({"deadline_at": d["at"], "deadline_source": d["source"]} if isinstance(d.get("at"), int) else {}),
     }
 
 
@@ -553,6 +583,8 @@ def status(state: State, pid: str) -> View:
             "profile": dict(p["profile"]),
             **({"gongfa": dict(p["gongfa"])} if "gongfa" in p else {}),  # 焚决 F3：旧题没有，读端读作第 0 阶
             **({"repins": [dict(r) for r in p["repins"]]} if p.get("repins") else {}),  # 体质修炼 003：人改钉功法
+            # 体质修炼 006-1：执行模型。只有做完模型的题有；没有即班次模型，旧日志的视图逐字节不变
+            **({"exec_model": p["exec_model"]} if "exec_model" in p else {}),
             "derived_profile": dict(p.get("derived_profile", p["profile"])),
             "profile_overrides": [
                 {
@@ -604,6 +636,8 @@ def status(state: State, pid: str) -> View:
                                     "seq": u["seq"],
                                     "text": tag("hint", u["text"]),
                                     "after_delivery": u["after_delivery"],
+                                    # 没有交付时的追问（体质修炼 006-3）：从哪一种停继续
+                                    **({"resume": u["resume"]} if "resume" in u else {}),
                                 }
                                 for u in p["follow_ups"]
                             ]
@@ -613,11 +647,16 @@ def status(state: State, pid: str) -> View:
                     ),
                     **({"halted": {"seq": p["halted"]["seq"]}} if wk.halted(state, pid) else {}),
                     **({"idle_close_at": wk.idle_close_at(state, pid)} if "idle_close_s" in p else {}),
+                    # 做完模型的求助（体质修炼 006-5）：有过求助才给
+                    **({"asks": [_ask(a) for a in p["asks"]]} if p.get("asks") else {}),
                 }
                 if p["goal"]["accept"] == "open"
                 else {}
             ),
         },
+        # 体质修炼 006-4：做完模型的题此刻的状态，由内核从账里派生；任务页顶部只显示它，不自己推断。
+        # 关了的题、别的题没有这一项
+        **({"run": rs} if (rs := wk.run_state(state, pid)) is not None else {}),
         "facts": [_fact(state, pid, f, ctx, "summary") for f in _facts(state, pid)],
         "intents": [_intent(state, pid, i, ctx, "summary") for i in _intents(state, pid)],
         "hints": [
@@ -749,6 +788,10 @@ def budget(state: State, pid: str) -> View:
     b["wall"] = {"cap_s": p["budget"]["wall_s"], "elapsed_s": max(0, end - p["opened_ts"]) // 1000}
     b["review"] = wk.in_review(state, pid)
     b["by_lease"] = _by_lease(state, pid)
+    # 状态条的钟（006 第十八节）：与状态视图的 run 同在同不在。放在账本里而不放状态视图：状态视图的摘要随黄金日志冻结
+    # （焚决 R1），做完模型那一份的每一步都会变；墙钟本来也是账本的一项
+    if wk.run_state(state, pid) is not None:
+        b["run_clock"] = _run_clock(state, pid)
     return b
 
 
@@ -891,6 +934,19 @@ def card(state: State, pid: str, kind: str, target: str, cfg: Config | None = No
             # 人只可上调风险（runtime-grants §7.1），可选的下限是申请里最高的那一档
             "risk_choices": [k for k in ("r0", "r1", "r2") if int(k[1]) >= int(top[1])],
             "approve_enabled": x["status"] == "pending" and not x.get("intent") and not p.get("closed"),
+            # 体质修炼 007：这道题的会话只开到哪一档风险（班次模型的开放道题）。风险高于它的规则批了也连不上，卡上写明
+            **({"ceiling": c} if (c := wk.open_ceiling(state, pid)) is not None else {}),
+            # 体质修炼 006-8：做完模型的题、形状开关开着时，人可以在这张卡上把端口改宽；不可以时不出现
+            **(
+                {"widen": True}
+                if cfg is not None
+                and cfg.scope_spans
+                and wk.continuous(state, pid)
+                and x["status"] == "pending"
+                and not x.get("intent")
+                and not p.get("closed")
+                else {}
+            ),
             "decision": None
             if x["status"] == "pending"
             else {
@@ -900,6 +956,7 @@ def card(state: State, pid: str, kind: str, target: str, cfg: Config | None = No
                 "via": x.get("via"),
                 "policy_version": (x.get("policy") or {}).get("version"),
                 "reason": tag("human_reason", x.get("reason", "")),
+                **({"patterns": list(x["patterns"])} if "patterns" in x else {}),
             },
         }
     else:

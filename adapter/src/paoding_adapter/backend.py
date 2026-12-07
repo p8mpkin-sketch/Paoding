@@ -17,7 +17,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-FILE_TOOLS = ("Read", "Write", "Edit", "Glob", "Grep")  # 文件读写与检索；不含任何命令执行工具
+from paoding_executor.contract import WAIT_MAX_S
+
+# 文件工具：照 CLI 实际给的写。--bare 设 CLAUDE_CODE_SIMPLE=1，自带工具只剩 Bash、Read、Edit 三样，--tools 只在
+# 这三样里筛，--restricted 再去掉 Bash：写成 Read,Write,Edit,Glob,Grep 时模型实际只有 Read、Edit，调 Write
+# 得到“No such tool available”（cz 2026-12-06 真机看到；2.1.337 上用假上游录请求核过）。保留 --bare（cz 定的）：
+# 新建文件用 Edit（old_string 留空），找文件、搜内容用 exec。会话起来时核对 CLI 报的工具清单（session.py）
+FILE_TOOLS = ("Read", "Edit")
 PROXY_TOOLS = ("exec", "submit", "show")  # 开放道的 solve 用 exec、show、deliver（session.py 按角色给）
 MCP_NAME = "paoding"
 CLOSING_PROMPT = (
@@ -64,6 +70,11 @@ class LaunchPlan:
     program: list[str] | None = None  # 驱动程序的会话：代替 CliBinding.program，其余参数与环境照旧（焚决 13 §3）
 
 
+# CLI 等一次工具调用的上限（毫秒，环境变量 MCP_TOOL_TIMEOUT）。exec 与 jobs wait 至多 WAIT_MAX_S 秒才回，
+# 再留两分钟给留档与网络；CLI 先放弃的话，这一轮断掉、命令还在环境里跑，下一个会话不知道它（执行模型重做 1e 接线）
+TOOL_TIMEOUT_MS = (WAIT_MAX_S + 120) * 1000
+
+
 @dataclass
 class CliBinding:
     program: list[Any] = field(default_factory=lambda: ["claude"])
@@ -81,7 +92,7 @@ class CliBinding:
             "--output-format",
             "stream-json",
             "--verbose",
-            "--bare",  # 2 可复现启动，鉴权只认 API 密钥
+            "--bare",  # 2 可复现启动，鉴权只认 API 密钥；自带工具随之只剩 Bash、Read、Edit（见 FILE_TOOLS）
             "--tools",
             ",".join(FILE_TOOLS),  # 3 去掉命令执行能力
             "--restricted",
@@ -108,6 +119,7 @@ class CliBinding:
             "HOME": str(plan.workspace.parent / "home"),
             "PATH": ":".join([*self.path_prefix, "/usr/local/bin:/usr/bin:/bin"]),
             "LANG": "C.UTF-8",
+            "MCP_TOOL_TIMEOUT": str(TOOL_TIMEOUT_MS),
         }
         return argv, env  # 9 计量对照与 10 终止由运行器处理
 

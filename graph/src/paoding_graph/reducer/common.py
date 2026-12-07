@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -11,14 +11,16 @@ from .. import cards
 from .. import refmodel as rm
 from ..parse import BadBody, Obj
 from ..practice import PracticePolicy
-from ..resources import external_resources
+from ..resources import RESOURCE_REQUESTABLE, external_resources, rule_target, span_like
 from ..state import Actor, Amount, Body, Check, Event, Fact, Intent, JudgeEntry, ScopeRule, State
+from ..work import OPEN_SHIFT_CEILING
 
 RISKS = ("r0", "r1", "r2")
 
 
 RISK_RANK = {r: i for i, r in enumerate(RISKS)}
 WALL_MODES = ("elapsed", "spend")
+EXEC_MODELS = ("continuous",)  # 开题时可抄入的执行模型；没有这个字段的题是班次模型
 RiskRow = dict[str, Any]  # 设置层风险表的一行 {resource, pattern, actions, risk}
 
 
@@ -92,6 +94,12 @@ class Config:
     # 开放道交付后的复核（地图 Q34，设置 lanes.review）：开着时开放道开题抄入 review: true。缺省关：
     # 由组装根按设置打开（复核会话的形态在功法里，没装上就不该派）
     review_open: bool = False
+    # 执行模型（体质修炼 006-1，设置 lanes.exec_model）：continuous 时开放道开题抄入 exec_model: "continuous"
+    # （做到做完为止，docs/design/fenjue/17-exec-model.md）；None 即不抄，题照班次模型走。在途题不随设置变
+    exec_model: str | None = None
+    # 端口段与整台主机的形状开关（体质修炼 006-8）：开着时，做完模型的题上人写的 `主机:低-高`、`主机:*` 才收。
+    # 缺省关：只有任务级环境的出口网关执行得了这两种，适配层接上任务级环境的那一份（1e）由组装根打开
+    scope_spans: bool = False
 
 
 def empty_state() -> State:
@@ -115,14 +123,105 @@ def empty_state() -> State:
     }
 
 
+# ---------- 盖一段端口的规则（体质修炼 006-8）----------
+
+SPANS_OFF = "端口段与整台主机（主机:低-高、主机:*）在设置里关着"
+SPANS_HUMAN = "端口段与整台主机只能由人写：这里写明端口"
+SPANS_MODEL = "端口段与整台主机只在做到做完为止的题上可写"
+
+
+def spans_refusal(cfg: Config, continuous_task: bool, by_human: bool = True) -> Reject | None:
+    """这一处收不收盖一段端口的规则（体质修炼 006-8）。只收人写的；形状开关开着；题是做完模型的
+    （只有任务级环境的出口网关执行得了，班次模型的沙箱是逐个端口开的）。不收时返回拒绝。"""
+    if not by_human:
+        return Reject("schema_error", SPANS_HUMAN)
+    if not cfg.scope_spans:
+        return Reject("not_enabled", SPANS_OFF)
+    return None if continuous_task else Reject("schema_error", SPANS_MODEL)
+
+
+def spans_fault(rules: Sequence[ScopeRule], no: Reject | None) -> Reject | None:
+    """rules 里盖一段端口的规则：这一处不收（no 是 spans_refusal 给的拒绝）就拒；收的话写得不对也拒。"""
+    for r in rules:
+        if span_like(r["resource"], r["pattern"]):
+            if no is not None:
+                return no
+            if rule_target(r["resource"], r["pattern"]) is None:
+                return Reject(
+                    "schema_error",
+                    f"{r['resource']} 的端口段写作 主机:低-高（低小于高）或 主机:*，主机不带通配：{r['pattern']!r}",
+                )
+    return None
+
+
+def shape_fault(rules: Sequence[ScopeRule]) -> Reject | None:
+    """有地址形状的资源（net）：地址三种形状都不是的，拒，写明该怎么写。盖一段端口的两种由 spans_fault 管，
+    这里只看其余的。不在开题时拒的话，题开得出来，起环境时才报错，人看到的是一道起不来的题。"""
+    for r in rules:
+        if r["resource"] in RESOURCE_REQUESTABLE and not span_like(r["resource"], r["pattern"]):
+            if rule_target(r["resource"], r["pattern"]) is None:
+                return Reject(
+                    "schema_error",
+                    f"{r['resource']} 的地址写作 主机:端口、主机:低-高 或 主机:*（主机写明一台、不带通配与空白，"
+                    f"端口 1 到 65535）：{r['pattern']!r}",
+                )
+    return None
+
+
+def open_scope_fault(scope: Sequence[ScopeRule], accept: str, cfg: Config) -> Reject | None:
+    """开题时写下的范围（open_problem）的三道检查，依次：
+    - 端口段与整机通配只在将抄入 exec_model 的题上、开关开着时收（006-8）；
+    - 三种形状都不是的 net 地址拒；
+    - 班次模型的开放道题，风险高于会话上限的规则拒：写进来也连不上（体质修炼 007）。"""
+    cont = accept == "open" and cfg.exec_model is not None
+    ceiling = OPEN_SHIFT_CEILING if accept == "open" and not cont else None
+    return spans_fault(scope, spans_refusal(cfg, cont)) or shape_fault(scope) or ceiling_fault(scope, ceiling)
+
+
+def ceiling_fault(rules: Sequence[ScopeRule], ceiling: str | None) -> Reject | None:
+    """开题时写下的规则里风险高于这道题会话上限的（ceiling 是 work.open_ceiling 那一档；None 即不查）：拒，
+    写明该怎么写。不在开题时拒的话，题开得出来，规则永远连不上，智能体申请拿到的是“开不了”（cz 2026-12-06）。"""
+    if ceiling is None:
+        return None
+    for r in rules:
+        if RISK_RANK[r["risk"]] > RISK_RANK[ceiling]:
+            return Reject(
+                "schema_error",
+                f"{r['resource']} {r['pattern']!r} 写的是 {r['risk']}：这道题的会话只开 {ceiling} 及以下的规则，"
+                f"写进来也连不上。写成 {ceiling}，或走起草按风险表定档；非用 {r['risk']} 不可，"
+                "就在设置里把执行模型换成做到做完为止（lanes.exec_model = continuous）再开",
+            )
+    return None
+
+
 # ---------- 解析：提议体里反复出现的几种形状 ----------
 
 
-def _rule(r: Obj) -> ScopeRule:
+def _rule(r: Obj, stated: bool = False) -> ScopeRule:
+    """stated：开题时写下的规则，可以带来源 from（体质修炼 006-7：题面里字面出现的地址，出自题面的哪里）。
+    别处（Intent 的 needs_scope、预览）给了也不留。"""
     risk = r.string("risk", "r2")  # 缺省 r2
     if risk not in RISKS:
         raise BadBody(f"risk 非法：{risk}")
-    return {"resource": r.text("resource"), "pattern": r.text("pattern"), "actions": r.texts("actions"), "risk": risk}
+    out: ScopeRule = {
+        "resource": r.text("resource"),
+        "pattern": r.text("pattern"),
+        "actions": r.texts("actions"),
+        "risk": risk,
+    }
+    if stated and "from" in r:
+        f = r.child("from")
+        if not {"start", "end", "sentence"} <= f.keys() <= {"start", "end", "sentence", "picked"}:
+            raise BadBody("规则的 from 字段为 start、end、sentence，可选 picked")
+        start, end, sentence = (f.raw[k] for k in ("start", "end", "sentence"))
+        if any(type(x) is not int for x in (start, end, sentence)):  # 这是新字段，不沿用“整数值的字符串也收”
+            raise BadBody("规则的 from：start、end、sentence 须为整数")
+        if not 0 <= start < end or sentence < 1 or f.raw.get("picked", True) is not True:
+            raise BadBody("规则的 from：0 ≤ start < end，sentence 从 1 起，picked 只在为真时给")
+        out["from"] = {"start": start, "end": end, "sentence": sentence}
+        if "picked" in f:
+            out["from"]["picked"] = True
+    return out
 
 
 MAX_CONTROL_INPUTS = 8

@@ -288,8 +288,15 @@ class TunshiRig(Rig):
         out = self.graph.submit("tok-human", pid, f"fu-{pid}-{self.n}", [{"op": "follow_up", "body": body}])
         assert out["ok"], out
 
-    def decide(self, request: str, decision: str = "approve", pid: str = "p1", reason: str | None = None) -> None:
-        """人在权限申请卡上批准或拒绝。"""
+    def decide(
+        self,
+        request: str,
+        decision: str = "approve",
+        pid: str = "p1",
+        reason: str | None = None,
+        risk: list[str] | None = None,
+    ) -> None:
+        """人在权限申请卡上批准或拒绝；risk 是批准时在卡上上调的风险（与规则一一对应）。"""
         self.n += 1
         body: dict[str, Any] = {
             "request": request,
@@ -298,6 +305,8 @@ class TunshiRig(Rig):
         }
         if reason:
             body["reason"] = reason
+        if risk:
+            body["risk"] = risk
         out = self.graph.submit("tok-human", pid, f"grant-{pid}-{self.n}", [{"op": "grant_scope", "body": body}])
         assert out["ok"], out
 

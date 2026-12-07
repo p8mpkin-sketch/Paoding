@@ -14,12 +14,21 @@ import socket
 import subprocess
 import threading
 import time
+from pathlib import Path
 
 import pytest
 from adapter_rig import FETCH, IMAGE, DockerRig, docker_ok, graph, lease_bootstrap, open_net_problem, upstream  # noqa: F401  fixture
 
 from paoding_adapter import backend as be
-from paoding_adapter.container import MCP_PORT, PROXY_PORT, RELAY_ALIAS, ContainerLauncher, ContainerProc, UnixBridge
+from paoding_adapter.container import (
+    MCP_PORT,
+    PROXY_PORT,
+    RELAY_ALIAS,
+    ContainerLauncher,
+    ContainerProc,
+    UnixBridge,
+    short_dir,
+)
 
 EXEC, SUBMIT, SHOW = "mcp__paoding__exec", "mcp__paoding__submit", "mcp__paoding__show"
 REAL_KEY = "sk-fake-upstream"  # 测试台交给端点代理的“真实密钥”（假的）：不得出现在容器里
@@ -133,8 +142,32 @@ def test_container_command_shape(tmp_path):
     assert d[d.index("--user") + 1] == "1000:1000" and "paoding.role=model" in d
 
 
-def test_unix_bridge_forwards_to_loopback(tmp_path, upstream):  # noqa: F811
+def test_sockets_live_in_a_short_directory(monkeypatch):
+    """套接字的路径有长度上限（macOS 上 104 字节）。启动器自己建的套接字目录在 /tmp 下，不在系统临时目录里：
+    macOS 的系统临时目录本身就有五十来个字节，加上目录名与文件名就在上限边上。"""
+    from paoding_adapter import container as ct
+
+    d = short_dir("pd-t-")
+    try:
+        assert d.parent == Path("/tmp") and d.is_dir() and d.stat().st_mode & 0o777 == 0o700
+        assert len(str(d / "proxy.sock")) < 40
+    finally:
+        d.rmdir()
+    monkeypatch.setattr(ct, "_docker", FakeDocker())
+    monkeypatch.setattr(ct.shutil, "which", lambda _: "/usr/bin/docker")
+    monkeypatch.setattr(ct.tempfile, "tempdir", "/var/folders/zz/zyxvpxvq6csfxvn_n0000000000000/T")  # 用不上它
+    launcher = ct.ContainerLauncher(IMAGE, 4001, 4002, transport="unix")
+    try:
+        assert launcher.sock_dir.parent == Path("/tmp")
+        assert all(len(str(launcher.sock_dir / name)) < 40 for name in ("proxy.sock", "mcp.sock"))
+    finally:
+        launcher.close()
+    assert not launcher.sock_dir.exists()
+
+
+def test_unix_bridge_forwards_to_loopback(upstream):  # noqa: F811
     port = upstream.server.server_address[1]
+    tmp_path = short_dir("pd-t-")
     b = UnixBridge(tmp_path / "u.sock", port)
     try:
         s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -152,6 +185,7 @@ def test_unix_bridge_forwards_to_loopback(tmp_path, upstream):  # noqa: F811
     finally:
         b.close()
     assert not (tmp_path / "u.sock").exists()
+    tmp_path.rmdir()
 
 
 # ---------- 需要 Docker ----------
@@ -167,7 +201,7 @@ def test_session_runs_in_model_container(crig, graph):  # noqa: F811
         "bootstrap",
         [
             {"tool": EXEC, "input": {"cmd": FETCH.format(host=host, path="value")}},
-            {"tool": "Write", "input": {"file_path": "answer.txt", "content": "$r0.output"}},
+            {"tool": "Edit", "input": {"file_path": "answer.txt", "old_string": "", "new_string": "$r0.output"}},
             {"tool": "Read", "input": {"file_path": "answer.txt"}},
             {
                 "tool": SUBMIT,
@@ -182,7 +216,7 @@ def test_session_runs_in_model_container(crig, graph):  # noqa: F811
     assert rec.status == "released" and rec.release["outcome"] == "done" and rec.exit_codes == [0]
     init = next(e for e in rec.events if e.get("subtype") == "init")
     assert init["cwd"] == "/workspace"  # CLI 看到的是容器里的路径，不是宿主的
-    assert set(init["tools"]) >= {"Read", "Write", EXEC, SUBMIT, SHOW} and "Bash" not in init["tools"]
+    assert set(init["tools"]) >= {"Read", "Edit", EXEC, SUBMIT, SHOW} and "Bash" not in init["tools"]
     results = [e for e in rec.events if e["type"] == "user"]
     assert "v-7741" in results[0]["message"]["content"][0]["content"]  # exec 的回显经 MCP 回到容器里
     assert "v-7741" in results[2]["message"]["content"][0]["content"]  # 文件工具读的是共享的工作区
@@ -327,7 +361,7 @@ def test_soft_line_reaches_the_cli_and_closing_round_resumes_in_a_new_container(
     lid = lease_bootstrap(graph)
     crig.script_for(
         "bootstrap",
-        [{"tool": "Write", "input": {"file_path": "note.txt", "content": "第一轮"}}, {"hang": 120}],
+        [{"tool": "Edit", "input": {"file_path": "note.txt", "old_string": "", "new_string": "第一轮"}}, {"hang": 120}],
         resume_steps=[
             {"tool": "Read", "input": {"file_path": "note.txt"}},
             {"tool": SUBMIT, "input": {"ops": [], "final": {"outcome": "unsolved"}}},

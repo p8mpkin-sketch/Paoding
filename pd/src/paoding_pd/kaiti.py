@@ -2,6 +2,7 @@
 
     pd kaiti "<原文>" [--answer <答案> | --answer-file f] [--file 原文文件] [--draft-file 草案.json]
                      [--profile 档案名] [--settings 设置.json] [--priors 先验表.yaml] [--strict] [--yes]
+                     [--statement-grants]
 
 - 原文 → 前置抽取（答案剪出）→ 起草（模型只指认区间）→ 校验 vet → 确认卡 → 人回车 → 开题批次。
 - 没有答案、检查命令（或命令只作自检项）、已登记平台的题进开放道：不出确认卡，直接开题（开题零出站时）。
@@ -9,11 +10,14 @@
 - 起草模型经端点代理：地址 PD_DRAFT_URL，"开题"账户的任务令牌 PD_DRAFT_TOKEN（不是模型密钥，不写进任何文件）；
   模型名取设置层的起草档案（--profile 或 models.routes.draft），没有档案时取 PD_DRAFT_MODEL。
   --draft-file 直接给一份草案（离线读数、无模型时用），同样要过 vet。
+- 题面里写明的地址开题即批（体质修炼 006-7）缺省不批：它只在接了执行层（任务级环境）的部署上成立，这是一条部署事实，
+  本机这条路不知道。给了 --statement-grants 才按设置文件的 grants.statement 说话（cz 2026-12-06，变更表 006 的 16.3）。
 - 一期零确认开关不放行（cz 2026-11-19）：练习道候选也要人确认。答案写进本机保密库（<home>/vault），批次里只有 VaultRef。
 """
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import sys
@@ -55,6 +59,11 @@ def add_parser(sp: Any) -> None:
     k.add_argument("--yes", action="store_true")
     k.add_argument("--strict", action="store_true", help="严格判定：没有答案、检查命令或已登记平台就不开题")
     k.add_argument(
+        "--statement-grants",
+        action="store_true",
+        help="题面里写明的地址开题即批，按设置文件的 grants.statement；只给接了执行层（任务级环境）的部署用。缺省不批",
+    )
+    k.add_argument(
         "--yes-command",
         action="store_true",
         help="命令判据有外发的形状时，确认这条命令只检查、不提交（记进出处账，来源记人）",
@@ -74,6 +83,10 @@ def cmd_kaiti(local: Any, a: Any, w: Any, read: Any, model: ModelPort | None = N
         answer = Path(a.answer_file).read_text(encoding="utf-8")
     intake = Intake.load()
     settings = Settings.from_doc(_doc(a.settings))
+    # 题面里写明的地址开题即批（体质修炼 006-7）只在接了执行层的部署上成立，本机这条路不知道部署有没有：
+    # 缺省关，给了 --statement-grants 才由设置项 grants.statement 说话（与组装根在没有执行层时关它同一个理由）
+    if not getattr(a, "statement_grants", False):
+        settings = dataclasses.replace(settings, statement_grants=False)
     priors = TablePriors.load(a.priors) if a.priors else placeholder_priors()
     ext = intake.extract(raw)
     catalog = installed_catalog()  # 判据形态目录：注册表与连接器档案驱动（external-verdict §5.8）
@@ -94,7 +107,7 @@ def cmd_kaiti(local: Any, a: Any, w: Any, read: Any, model: ModelPort | None = N
                     w("，或用 --draft-file\n")
                     return 2
                 model = MessagesClient(url, token, mname)
-            d = draft(ext, has_answer, model, name, kinds=catalog.kinds())
+            d = draft(ext, has_answer, model, name, kinds=catalog.kinds(), quoted=settings.stated_ok("open"))
     except (DraftError, ValueError, OSError) as e:
         err = str(e)
     v = vet(

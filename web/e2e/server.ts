@@ -1,5 +1,6 @@
 // Playwright 用的服务：构建产物（dist/）加进程内假后端，剧本不自动播放，测试自己推进。
 // 只有测试用的 /__e2e/step 推进一步；页面本身只走 /v1/，与连真图服务时相同。
+// /__e2e/append 给测试直接往日志里追加事件：剧本里没有的局面（例如做到做完为止的任务上等人批的申请）由测试自己摆。
 import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
 import { extname, join, normalize } from "node:path";
@@ -20,6 +21,24 @@ createServer((req, res) => {
     mock = createMock();
     api = nodeMiddleware(mock);
     return void res.writeHead(200).end("{}");
+  }
+  if (url.pathname === "/__e2e/append" && req.method === "POST") {
+    const chunks: Buffer[] = [];
+    req.on("data", (c: Buffer) => chunks.push(c));
+    req.on("end", () => {
+      // events 逐条追加；body 里的 "$blob:<文字>" 换成这段文字的 Blob 摘要，"$id:<前缀>:<第几条>" 换成前面某一条的 id
+      const { pid, events } = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { pid: string; events: { actor: Parameters<typeof mock.append>[1]; kind: string; body: Record<string, unknown> }[] };
+      const seqs: number[] = [];
+      const fill = (v: unknown): unknown =>
+        typeof v === "string" && v.startsWith("$blob:") ? mock.putBlob(v.slice(6))
+        : typeof v === "string" && v.startsWith("$id:") ? `${v.split(":")[1]}_${seqs[Number(v.split(":")[2])]}`
+        : Array.isArray(v) ? v.map(fill)
+        : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, fill(x)]))
+        : v;
+      for (const e of events) seqs.push(mock.append(pid, fill(e.actor) as typeof e.actor, e.kind, fill(e.body) as Record<string, unknown>).seq);
+      res.writeHead(200).end(JSON.stringify({ seqs }));
+    });
+    return;
   }
   if (url.pathname.startsWith("/v1/")) return api(req, res);
   const file = normalize(join(dist, url.pathname));

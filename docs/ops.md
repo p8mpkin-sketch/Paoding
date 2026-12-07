@@ -16,6 +16,8 @@
 | `analyses/` | 方案分析实例（配置 `analysis.enabled`）每道题的分析工作区导出，界面读它；产物已登记进 Blob（[焚决 13 §7](./design/fenjue/13-kernel.md#7-分析实例)） | 不用 |
 | `logs/stack.log` | 结构化日志（轮转，10 MB × 5） | 不用 |
 | `human.token` | 人的令牌（权限 600）；删掉后下次启动重新生成 | 不用 |
+| `writer.lock` | 写者锁：运行中的全栈拿着它，`pd` 看见就把写交给全栈（经 HTTP），不在它背后直接写日志 | 不用 |
+| `writer.json` | 拿着写者锁的全栈的地址与进程号；停机时删掉，崩溃留下的不作数 | 不用 |
 | `config.yaml` 或 `config.json` | 配置，可省 | 随你的配置管理 |
 
 ## 健康检查

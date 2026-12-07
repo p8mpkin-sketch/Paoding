@@ -119,6 +119,8 @@ def test_full_stack_solves_a_problem_end_to_end(tmp_path):
     url = stack.start()
     try:
         token = (home / "human.token").read_text().strip()
+        # 服务都起来了：图服务、端点代理、工具端点三个口已经告诉任务级环境那一层（出口网关据此硬拒）
+        assert int(url.rsplit(":", 1)[1]) in stack.taskenvs.reserved and len(stack.taskenvs.reserved) == 3
         opened = open_problem(url, token, PID)
         assert opened["ok"], opened
         watcher = Watcher(url, PID)

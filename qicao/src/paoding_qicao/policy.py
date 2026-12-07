@@ -109,6 +109,17 @@ class Settings:
     grants_runtime: bool = False
     # 开放道（docs/design/open-lane/ §11 回滚开关 lanes.open）：关掉后校验恢复判据先行，判不了就拒绝
     lanes_open: bool = True
+    # 体质修炼 006-7：题面里写明的地址开题即批。只在做完模型的题上生效（lanes.exec_model = continuous）；
+    # grants.statement 是它的回滚开关，设置里没写这一项时按开
+    statement_grants: bool = True
+    exec_model: str | None = None
+    # 做完模型的题起在哪个镜像上（17 §6.3，变更表 006 第十七节）：{base, baseline_ref}，baseline_ref 带开题这一刻的
+    # 镜像摘要。不是设置项，是部署事实：组装根按登记的镜像给；None 即模板缺省
+    continuous_env: Mapping[str, str] | None = None
+
+    def stated_ok(self, accept: str) -> bool:
+        """这道题上，题面里写明的地址开题时进不进授权范围：开题零出站、做完模型、会进开放道、开关开着。"""
+        return self.grants_runtime and self.statement_grants and self.exec_model == "continuous" and accept == "open"
 
     @classmethod
     def from_doc(cls, doc: Any) -> Settings:
@@ -129,6 +140,8 @@ class Settings:
             ver,
             bool(grants.get("runtime", False)),
             bool(lanes.get("open", True)),
+            bool(grants.get("statement", True)),
+            "continuous" if lanes.get("exec_model") == "continuous" else None,
         )
 
     def risk_of(self, resource: str, pattern: str, actions: list[str]) -> tuple[str, int | None]:

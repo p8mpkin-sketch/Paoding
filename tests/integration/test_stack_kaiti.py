@@ -19,6 +19,7 @@ sys.path.insert(0, str(ROOT / "scripts" / "e2e"))
 
 from drive import call  # noqa: E402
 from kaiti_hub import KaitiConfigError, kaiti_config  # noqa: E402
+from settings_hub import PACKAGE_SOURCES  # noqa: E402
 from stack import Stack, StackConfig  # noqa: E402
 
 TEXT = "目标在 q1:8080，登录后页面会显示一个答案串，交出来。半小时内搞定。答案：PD-7Q2M9XKD"
@@ -281,6 +282,19 @@ def test_settings_sources_are_read_only_and_follow_caps(stack):
     with pytest.raises(urllib.error.HTTPError) as e:
         call(url, "/v1/settings/sources", {"x": 1}, token=s.human_token)
     assert e.value.code in (404, 405)
+
+
+def test_settings_sources_say_what_the_assembly_root_has_opened(stack):
+    """设置页据此决定出不出对应的开关：没有执行层的部署（executor: none）没有任务级环境，题面地址开题即批、
+    端口段与整台主机、包源表都没有出口执行，设置项改了也不起作用，设置页就不摆它们（接上的部署见
+    test_stack_wiring.py）。内置的那张包源表也从这里带出：设置里没写 net 一节时用的就是它，设置页拿它做起点。"""
+    s, url = stack
+    out = call(url, "/v1/settings/sources")
+    assert out["live"] == {"statement": False, "packages": False, "spans": False}
+    assert out["packages"] == {"builtin": list(PACKAGE_SOURCES)}
+    s.kaiti.stated = True
+    s.packages_live = True
+    assert call(url, "/v1/settings/sources")["live"] == {"statement": True, "packages": True, "spans": False}
 
 
 def test_one_sentence_opens_with_zero_egress(stack):

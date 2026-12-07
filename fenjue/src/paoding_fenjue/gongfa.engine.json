@@ -5,13 +5,13 @@
    "h1.triad@1",
    "h1.tunshi@2",
    "h1.recall@1",
-   "h1.review@1"
+   "h1.review@2"
   ],
   "H2": [
-   "h2.sinan@2"
+   "h2.sinan@3"
   ],
   "H3": [
-   "h3.base@2",
+   "h3.base@3",
    "h3.kb@1",
    "h3.tunshi-tools@1"
   ],
@@ -79,8 +79,33 @@
    "fire": "h3.base@2",
    "from": "h3.base@1",
    "change": "本火修订，不升品阶：工具面加 review（复核会话交回读数，地图 Q34）"
+  },
+  {
+   "fire": "h3.base@3",
+   "from": "h3.base@2",
+   "change": "本火修订，不升品阶：做完模型的会话在任务级环境上多 jobs、env、ask_human，exec 到时转后台（执行模型重做 17 §6.5、§6.6、§4.5，1e）"
+  },
+  {
+   "fire": "h1.solo@3",
+   "from": "h1.solo@2",
+   "change": "本火修订，不升品阶：做完模型的求解会话（任务级环境上）换一份提示词，开头写明处境且与执行同源，没交付就停时原地续接，没有轮数上限（执行模型重做 17 §4.3、§4.4、§5，1e）"
+  },
+  {
+   "fire": "h2.sinan@3",
+   "from": "h2.sinan@2",
+   "change": "本火修订，不升品阶：做完模型的题上，求解会话接连一次工具调用都没有就以故障结束时，司南按 2 的幂次退避再派，封顶 300 秒；人可以立即重试（执行模型重做 17 §4.3 第 4 条，1e）"
+  },
+  {
+   "fire": "h1.solo@4",
+   "from": "h1.solo@3",
+   "change": "本火修订，不升品阶：两份求解提示词的工具一行照 CLI 实际给的写（--bare 下自带文件工具只有 Read、Edit；新建文件用 Edit，找文件、搜内容用 exec）。cz 2026-12-06 真机看到写 PLAN.md 时 Write 不存在"
+  },
+  {
+   "fire": "h1.review@2",
+   "from": "h1.review@1",
+   "change": "本火修订，不升品阶：复核提示词的工具一行照 CLI 实际给的写（只有 Read；找文件、搜内容用 exec），原来写的 Glob、Grep 从没给到过"
   }
  ],
  "variant": "engine",
- "base": "3949ac90a98fa3a7b064df61330a9ed1c6b3467d917163f01377a6c3408e7574"
+ "base": "f02e35a2b1b1f63457b5335db1852f6878750e07365424f21aa46dec10727745"
 }

@@ -26,6 +26,7 @@ TaskControl）交互，跨进程部署时把端口换成 HTTP 客户端即可，
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import json
 import logging
 import os
@@ -36,6 +37,7 @@ import shutil
 import subprocess
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -46,6 +48,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 from analysis_hub import AnalysisHub, default_bang  # noqa: E402
 from connector_hub import ConnectorHub  # noqa: E402
+from image_registry import CONTINUOUS_BASE, DEFAULT_BASES, Images  # noqa: E402
 from kaiti_hub import KaitiHub, kaiti_config, practice_doc  # noqa: E402
 from knowledge_hub import KnowledgeHub, knowledge_config  # noqa: E402
 from memory_hub import MemoryHub, memory_config  # noqa: E402
@@ -63,7 +66,8 @@ from paoding_judgebox.contract import (  # noqa: E402
     load_registry,
 )
 from paoding_watchdog.contract import DogConfig, Watchdog  # noqa: E402
-from settings_hub import KEY_NOTE, SettingsHub, SettingsStore  # noqa: E402
+from paoding_watchdog.dog import SOFT_LINE  # noqa: E402  哮天犬叫收尾的那条线：处境里写的是同一个数
+from settings_hub import KEY_NOTE, PACKAGE_SOURCES, SettingsHub, SettingsStore, packages_of  # noqa: E402
 from settings_hub import defaults as settings_defaults  # noqa: E402
 
 from paoding_adapter.contract import (  # noqa: E402
@@ -86,7 +90,7 @@ from paoding_adapter.contract import (  # noqa: E402
     local_launcher,
 )
 from paoding_adapter.purge import purge_workspaces  # noqa: E402
-from paoding_executor.contract import DockerExecutor, sweep_orphans  # noqa: E402
+from paoding_executor.contract import DockerExecutor, TaskEnvs, TaskState, sweep_orphans  # noqa: E402
 from paoding_fenjue.contract import (  # noqa: E402
     GONGFA_ENV,
     engine_gongfa_path,
@@ -106,7 +110,9 @@ from paoding_graph.contract import (  # noqa: E402
     TokenRegistry,
     load_policy,
     views,
+    waiting_since,
 )
+from paoding_pd.contract import WriterBusy, WriterLock  # noqa: E402
 from paoding_qicao.contract import catalog_of  # noqa: E402
 from paoding_sinan.contract import Sinan, SinanConfig  # noqa: E402
 
@@ -126,6 +132,8 @@ def log(component: str) -> logging.Logger:
 from oplog import ctx, setup_logging  # noqa: E402,F401  （组装根的日志格式在 scripts/oplog.py）
 
 # ---------- 配置 ----------
+
+_CONTAINER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")  # 容器服务认的容器名
 
 
 @dataclass
@@ -147,14 +155,28 @@ class StackConfig:
     model: str = ""  # real：传给 CLI 的 --model
     usage: dict | None = None  # 假上游每个请求回报的 usage
     executor: str = "docker"  # docker | none（none：没有 exec，只适合看界面）
-    bases: dict = field(default_factory=lambda: {"basic": "python:3.12-slim"})
+    # 基础规格名 → 镜像（配置里写的逐项盖在缺省上）；做完模型的题开在 continuous_base 上，写 basic 即撤回
+    # （变更表 006 第十七节，见 image_registry.py）
+    bases: dict = field(default_factory=lambda: dict(DEFAULT_BASES))
+    continuous_base: str = CONTINUOUS_BASE
+    gateway_image: str = ""  # 任务级执行环境的出口网关的镜像（python3 加 nft）；空即执行层的缺省
+    # 任务级执行环境里装得了系统包（17 §6.4，体质修炼 006-11）：执行容器以管理员身份、带装包要的几项能力运行。
+    # 写 false 即撤回：能力全丢、只许 pip，只对之后建起来的环境起作用（executor.system_packages）
+    env_system_packages: bool = True
+    # 伴随服务（executor.companions）：部署登记的本机容器名，例如连评测台的中继。题的规则里写到它时，任务级环境
+    # 按本机容器把它接进任务网络；它晚起、或被删了同名重建，巡查每轮把它接回去。登记不放行：照旧要有规则
+    companions: tuple = ()
     poll_s: float = 0.5  # 司南与判官的轮询间隔
     dog_interval_s: float = 2.0
     reclaim_grace_s: float = 60.0  # 租约结束后过这么久，才按租约标签回收它留下的沙箱（执行层 reclaim 的宽限）
+    env_hibernate_s: float = 1800.0  # 任务级执行环境：题等人满这么久就休眠（停而不删；执行模型重做 17 §6.2）
+    env_close_grace_s: float = 600.0  # 任务级执行环境：关题后过这么久销毁
     ttl_s: int = 600
     max_sessions: int = 3  # 每道题同时在途的会话上限（司南的线程池大小）；1 即串行
     renew_s: float = 60.0
-    stall_s: float = 120.0
+    # 一次模型请求多久没有任何输出算停滞（17 §4.4：600 秒；工具调用在途时不计）。与适配层 AdapterConfig 的缺省同一个数。
+    # 会话的 CLI 不带分块输出，一次长回应写完之前流上什么都没有：取得太短，长思考会被中断、白花一次
+    stall_s: float = 600.0
     # 运维（P2-3）。log：level（debug|info|warning|error）、format（stderr 的格式 json|text）、
     # file（相对 home；空串即不写文件）、access（HTTP 访问日志，缺省关）
     log: dict = field(
@@ -213,10 +235,28 @@ class StackConfig:
             },
             **({"program": _program(be["program"])} if be.get("program") else {}),
             executor=ex.get("kind", "docker"),
-            **({"bases": ex["bases"]} if "bases" in ex else {}),
+            **({"bases": {**DEFAULT_BASES, **ex["bases"]}} if "bases" in ex else {}),
+            **({"continuous_base": _base(ex["continuous_base"])} if "continuous_base" in ex else {}),
+            **({"gateway_image": str(ex["gateway_image"])} if ex.get("gateway_image") else {}),
+            **(
+                {"env_system_packages": _flag(ex["system_packages"], "executor.system_packages")}
+                if "system_packages" in ex
+                else {}
+            ),
+            **({"companions": _companions(ex["companions"])} if "companions" in ex else {}),
             **{
                 k: raw[k]
-                for k in ("poll_s", "dog_interval_s", "reclaim_grace_s", "ttl_s", "renew_s", "stall_s", "max_sessions")
+                for k in (
+                    "poll_s",
+                    "dog_interval_s",
+                    "reclaim_grace_s",
+                    "env_hibernate_s",
+                    "env_close_grace_s",
+                    "ttl_s",
+                    "renew_s",
+                    "stall_s",
+                    "max_sessions",
+                )
                 if k in raw
             },
         )
@@ -231,8 +271,10 @@ class StackConfig:
             cfg.analyses_dir = (base / str(raw["analyses_dir"])).resolve()
         cfg.analysis = analysis_config(raw.get("analysis"))
         for k, v in over.items():
-            if v is not None:
-                setattr(cfg, k, v)
+            if v is not None:  # 参数给的 bases 与配置文件里写的一个规矩：逐项盖上去，缺省的 full 不会被丢
+                setattr(cfg, k, {**cfg.bases, **v} if k == "bases" else v)
+        if cfg.continuous_base not in cfg.bases:
+            raise ValueError(f"executor.continuous_base 写的 {cfg.continuous_base!r} 没有在 executor.bases 里登记")
         return cfg
 
     def log_file(self) -> Path | None:
@@ -323,6 +365,11 @@ def docker_available() -> bool:
     return bool(shutil.which("docker")) and subprocess.run(["docker", "info"], capture_output=True).returncode == 0
 
 
+def realm_of(home: Path) -> str:
+    """这一套数据的标识：数据目录（解析后的绝对路径）的摘要。同一个目录重启多少次都是它；换一个目录就是另一套。"""
+    return hashlib.sha256(str(home.resolve()).encode()).hexdigest()[:12]
+
+
 # ---------- 组装 ----------
 
 
@@ -391,9 +438,13 @@ class Stack:
         self.beats: dict[str, dict] = {}  # 各循环的心跳：最近一轮的时刻与最近一次失败（/healthz 读）
         self._docker_probe = (0.0, True)
         self.workers: dict[str, threading.Thread] = {}
+        self.sinans: dict[str, Sinan] = {}  # 每道在调度的题的司南：故障退避的读与“立即重试”找它
+        # 司南的钟（故障退避，单调秒数）：每道题的司南起来时取；测试换成可拨的，退避的等待不用真等
+        self.sinan_clock: Callable[[], float] = time.monotonic
         self.crashed: list[dict] = []  # 因缺陷退出的组件线程（_thread_died 记下）
         self._prev_hook = threading.excepthook
         self._stopped = False
+        self.writer: WriterLock | None = None  # 数据目录的写者锁：start 拿、stop 放（paoding_pd/live.py）
         home = cfg.home
         home.mkdir(parents=True, exist_ok=True)
 
@@ -473,6 +524,35 @@ class Stack:
             if cfg.executor == "docker"
             else None
         )
+        # 任务级执行环境（执行模型重做 17 §6）：寿命跟着题。这一套数据的标识取数据目录的摘要，进程重启不变，
+        # 重启后按它把在跑的环境认领回来。做完模型的题上的求解会话用它（适配层的 task_envs）；清扫钩子也管它。
+        # 它的出站只经出口网关（§7.2）。焚决自己的几个服务口等服务起来之后告诉它（_own_ports）：到私网地址的这些口硬拒。
+        self.taskenvs = (
+            TaskEnvs(
+                self.executor,
+                realm_of(home),
+                home / "taskenv",
+                **({"gateway_image": cfg.gateway_image} if cfg.gateway_image else {}),
+                system_packages=cfg.env_system_packages,
+                companions=cfg.companions,
+            )
+            if self.executor is not None
+            else None
+        )
+        # 有了任务级环境，前几份留着的放行一起打开（1e 接线，变更表 006 第十六节）：题面里写明的地址开题即批
+        # （起草服务，006-7）、批了就开（适配层，006-9）、端口段与整台主机（内核的形状开关，006-8）、包源表
+        # （设置页那一节）。打开之后由设置项说话（grants.statement、grants.spans、net.packages）。没有执行层的部署
+        # （executor: none）没有任务级环境，这几样照旧关着：规则进了授权范围也没有出口执行它
+        self.live = self.taskenvs is not None
+        self.kaiti.stated = self.live
+        # 做完模型的题开在能力完整的镜像上（变更表 006 第十七节）：起草时记下镜像摘要，处境里的清单从实际起的镜像里读。
+        # 启动时先问一次：镜像不在就在日志里说清楚（之后建好，下一次起草就用上）
+        self.images = Images(cfg.bases, cfg.continuous_base) if self.live else None
+        if self.images is not None:
+            self.kaiti.continuous_env = self.images.continuous_env
+            self.images.continuous_env()
+        self.packages_live = self.live
+        self._companions_check(cfg.companions)
 
         # Adapter：上游（假上游或真模型端点）→ 端点代理 → 工具端点 → 会话运行器
         real = cfg.backend == "real"
@@ -495,6 +575,7 @@ class Stack:
             SettingsStore(home / "settings", settings_defaults(endpoint=cfg.upstream if real else "", model=cfg.model)),
             self.graph,
             self.proxy,
+            spans_live=self.live,
         )
         self.settings.mount(self.http)
         # 练习道信封（一句话开题第三期）：内核加载即休眠；练习上限跟着设置层走
@@ -503,15 +584,12 @@ class Stack:
         # 起草服务读同一份设置（单题硬顶、风险表），不再读 kaiti.settings 静态文件
         self.kaiti.use_settings(lambda: self.settings.store.settings)
         # 设置页的两节只读（宪章 Q6）：练习道信封（内核此刻加载的那一份）与预算先验表
-        self.http.mount(
-            "GET",
-            r"/v1/settings/sources",
-            lambda q, b: self.kaiti.sources(self.settings.store.settings["caps"], self.graph.cfg.practice),
-        )
+        self.http.mount("GET", r"/v1/settings/sources", lambda q, b: self.sources())
         self.endpoint = ToolEndpoint()
         # 端点先起：模型容器的启动器要知道它们在本机回环上的端口
         proxy_port = self.proxy.serve()[1]
         mcp_port = int(self.endpoint.serve().rsplit(":", 1)[1])
+        self._own_ports(proxy_port, mcp_port)
         if real:
             self.cfg.scripts = dict.fromkeys(TASK_KINDS, "real")  # 真实后端各类任务都开；这张表只对假 CLI 有意义
             binding = CliBinding(model=cfg.model, **({"program": list(cfg.program)} if cfg.program else {}))
@@ -569,6 +647,13 @@ class Stack:
             # 分析工作区导出到这里（界面的方案分析读端点按 <home>/analyses/<题号>/ 读）
             analysis_export=(home / "analyses") if drivers else None,
             extra_env={"PD_LIB": DRIVER_LIB_IN_CONTAINER} if drivers and in_box else {},
+            # 做完模型的题接到任务级环境（1e 接线）：求解会话用这道题自己的环境，出站经出口网关；
+            # 批了就开（006-9）；包源表读当前设置；处境里的软线与哮天犬叫收尾的那条线同一个数
+            task_envs=self.taskenvs,
+            approved_open=self.live,
+            packages=lambda: packages_of(self.settings.store.settings),
+            soft_line=SOFT_LINE,
+            image_note=self.images.note if self.images is not None else None,
         )
         self.runner = SessionRunner(
             self.adapter_cfg,
@@ -582,6 +667,10 @@ class Stack:
             launcher=self.launcher,
         )
 
+        # 故障退避（h2.sinan@3，17 §4.6）：退避到第几次、还要等多久是司南的运行时事实，不进事件账；
+        # 任务页顶部“出了故障，正在重试”读它，人点“立即重试”写它
+        self.http.mount("GET", r"/v1/problems/(?P<pid>[^/]+)/retry", self._retry_view)
+        self.http.mount("POST", r"/v1/problems/(?P<pid>[^/]+)/retry", self._retry_now, human=True)
         # 会话的实时活动（开放道进度可见性）：工作台的“会话活动”面板按游标轮询
         self.http.mount("GET", r"/v1/leases/(?P<id>l_[0-9]+)/activity", self._activity)
         # 进化读数（焚决 04 §7）：品阶史、已裁炼档与结局统计、常设留出两臂的读数。只读
@@ -615,6 +704,7 @@ class Stack:
         )
         self.url = ""
         self._lease_end_ts: dict[str, int] = {}
+        self._close_ts: dict[str, int] = {}
 
     def _lease_ended_s(self, lease_id: str) -> float | None:
         """执行层按租约标签回收时问的那一句：这个租约在本实例的账上结束多久了（秒）。
@@ -630,9 +720,43 @@ class Stack:
             self._lease_end_ts[lease_id] = evs[0]["ts"]
         return (int(time.time() * 1000) - self._lease_end_ts[lease_id]) / 1000
 
+    def _task_state(self, pid: str) -> TaskState | None:
+        """任务级环境的清扫问的那一句：这道题现在怎样。账上没有这道题答“不存在”；关了的答关了多久；
+        没关的答等人多久了（不在等人是 None）。查不到关题那条事件的时刻答 None（执行层就不碰）。"""
+        st = self.graph.state
+        p = st["problems"].get(pid)
+        if p is None:
+            return TaskState(exists=False)
+        now = int(time.time() * 1000)
+        if p.get("closed"):
+            if pid not in self._close_ts:
+                seq = p.get("closed_seq")
+                evs = self.graph.events(pid, seq - 1, limit=1, upto=seq) if seq else []
+                if not evs or evs[0]["seq"] != seq:
+                    return None
+                self._close_ts[pid] = evs[0]["ts"]
+            return TaskState(closed_s=(now - self._close_ts[pid]) / 1000)
+        since = waiting_since(st, pid)
+        return TaskState(waiting_s=None if since is None else max(0.0, (now - since) / 1000))
+
+    def _companions_check(self, names: tuple) -> None:
+        """伴随服务启动时问一次：不在的在日志里说清楚。不在也照常起：它起来之后，巡查把它接进要它的任务网络。"""
+        if names and self.taskenvs is None:
+            log("executor").warning("登记了伴随服务 %s，这个部署却没有执行层（executor: none）：不起作用", list(names))
+            return
+        for name in names:
+            try:
+                p = subprocess.run(["docker", "inspect", "--type", "container", name], capture_output=True, timeout=10)
+                there = p.returncode == 0
+            except (OSError, subprocess.SubprocessError):
+                there = False
+            if not there:
+                log("executor").warning("伴随服务 %s 现在不在：题里连它的会话等它起来（巡查每轮会把它接上）", name)
+
     def _sweep(self) -> list[str]:
-        """哮天犬的清扫钩子：原有的孤儿清扫（属主进程已死的），加上执行层的回收（启动失败的复查、按租约标签兜底）。
-        两段互不牵连：哪一段出错都不耽误另一段；原有那一段的环境故障照旧抛给巡查循环去记。"""
+        """哮天犬的清扫钩子：原有的孤儿清扫（属主进程已死的），加上执行层的回收（启动失败的复查、按租约标签兜底），
+        再加任务级环境的料理（认领、题关了或不存在的销毁、等人久了的休眠）。
+        三段互不牵连：哪一段出错都不耽误别的；原有那一段的环境故障照旧抛给巡查循环去记。"""
         assert self.executor is not None
         first: BaseException | None = None
         names: list[str] = []
@@ -644,6 +768,11 @@ class Stack:
             names += self.executor.reclaim(self._lease_ended_s, self.cfg.reclaim_grace_s)
         except Exception:  # noqa: BLE001  新回收的缺陷不能带倒巡查（过期回收、预算、原有清扫）
             log("watchdog").exception("按租约标签回收出错，本轮跳过")
+        try:
+            if self.taskenvs is not None:
+                names += self.taskenvs.tend(self._task_state, self.cfg.env_hibernate_s, self.cfg.env_close_grace_s)
+        except Exception:  # noqa: BLE001  同上：任务级环境的料理出错不能带倒巡查
+            log("watchdog").exception("任务级环境的料理出错，本轮跳过")
         if first is not None:
             raise first
         return names
@@ -708,6 +837,24 @@ class Stack:
                 prices[tier] = [int(round(row["input"] * 1000)), int(round(row["output"] * 1000))]
         return {k: v for k, v in models.items() if v}, prices
 
+    def _retry_view(self, q: dict, body: object) -> dict:
+        """GET /v1/problems/{pid}/retry：司南此刻是否在故障退避。{"backoff": null} 或
+        {"backoff": {"retry", "in_s", "wait_s", "why"}}（第几次重试、还要等几秒、这一档的间隔、最近一次的原因）。"""
+        if q["pid"] not in self.graph.state["problems"]:
+            raise MountError(404, "unknown_ref", f"没有题 {q['pid']}")
+        s = self.sinans.get(q["pid"])
+        return {"problem": q["pid"], "backoff": s.backoff(q["pid"]) if s is not None else None}
+
+    def _retry_now(self, q: dict, body: object) -> dict:
+        """POST /v1/problems/{pid}/retry：人点了“立即重试”。没在退避时 409 not_backing_off。"""
+        if q["pid"] not in self.graph.state["problems"]:
+            raise MountError(404, "unknown_ref", f"没有题 {q['pid']}")
+        s = self.sinans.get(q["pid"])
+        if s is None or not s.retry_now(q["pid"]):
+            raise MountError(409, "not_backing_off", "这道题没在故障退避，不用重试")
+        log("sinan").info("%s 人点了立即重试", q["pid"], extra=ctx(problem_id=q["pid"]))
+        return {"problem": q["pid"], "backoff": s.backoff(q["pid"])}
+
     def _activity(self, q: dict, body: object) -> dict:
         """GET /v1/leases/{id}/activity?after=N[&as_of=seq]：会话的工具调用、自述、耗时与花费。
 
@@ -747,12 +894,32 @@ class Stack:
         active = bool(lease["active"]) and as_of is None
         return {**out, "problem_id": lease["problem_id"], "kind": lease["kind"], "active": active}
 
+    # 包源表有没有人读：本部署接上了任务级环境才有（适配层按“包源”档位编规格）。没有时设置页不摆包源一节
+    packages_live = False
+
+    def sources(self) -> dict[str, Any]:
+        """GET /v1/settings/sources：起草服务的两节只读，加包源表内置的那一张（设置里没写 net 一节时用的就是它）。"""
+        out = self.kaiti.sources(self.settings.store.settings["caps"], self.graph.cfg.practice)
+        out["packages"] = {"builtin": list(PACKAGE_SOURCES)}
+        out["live"] = {**out["live"], "packages": self.packages_live, "spans": self.settings.spans_live}
+        return out
+
+    def _own_ports(self, *ports: int) -> None:
+        """焚决自己的服务口：出口网关对“到私网地址的这些口”硬拒，授权范围里写了那个地址也不开。
+        宿主在网桥上的地址网关本来就一律不放行；这一条兜的是宿主在局域网里的那个地址。"""
+        if self.taskenvs is not None:
+            self.taskenvs.reserved = tuple(sorted({*self.taskenvs.reserved, *ports}))
+
     # ---------- 起 ----------
 
     def start(self) -> str:
         """按次序起：图服务 → 判官运行器 → 司南 → 哮天犬。返回图服务的地址。"""
+        self._take_writer()
         threading.excepthook = self._thread_died
         self.url = self.http.serve()
+        assert self.writer is not None
+        self.writer.announce(self.url)  # pd 照这个地址把写交给本进程
+        self._own_ports(int(self.url.rsplit(":", 1)[1]))
         log("graph").info(
             "HTTP + SSE 在 %s（链头 seq=%d，题 %d 道；人的令牌在 %s）",
             self.url,
@@ -786,6 +953,19 @@ class Stack:
             "" if self.executor else "（执行层 none，不清扫容器）",
         )
         return self.url
+
+    def _take_writer(self) -> None:
+        """拿住数据目录的写者锁：本进程是这份日志唯一的写者，pd 看见锁在这里就经 HTTP 把写交过来，
+        不在运行中的图服务背后写（那样要重启才看得见）。锁在建图服务之后才拿：这之间有人写了日志，
+        内存里的状态就缺了那几条，照实报错，重起一次即可。"""
+        try:
+            self.writer = WriterLock(self.cfg.home)
+        except WriterBusy as e:
+            raise StackError(f"数据目录 {self.cfg.home} 已经有写者（{e}）：同一个数据目录只能起一套全栈") from None
+        if self.graph.events(after=self.graph.head(), limit=1):
+            self.writer.release()
+            self.writer = None
+            raise StackError(f"建图服务之后、起服务之前有人写了 {self.cfg.home} 的日志：重起一次即可")
 
     def _spawn(self, name: str, fn) -> None:
         t = threading.Thread(target=fn, name=name, daemon=True)
@@ -876,6 +1056,8 @@ class Stack:
         else:
             ok = self._docker_ok()
             out["executor"] = {"ok": ok, "kind": "docker", **({} if ok else {"last_error": "docker info 失败"})}
+            if self.images is not None:  # 做完模型的题开在哪个镜像上；镜像不在时写明这会儿开在哪（不算故障）
+                out["executor"]["continuous"] = self.images.state
         return out
 
     # ---------- 事件流：每条落盘事件一行日志 ----------
@@ -978,12 +1160,18 @@ class Stack:
         """一道题一个司南实例：调度在本线程，会话在它的线程池里并行（至多 max_sessions 个）。"""
         L = log("sinan")
         sinan = Sinan(
-            SinanConfig(token=self.tok["sinan"], ttl_s=self.cfg.ttl_s, max_sessions=self.cfg.max_sessions),
+            SinanConfig(
+                token=self.tok["sinan"],
+                ttl_s=self.cfg.ttl_s,
+                max_sessions=self.cfg.max_sessions,
+                clock=self.sinan_clock,
+            ),
             self.graph,
             self.graph,
             self.blobs,
             self.runner,
         )
+        self.sinans[pid] = sinan
         last = None
         L.info("%s 开始调度（并发上限 %d）", pid, self.cfg.max_sessions, extra=ctx(problem_id=pid))
         try:
@@ -1040,6 +1228,8 @@ class Stack:
             while sinan.in_flight() and time.monotonic() < deadline:
                 collect_logged(sinan, L, pid, self.cfg.poll_s)
             sinan.close()
+            if self.sinans.get(pid) is sinan:
+                del self.sinans[pid]
 
     # ---------- 哮天犬 ----------
 
@@ -1081,6 +1271,8 @@ class Stack:
             L.warning("这些线程没在 %.0f 秒内收尾：%s", grace_s, stuck)
             for lid in list(self.runner.live):
                 self.runner.kill(lid, "shutdown")
+        if self.taskenvs is not None:
+            self.taskenvs.close()  # 停下，不删：题没关，下一次起来认领回来
         if self.executor is not None:
             self.executor.close()
         if self.launch_mode == "container":
@@ -1094,6 +1286,8 @@ class Stack:
         self.knowledge.close()
         if threading.excepthook == self._thread_died:
             threading.excepthook = self._prev_hook
+        if self.writer is not None:
+            self.writer.release()  # 服务都关了才放：放了之后 pd 就在本机写
         L.info("已停：链头 seq=%d", self.graph.head())
         if self.crashed:
             L.error("有组件线程因缺陷退出：%s", self.crashed)
@@ -1139,7 +1333,31 @@ def _gist(ev: dict) -> str:
     return ""
 
 
+def _base(v: Any) -> str:
+    if not isinstance(v, str) or not v:
+        raise ValueError(f"executor.continuous_base 是一个基础规格名（executor.bases 里登记的），不是 {v!r}")
+    return v
+
+
+def _companions(v: Any) -> tuple:
+    """executor.companions：容器名的列表。名字照容器服务的规矩（字母数字打头，只有字母数字与 _ . -）；
+    不写端口、不写地址：放行哪个口由规则定，这里只说“这个名字是一台本机容器”。"""
+    if not isinstance(v, list) or not all(isinstance(x, str) and _CONTAINER.fullmatch(x) for x in v):
+        raise ValueError(f"executor.companions 是本机容器名的列表（例如 [pd-relay-8810]），不是 {v!r}")
+    if any(re.fullmatch(r"\d{1,3}(?:\.\d{1,3}){3}", x) for x in v):
+        raise ValueError(f"executor.companions 写容器名，不写地址：{v!r}")
+    return tuple(dict.fromkeys(x.lower() for x in v))
+
+
+def _flag(v: Any, name: str) -> bool:
+    if not isinstance(v, bool):
+        raise ValueError(f"{name} 是 true 或 false，不是 {v!r}")
+    return v
+
+
 def _note(r: dict) -> str:
+    if r.get("wait") == "backoff":  # 只在换档时变：每一档记一行
+        return f"故障退避：第 {r['retry']} 次重试前等 {r['wait_s']} 秒（{r['why']}）"
     if "wait" in r:
         return f"等待：{r['wait']}" + ("（并发上限已满）" if r["wait"] == "capacity" else "")
     why = r.get("stop")

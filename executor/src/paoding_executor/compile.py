@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -18,6 +19,7 @@ class ScopeError(ValueError):
 
 
 RISK_RANK = {"r0": 0, "r1": 1, "r2": 2}
+TIERS = ("declared", "packages")
 
 
 @dataclass(frozen=True)
@@ -40,14 +42,41 @@ def split_address(pattern: str) -> tuple[str, int]:
     return host, int(port)
 
 
+ALL_PORTS = (1, 65535)
+_WILD = re.compile(r"[\s:/*?\[\]]")
+
+
+def split_target(pattern: str) -> tuple[str, int, int]:
+    """规则的地址的三种写法（体质变更 006-8）→ (主机, 低, 高)：`主机:端口`、`主机:低-高`、`主机:*`（整台主机）。
+    后两种只有任务级环境的出口网关执行得了；谁可以写它们（只有人）由图服务把关，这里只管形状。"""
+    host, sep, port = str(pattern).rpartition(":")
+    lo, dash, hi = port.partition("-")
+    if port != "*" and not dash:
+        host, one = split_address(pattern)
+        return host, one, one
+    if not sep or not host or _WILD.search(host):  # 盖一段端口的规则，主机必须是一台写明的：没有“所有主机”这一档
+        raise ScopeError(f"net 规则盖一段端口时主机必须写明，不能带通配：{pattern!r}")
+    if port == "*":
+        return host, *ALL_PORTS
+    if not lo.isdigit() or not hi.isdigit() or not 0 < int(lo) < int(hi) < 65536:
+        raise ScopeError(f"net 规则的端口段必须是 host:低-高（低小于高，都在 1 到 65535 之间）：{pattern!r}")
+    return host, int(lo), int(hi)
+
+
+def target_text(host: str, lo: int, hi: int) -> str:
+    """split_target 的反过来：给人看、给在册表记的写法。"""
+    return f"{host}:{lo}" if lo == hi else f"{host}:*" if (lo, hi) == ALL_PORTS else f"{host}:{lo}-{hi}"
+
+
 class NetAddress(ResourceKind):
-    """pattern 是 host:port。只放行到这些地址的出站连接；同一主机的其他端口与其余地址一律不通。
+    """pattern 是 host:port，或盖一段端口的 host:低-高、host:*。只放行到这些地址的出站连接；
+    同一主机的其他端口与其余地址一律不通。
 
     egress：actions 含 connect（或 *）的地址，出站闸门为它开转发。
     rules：全部地址连同各自的 actions，原样交给闸门，由闸门决定开不开（不含 connect 的不开）。"""
 
     def compile(self, rule: Mapping[str, Any]) -> dict[str, Any]:
-        split_address(rule["pattern"])
+        split_target(rule["pattern"])
         actions = tuple(sorted({str(a) for a in rule.get("actions") or ()}))
         return {
             "egress": [rule["pattern"]] if CONNECT_ACTIONS & set(actions) else [],
@@ -87,6 +116,10 @@ class ExecSpec:
     credentials: tuple[Any, ...] = ()
     limits: Limits = field(default_factory=Limits)
     egress_rules: tuple[Any, ...] = ()  # ((host:port, (动作…)), …)：闸门据此逐端口执行；同一地址的动作取并集
+    # 出站的档位（执行模型重做 17 §7.1），只有任务级环境的出口网关读它：declared 只放授权范围里写明的地址；
+    # packages 另放包源。包源是设置层的一张表（host:port），随档位抄进来；档位是 declared 时这里是空的
+    tier: str = "declared"
+    packages: tuple[str, ...] = ()
 
 
 def compile_spec(
@@ -99,13 +132,26 @@ def compile_spec(
     limits: Limits = Limits(),
     kinds: dict[str, ResourceKind] = RESOURCE_KINDS,
     only: Collection[int] | None = None,
+    tier: str = "declared",
+    packages: Sequence[str] = (),
+    spans: bool = False,
 ) -> ExecSpec:
     """ceiling：所服务 Intent 的 risk（Bootstrap 取 r0；判官容器取被判对象的风险但不超过 r1）。
 
     only：Intent 的 `touches` 里的规则下标（v1.5 增量 11）。这份集合已在图服务 add_intent 的同一处
-    校验过（只许收窄，规格第 52 条），这里只消费、不另查；给了就只编译这些规则，None 表示未声明。"""
+    校验过（只许收窄，规格第 52 条），这里只消费、不另查；给了就只编译这些规则，None 表示未声明。
+
+    tier、packages：出站的档位与包源表（17 §7.1）。档位是 declared 时包源不编入，给了也不编。
+    包源不是授权范围里的规则，不经风险上限这一道：它是设置层的人维护的表，档位由开题时的配置定。
+
+    spans：编不编盖一段端口的规则（`主机:低-高`、`主机:*`，体质变更 006-8）。只有任务级环境的出口网关执行得了，
+    给它编规格时才开；缺省不开，这种规则照旧在这里报 ScopeError（闸门是逐个端口监听，开不了一段）。"""
     if ceiling not in RISK_RANK:
         raise ScopeError(f"上限非法：{ceiling}")
+    if tier not in TIERS:
+        raise ScopeError(f"出站档位非法：{tier!r}")
+    for addr in packages:
+        split_address(addr)
     egress: list[str] = []
     creds: list[str] = []
     rules: dict[str, set[str]] = {}
@@ -125,6 +171,8 @@ def compile_spec(
         egress += out.get("egress", [])
         creds += out.get("credentials", [])
         for pattern, actions in out.get("rules", []):
+            if not spans:
+                split_address(pattern)
             rules.setdefault(pattern, set()).update(actions)
     return ExecSpec(
         id=spec_id,
@@ -135,4 +183,6 @@ def compile_spec(
         credentials=tuple(sorted(set(creds))),
         limits=limits,
         egress_rules=tuple((p, tuple(sorted(a))) for p, a in sorted(rules.items())),
+        tier=tier,
+        packages=tuple(sorted({str(a) for a in packages})) if tier == "packages" else (),
     )

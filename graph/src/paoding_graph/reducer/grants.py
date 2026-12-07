@@ -17,10 +17,10 @@ from typing import Any, cast
 
 from ..parse import BadBody, Obj
 from ..practice import rule_violations
-from ..resources import READONLY_ACTIONS, RESOURCE_REQUESTABLE
+from ..resources import READONLY_ACTIONS, RESOURCE_REQUESTABLE, covers, rule_target, span_like
 from ..state import Actor, Body, Event, Problem, Profile, ScopeRequest, ScopeRule, State
-from ..work import active, requests
-from .common import RISK_RANK, RISKS, Config, Ok, Reject, RiskRow, _reason, _seen
+from ..work import active, continuous, requests
+from .common import RISK_RANK, RISKS, Config, Ok, Reject, RiskRow, _reason, _seen, spans_fault, spans_refusal
 from .problem import _derive_profile
 
 REQUEST_ROLES = ("bootstrap", "reason", "explore", "solve")
@@ -50,6 +50,18 @@ def risk_of(table: tuple[RiskRow, ...], resource: str, pattern: str, actions: li
 
 def _key(r: ScopeRule | Body) -> tuple[str, str, tuple[str, ...]]:
     return (r["resource"], r["pattern"], tuple(sorted(r["actions"])))
+
+
+def _covering(held: list[ScopeRule], r: ScopeRule) -> str | None:
+    """在用的规则里盖着 r 的那条端口段或整机通配的写法；没有返回 None。动作也要盖住。"""
+    want = rule_target(r["resource"], r["pattern"])
+    for h in held:
+        if h["resource"] != r["resource"] or not span_like(h["resource"], h["pattern"]):
+            continue
+        have = rule_target(h["resource"], h["pattern"])
+        if want and have and covers(have, want) and set(r["actions"]) <= set(h["actions"]):
+            return h["pattern"]
+    return None
 
 
 def auto_blockers(state: State, pid: str, rules: list[ScopeRule], cfg: Config) -> list[str]:
@@ -95,7 +107,8 @@ def readonly_blockers(state: State, pid: str, rules: list[ScopeRule], cfg: Confi
     return out
 
 
-def _requested_rules(body: Obj, cfg: Config) -> list[ScopeRule]:
+def _requested_rules(body: Obj, cfg: Config, wide: Reject | None) -> list[ScopeRule] | Reject:
+    """wide：这份申请里写端口段或整台主机时的拒绝；None 即收（人在做完模型的题上提的）。"""
     out: list[ScopeRule] = []
     for r in body.children("rules"):
         if r.keys() != {"resource", "pattern", "actions"}:
@@ -104,7 +117,7 @@ def _requested_rules(body: Obj, cfg: Config) -> list[ScopeRule]:
         shape = RESOURCE_REQUESTABLE.get(resource)
         if shape is None:
             raise BadBody(f"资源 {resource} 不能经申请扩权")
-        if not re.match(shape[0], pattern):
+        if not span_like(resource, pattern) and not re.fullmatch(shape[0], pattern):  # 整串：末尾的换行也不收
             raise BadBody(f"{resource} 的 pattern 形状不对：{pattern!r}")
         if not actions or not set(actions) <= shape[1]:
             raise BadBody(f"{resource} 的 actions 只取 {sorted(shape[1])}")
@@ -118,7 +131,7 @@ def _requested_rules(body: Obj, cfg: Config) -> list[ScopeRule]:
         )
     if not out:
         raise BadBody("rules 必填且非空")
-    return out
+    return spans_fault(out, wide) or out
 
 
 def _v_request_scope(state: State, actor: Actor, pid: str, body: Obj, cfg: Config) -> Ok | Reject:
@@ -127,7 +140,10 @@ def _v_request_scope(state: State, actor: Actor, pid: str, body: Obj, cfg: Confi
     by_graph = actor["kind"] == "graph"
     if not by_graph and not cfg.grants_runtime:
         return Reject("not_enabled", "运行时扩权在设置里关着（grants.runtime = off）")
-    rules = _requested_rules(body, cfg)
+    wide = spans_refusal(cfg, continuous(state, pid), by_human=actor["kind"] == "human")
+    rules = _requested_rules(body, cfg, wide)
+    if isinstance(rules, Reject):
+        return rules
     if len({_key(r) for r in rules}) != len(rules):
         return Reject("schema_error", "同一条规则只列一次")
     why = body.text("why").strip() if "why" in body else ""
@@ -158,15 +174,24 @@ def _v_request_scope(state: State, actor: Actor, pid: str, body: Obj, cfg: Confi
             return Reject("forbidden_op", f"{r['pattern']} 在本题被人拒过，不能再申请")
         if k in held:
             return Reject("schema_error", f"{r['pattern']} 已在授权范围内")
+        over = _covering(active(p["scope"]), r)
+        if over is not None:  # 人写过的端口段或整台主机已经盖着它：不再出卡
+            return Reject("schema_error", f"{r['pattern']} 已在授权范围内（{over} 盖着）")
         if k in pending and not by_graph:
             return Reject("schema_error", f"{r['pattern']} 已在申请中")
     session = actor.get("session")
-    if session and sum(1 for x in mine if x["session"] == session) >= cfg.scope_request_quota:
+    # 体质修炼 006-6：做完模型的题不计每会话的申请配额（一个循环可以跑几小时）。申请仍逐条进账，
+    # 批准仍只来自人或确定性名单，人拒过的地址在这道题里照旧不能再申请
+    quota = not continuous(state, pid)
+    if quota and session and sum(1 for x in mine if x["session"] == session) >= cfg.scope_request_quota:
         return Reject("quota_exceeded", f"本会话已申请 {cfg.scope_request_quota} 次")
     blockers = auto_blockers(state, pid, rules, cfg)
     rows = [table_hit(cfg.risk_table, r["resource"], r["pattern"], r["actions"]) for r in rules]
     readonly: dict[str, Any] | None = None
-    if blockers and cfg.readonly_allow is not None and cfg.readonly_allow.rows:
+    spans = [r["pattern"] for r in rules if span_like(r["resource"], r["pattern"])]
+    if spans:  # 盖一段端口的规则一律出卡：名单是逐个地址登记的，盖不到一段端口上
+        blockers = [*blockers, *(f"{x} 盖一段端口，不自动批准" for x in spans)]
+    elif blockers and cfg.readonly_allow is not None and cfg.readonly_allow.rows:
         # 只读白名单（地图 Q36）：白名单空着时事件体与之前逐字节相同
         ro = readonly_blockers(state, pid, rules, cfg)
         if ro:
@@ -230,6 +255,29 @@ def _graph_decision(state: State, req: ScopeRequest, via: str, cfg: Config) -> t
     return Reject("schema_error", "via 只取 auto、readonly、approval")
 
 
+def _widen(rules: list[ScopeRule], given: list[str], decision: str, cfg: Config, cont: bool) -> bool | Reject:
+    """人在扩权卡上把申请的端口改宽（体质修炼 006-8）：同一台主机，改成一段端口或整台主机，并且盖住申请的那个口。
+    就地改 rules 的 pattern 与风险（风险表按改后的写法重查，未命中按 r2；只升不降）。返回有没有改动。"""
+    if decision != "approve" or len(given) != len(rules):
+        return Reject("schema_error", "patterns 是与 rules 一一对应的地址列表，只在批准时给")
+    changed = False
+    for r, pat in zip(rules, given, strict=True):
+        if pat == r["pattern"]:
+            continue
+        no = spans_refusal(cfg, cont)
+        if no is not None:
+            return no
+        asked, wide = rule_target(r["resource"], r["pattern"]), rule_target(r["resource"], pat)
+        if not span_like(r["resource"], pat) or wide is None:
+            return Reject("schema_error", f"改写只能改成同一台主机的 主机:低-高 或 主机:*：{pat!r}")
+        if asked is None or not covers(wide, asked):
+            return Reject("schema_error", f"{pat} 要与申请的 {r['pattern']} 同一台主机，并且盖住申请的端口")
+        floor = risk_of(cfg.risk_table, r["resource"], pat, r["actions"])
+        r["pattern"], r["risk"] = pat, max(r["risk"], floor, key=RISK_RANK.__getitem__)
+        changed = True
+    return changed
+
+
 def _v_grant_scope(state: State, actor: Actor, pid: str, body: Obj, cfg: Config) -> Ok | Reject:
     rid = body.string("request")
     req = requests(state).get(rid)
@@ -263,8 +311,8 @@ def _v_grant_scope(state: State, actor: Actor, pid: str, body: Obj, cfg: Config)
                 mine = declared.get(_key(r), "r2")
                 r["risk"] = mine if hit is None else max(hit, mine, key=RISK_RANK.__getitem__)
     else:
-        if not body.keys() <= {"request", "decision", "risk", "reason", "seen"}:
-            return Reject("schema_error", "字段为 request、decision、seen，可选 risk、reason")
+        if not body.keys() <= {"request", "decision", "risk", "reason", "seen", "patterns"}:
+            return Reject("schema_error", "字段为 request、decision、seen，可选 risk、reason、patterns")
         seen = _seen(state, pid, "scope", rid, body)  # 先于状态检查：卡变了，人先看到新卡
         if isinstance(seen, Reject):
             return seen
@@ -276,6 +324,12 @@ def _v_grant_scope(state: State, actor: Actor, pid: str, body: Obj, cfg: Config)
         reason = _reason(body)
         if decision == "deny" and not reason:
             return Reject("schema_error", "拒绝须写理由")
+        if "patterns" in body:
+            widened = _widen(rules, body.strings("patterns"), decision, cfg, continuous(state, pid))
+            if isinstance(widened, Reject):
+                return widened
+            if widened:
+                out["patterns"] = [r["pattern"] for r in rules]
         if "risk" in body:
             raised = body.strings("risk")
             if decision != "approve" or len(raised) != len(rules) or any(x not in RISKS for x in raised):
@@ -358,6 +412,8 @@ def _a_grant_scope(s: State, ev: Event) -> None:
         done["policy"] = b["policy"]
     if b.get("reason"):
         done["reason"] = b["reason"]
+    if b.get("patterns"):  # 人在卡上改宽过：申请记录上留下批成了什么（rules 仍是申请的原样）
+        done["patterns"] = b["patterns"]
     s["scope_requests"] = {**requests(s), req["id"]: done}
     if b["decision"] == "approve":
         p = s["problems"][pid]

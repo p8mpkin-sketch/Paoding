@@ -9,7 +9,7 @@ import { ApiError } from "../api/client";
 import type { ApiFormat, KeysView, ModelProbe, ModelProfile, Settings, SettingsDoc } from "../api/settings-types";
 import { useServices } from "../app/context";
 import { Button, Empty, Mast, SectionHead } from "../kit";
-import { ROLES, SLOT_RE, TIERS, settingsIssues } from "../model/settings";
+import { ROLES, SLOT_RE, TIERS, routeOf, settingsIssues } from "../model/settings";
 import { pending, recorded, rejected } from "../ui/feedback";
 import { Plain } from "../ui/registers";
 
@@ -30,6 +30,7 @@ const hostOf = (endpoint: string) => {
 };
 const ROLE_NOTE: Record<string, string> = {
   draft: "一句话起草任务单", bootstrap: "开局摸清情况", reason: "想清楚下一步", explore: "动手做", verify: "自己查一遍",
+  solve: "开放式任务从头做到交付",
 };
 
 type Probe = ModelProbe & { sig: string };
@@ -97,8 +98,8 @@ export function ModelsPage() {
 
   if (error && !doc) return <p className="error">读不到模型设置：<Plain text={error} /></p>;
   if (!doc) return <p className="muted">读取中…</p>;
-  const { profiles, routes } = doc.settings.models;
-  const routed = (name: string) => ROLES.filter((r) => routes[r.role] === name).map((r) => r.word);
+  const { profiles } = doc.settings.models;
+  const routed = (name: string) => ROLES.filter((r) => routeOf(doc.settings.models, r.role) === name).map((r) => r.word);
 
   function openAdd() {
     setSheet({ index: null, form: { name: "", endpoint: "", model: "", family: "", tier: "mid", key_slot: "default" }, key: "", probe: null, busy: false });
@@ -156,7 +157,7 @@ export function ModelsPage() {
           {ROLES.map(({ role, word }) => (
             <label key={role} className="md-route">
               <span className="md-route-w"><b>{word}</b><span className="t2">{ROLE_NOTE[role]}</span></span>
-              <select value={routes[role]} disabled={!writable || saving} data-field={`route.${role}`}
+              <select value={routeOf(doc.settings.models, role)} disabled={!writable || saving} data-field={`route.${role}`}
                 onChange={(e) => { const n = clone(doc.settings); n.models.routes[role] = e.target.value; void put(n, `默认分配：${word}`); }}>
                 {profiles.map((p) => <option key={p.name} value={p.name}>{p.name}{p.model ? ` · ${p.model}` : ""}</option>)}
               </select>
@@ -186,7 +187,7 @@ export function ModelsPage() {
           else {
             const old = n.models.profiles[idx].name;
             n.models.profiles[idx] = withFormat(form);
-            for (const { role } of ROLES) if (n.models.routes[role] === old) n.models.routes[role] = form.name; // 改名时路由跟着走
+            for (const { role } of ROLES) if (routeOf(n.models, role) === old) n.models.routes[role] = form.name; // 改名时路由跟着走
           }
           if (await put(n, idx === null ? `添加模型 ${form.name}` : `保存模型 ${form.name}`)) setSheet(null);
         }}

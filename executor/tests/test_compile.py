@@ -78,6 +78,37 @@ def test_resource_kinds_single_source():
     assert RESOURCE_EXTERNAL["net"] is True and RESOURCE_EXTERNAL["workspace"] is False
 
 
+def test_the_kernel_and_the_executor_read_a_span_the_same_way():
+    """体质变更 006-8：盖一段端口的规则，图服务把关时认的形状与执行层编译时认的是同一个。
+    图服务收下的，执行层编得出同样的主机与端口段；图服务不收的，执行层也不编（第二道）。"""
+    from paoding_executor.compile import split_target
+    from paoding_graph.contract import rule_target, span_like
+
+    for good in ("svc.lab:8000-8100", "svc.lab:*", "svc.lab:1-65535", "10.0.0.7:5000-5010", "svc.lab:65534-65535"):
+        assert span_like("net", good) and rule_target("net", good) == split_target(good)
+    for bad in (
+        "svc.lab:9-3",
+        "svc.lab:5-5",
+        "svc.lab:0-5",
+        "svc.lab:5-70000",
+        "svc.lab:-5",
+        "svc.lab:5-",
+        "svc.lab:1-2-3",
+        "svc.lab:a-b",
+        ":*",
+        "*:*",
+        "*.lab:*",
+        "svc?.lab:1-9",
+        "a b:*",
+        "http://svc.lab:*",
+        "[::1]:*",
+    ):
+        assert span_like("net", bad) and rule_target("net", bad) is None, bad
+        with pytest.raises(ScopeError):
+            split_target(bad)
+    assert rule_target("net", "svc.lab:8080") == split_target("svc.lab:8080") == ("svc.lab", 8080, 8080)
+
+
 def test_owner_alive():
     import os
     import socket

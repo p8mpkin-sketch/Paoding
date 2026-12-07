@@ -17,8 +17,9 @@
 
 from __future__ import annotations
 
+import dataclasses
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -87,12 +88,20 @@ class KaitiHub:
         upstream: str,
         catalog: Catalog | None = None,
         key: Callable[[str], str | None] | None = None,
+        stated: bool = False,
     ) -> None:
         """catalog：判据形态目录（注册表与连接器档案驱动）；起草提示与 vet 的分支都按它。
+        stated：题面里写明的地址开题即批（体质修炼 006-7）在本部署放不放行。缺省不放：规则进了授权范围，
+        执行环境要连得上才算数，而按租约的沙箱只连得上本机的题目容器。组装根在把做完模型的题接到任务级环境
+        的那一份打开；打开之后才轮到设置项 grants.statement（回滚开关）说话。
         key：钥匙环的取钥函数（宪章 Q28）。起草的档案、端点、密钥槽每次起草时从设置里解析，密钥从钥匙环取；
         kaiti.token_env 指的环境变量只在钥匙环那个槽位空着时兜底（过渡期，与 backend.api_key 同样退役）。"""
+        self.stated = stated
+        # 做完模型的题开在哪个镜像上（变更表 006 第十七节）：组装根接上镜像登记（image_registry.Images）；
+        # 每次起草时问一次，镜像不在或撤回到 basic 时它给 None，起草用模板缺省
+        self.continuous_env: Callable[[], Mapping[str, str] | None] | None = None
         static = Settings.from_doc(_load(cfg.get("settings")))
-        self._settings: Callable[[], Settings] = lambda: static
+        self._settings: Callable[[], Settings] = lambda: self._gate(static)
         self._key = key
         self.cfg, self.upstream, self.catalog = cfg, upstream, catalog
         priors = TablePriors.load(cfg["priors"]) if cfg.get("priors") else placeholder_priors()
@@ -124,7 +133,9 @@ class KaitiHub:
             return None, label, "起草没有端点：在设置页给这个模型档案填端点"
         if not token:
             return None, label, f"起草密钥未设：在设置页“密钥”一节给槽位 {slot} 输入（{KEY_NOTE}）"
-        return model_drafter(MessagesClient(url, token, model), catalog=self.catalog), label, ""
+        # 题面地址开题即批（体质修炼 006-7）在当前设置下生效时，才让起草把引用材料里的地址另标出来
+        quoted = lambda: self._settings().stated_ok("open")  # noqa: E731
+        return model_drafter(MessagesClient(url, token, model), catalog=self.catalog, quoted=quoted), label, ""
 
     @property
     def state(self) -> dict[str, Any]:
@@ -142,7 +153,9 @@ class KaitiHub:
 
     def sources(self, caps: dict[str, Any], practice: Any) -> dict[str, Any]:
         """设置页的两节只读（宪章 03 §2、Q6）。信封 = 组件的信封数据 + 设置层的练习上限，摘要取内核此刻加载的那一份；
-        先验表是外部注入的可插拔数据源（占位表时 placeholder 为真），只报档位与默认值，不报来源路径。"""
+        先验表是外部注入的可插拔数据源（占位表时 placeholder 为真），只报档位与默认值，不报来源路径。
+        live：组装根放行了哪几样（现在只有题面地址开题即批一样）。设置页据此决定出不出对应的开关：
+        没放行的部署上开关改了也不起作用，就不摆出来。"""
         env = practice_doc(self.envelope, caps)
         tiers = getattr(self.priors, "tiers", None)
         return {
@@ -164,12 +177,20 @@ class KaitiHub:
                     for name, p in (tiers or {}).items()
                 },
             },
+            "live": {"statement": self.stated},
         }
 
     def use_settings(self, current: Callable[[], dict[str, Any]]) -> None:
         """换成设置存储（/v1/settings）的当前快照：确认卡上的单题硬顶、风险表、起草档案与内核读的是同一份。
         kaiti.settings 静态文件只在没有设置存储的独立部署里用。"""
-        self._settings = lambda: Settings.from_doc(current())
+        self._settings = lambda: self._gate(Settings.from_doc(current()))
+
+    def _gate(self, settings: Settings) -> Settings:
+        if not self.stated:
+            settings = dataclasses.replace(settings, statement_grants=False)
+        if settings.exec_model == "continuous" and self.continuous_env is not None:
+            settings = dataclasses.replace(settings, continuous_env=self.continuous_env())
+        return settings
 
     def mount(self, http: GraphHttp) -> None:
         http.mount("POST", r"/v1/drafts/extract", self._wrap(self.svc.extract_view), human=True)

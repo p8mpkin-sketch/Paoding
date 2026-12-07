@@ -148,7 +148,7 @@ def scripts(rig, host):
         "bootstrap",
         [
             {"tool": EXEC, "input": {"cmd": probe}},
-            {"tool": "Write", "input": {"file_path": "probe.sh", "content": probe + "\n"}},
+            {"tool": "Edit", "input": {"file_path": "probe.sh", "old_string": "", "new_string": probe + "\n"}},
             {
                 "tool": SUBMIT,
                 "input": {
@@ -201,7 +201,7 @@ def scripts(rig, host):
         "explore",
         [
             {"tool": EXEC, "input": {"cmd": FETCH.format(host=host, path="value")}},
-            {"tool": "Write", "input": {"file_path": "answer.txt", "content": "$r0.output"}},
+            {"tool": "Edit", "input": {"file_path": "answer.txt", "old_string": "", "new_string": "$r0.output"}},
             {
                 "tool": SUBMIT,
                 "input": {

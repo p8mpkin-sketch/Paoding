@@ -1,6 +1,6 @@
 """对外契约接口。其它组件只许 import 本模块（ci/check_deps.py 强制）。"""
 
-from typing import Protocol
+from typing import Any, Protocol
 
 from .compile import ExecSpec, Limits, ScopeError, compile_spec  # noqa: F401
 from .runtime import (  # noqa: F401
@@ -11,6 +11,15 @@ from .runtime import (  # noqa: F401
     SandboxGone,
     gate_log,
     sweep_orphans,
+)
+from .taskenv import (  # noqa: F401
+    ECHO_TASK,
+    TASK_LIMITS,
+    WAIT_MAX_S,
+    WAIT_S,
+    NoSuchJob,
+    TaskEnvs,
+    TaskState,
 )
 
 
@@ -43,3 +52,34 @@ class HotGates(Protocol):
     执行器可以不实现它（例如将来的虚拟机隔离），那时退回租约边界：下一个租约起沙箱时才生效。"""
 
     def reconcile(self, sid: str, spec: ExecSpec) -> dict[str, list[str]]: ...
+
+
+class TaskEnvPort(Protocol):
+    """做完模型的题的执行环境（执行模型重做 17 §6）：一道题一个，活到关题。会话运行器派工时 ensure，
+    工具端点的 exec、jobs、env 转到这里。环境类的失败在返回值里（ended_by、reason 与那句话），不抛。"""
+
+    def ensure(self, pid: str, spec: ExecSpec) -> dict[str, Any]: ...
+
+    def exec(
+        self,
+        pid: str,
+        cmd: str,
+        idem_key: str,
+        wait_s: int = WAIT_S,
+        background: bool = False,
+        cwd: str = "/workspace",
+    ) -> ExecResult: ...
+
+    def jobs(self, pid: str) -> list[dict[str, Any]]: ...
+
+    def job_tail(self, pid: str, job: str, limit: int = ECHO_TASK) -> dict[str, Any]: ...
+
+    def job_wait(self, pid: str, job: str, wait_s: int = WAIT_S) -> dict[str, Any]: ...
+
+    def job_stop(self, pid: str, job: str) -> dict[str, Any]: ...
+
+    def status(self, pid: str) -> dict[str, Any]: ...
+
+    def rebuild(self, pid: str) -> dict[str, Any]: ...
+
+    def take_notices(self, pid: str) -> list[dict[str, Any]]: ...

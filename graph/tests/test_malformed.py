@@ -151,6 +151,17 @@ def world():
     st8 = k.art("p8", "input", b"statement p8")
     assert k.submit(HUMAN, "p8", "open_problem", {**open5, "origin": {"statement_ref": st8, "materials": []}}) == "ok"
     k.cfg = dataclasses.replace(k.cfg, gongfa=None)
+    # 体质修炼 006：做完模型的题。p10 有在途的求解会话和一条没答复的求助；p11 叫停了、这一轮没有交付
+    k.cfg = dataclasses.replace(k.cfg, exec_model="continuous")
+    for pid in ("p10", "p11"):
+        stc = k.art(pid, "input", b"statement " + pid.encode())
+        opened = k.submit(HUMAN, pid, "open_problem", {**open5, "origin": {"statement_ref": stc, "materials": []}})
+        assert opened == "ok"
+    k.cfg = dataclasses.replace(k.cfg, exec_model=None)
+    lid10 = k.submit(SINAN, "p10", "lease", {"kind": "solve", "holder": "sn1", "reserve": R, "ttl_s": 600})
+    solve10 = {"kind": "adapter", "id": "ad1", "session": lid10, "role": "solve"}
+    q10 = k.submit(solve10, "p10", "ask", {"question": "账号是哪个？", "tried": ["试了默认的"], "needs": ["账号"]})
+    assert q10.startswith("q_") and k.submit(HUMAN, "p11", "halt", {}) == "ok"
     assert all(isinstance(x, str) and "_" in x for x in (f, plain, gated, lid, hint, req, a_judge, st_in))
     exec_meta = {
         "sandbox_id": "s",
@@ -367,6 +378,15 @@ def world():
         ),
         (HUMAN, "p1", "revoke_scope", {"rule": 1, "reason": "用不到了"}),
         (JUDGE, "p3", "bind_deadline", {"at": 10**13, "evidence": a_judge3}),
+        (
+            solve10,
+            "p10",
+            "ask",
+            {"question": "要哪一版？", "tried": ["两版都试了"], "needs": ["一个决定"], "wait": True},
+        ),
+        (HUMAN, "p10", "hint", {"text": "用 admin", "answers": [q10]}),
+        (WATCHDOG, "p10", "budget_mark", {"mark": 100, "axis": "wall_s"}),  # 要等墙钟用完，同 expire_lease
+        (HUMAN, "p11", "follow_up", {"text": "接着做", "seen": {"seq": k.state["seq"]}}),
     ]
     return k, cases
 
@@ -407,7 +427,7 @@ def test_every_kind_has_a_valid_case():
     k, cases = world()
     assert {kind for _, _, kind, _ in cases} == set(KINDS)
     for actor, pid, kind, body in cases:
-        ts = k.ts + (10**9 if kind == "expire_lease" else 1)
+        ts = k.ts + (10**9 if kind == "expire_lease" or actor is WATCHDOG else 1)
         r = validate(k.state, actor, pid, kind, body, k.cfg, ts)
         assert isinstance(r, Ok), (kind, body, r)
 

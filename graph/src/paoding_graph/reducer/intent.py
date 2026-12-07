@@ -8,8 +8,23 @@ from .. import levels as lv
 from .. import refmodel as rm
 from .. import work as wk
 from ..parse import Obj
+from ..resources import span_like
 from ..state import Actor, Body, Done, Event, Hint, Intent, Problem, ScopeRule, State, Touch
-from .common import RISK_RANK, RISKS, Config, Ok, Reject, _check, _node, _reason, _rule, _seen, _session_count
+from .common import (
+    RISK_RANK,
+    RISKS,
+    SPANS_HUMAN,
+    Config,
+    Ok,
+    Reject,
+    _check,
+    _node,
+    _reason,
+    _rule,
+    _seen,
+    _session_count,
+    shape_fault,
+)
 
 # ---------- 校验 ----------
 
@@ -26,6 +41,14 @@ def _v_add_intent(state: State, actor: Actor, pid: str, body: Obj, cfg: Config) 
     if risk not in RISKS:
         return Reject("schema_error", "risk 非法")
     needs = [_rule(r) for r in body.children("needs_scope", None)]
+    if any(span_like(r["resource"], r["pattern"]) for r in needs):
+        # 体质修炼 006-8：端口段与整台主机不经 Intent 申请。随 needs_scope 的申请由图服务照抄、随审批批下，
+        # 不是人逐条写的；人要放宽，写在题面里，或在扩权卡上改写
+        return Reject("schema_error", SPANS_HUMAN)
+    # 三种形状都不是的地址当场拒（与开题同一道，cz 2026-12-02）：不然照收，图服务替它申请时才被拒，这条 Intent 一直等着
+    no = shape_fault(needs)
+    if no is not None:
+        return no
     touches = _capability(prob, risk, needs, body)
     if isinstance(touches, Reject):
         return touches
@@ -148,7 +171,22 @@ def _v_hint(state: State, actor: Actor, pid: str, body: Obj, cfg: Config) -> Ok 
             return Reject("unknown_ref", "about 所指节点不存在")
         if node["problem_id"] != pid:
             return Reject("scope_mismatch", f"about 所指节点 {about} 属于别题")
-    return Ok({"text": body.text("text"), **({"about": about} if about else {})})
+    answers: list[str] | None = None
+    if "answers" in body:  # 体质修炼 006-5：这句指导答复哪几条求助。答了之后 /work 重新给 solve
+        answers = body.strings("answers")
+        asks = {a["id"]: a for a in state["problems"][pid].get("asks") or []}
+        if not answers or len(set(answers)) != len(answers):
+            return Reject("schema_error", "answers 是所答求助的编号，至少一个、不重复")
+        for a in answers:
+            if a not in asks:
+                return Reject("unknown_ref", f"本题没有求助 {a}")
+            if "answered" in asks[a]:
+                return Reject("conflict", f"求助 {a} 已经答复过了")
+        if not body.text("text").strip():
+            return Reject("schema_error", "答复求助要写内容")
+    return Ok(
+        {"text": body.text("text"), **({"about": about} if about else {}), **({"answers": answers} if answers else {})}
+    )
 
 
 # ---------- 应用 ----------
@@ -199,3 +237,9 @@ def _a_hint(s: State, ev: Event) -> None:
         "closed": False,
     }
     s["hints"] = {**s["hints"], hid: cast(Hint, hint)}
+    if body.get("answers"):
+        pid = ev["problem_id"]
+        p = s["problems"][pid]
+        mark = {"hint": hid, "seq": ev["seq"], "ts": ev["ts"]}
+        asks = [{**a, "answered": mark} if a["id"] in body["answers"] else a for a in p.get("asks") or []]
+        s["problems"] = {**s["problems"], pid: {**p, "asks": asks}}

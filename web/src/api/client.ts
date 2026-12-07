@@ -1,6 +1,7 @@
 // 前端发出的全部 HTTP 请求都从这里与 stream.ts 走（HT-12：只到图服务 API，没有任何模型端点）。
 // 契约是 graph/SPEC.md 的「HTTP 绑定」：读用 GET；写只有 POST /v1/problems、POST …/proposals 与 PUT /v1/blobs，
-// 都带人的令牌，与 pd 是同一条提议通道。设置层（宪章 03 §7）另有 PUT /v1/settings 与 /v1/keys 的 PUT/DELETE，
+// 都带人的令牌，与 pd 是同一条提议通道。做完模型的题另有 POST …/retry（人点“立即重试”，司南的运行时动作，不进事件账）。
+// 设置层（宪章 03 §7）另有 PUT /v1/settings 与 /v1/keys 的 PUT/DELETE，
 // 也只认人的令牌；密钥只经 PUT 发出一次，没有任何读端点能把它读回来。一句话开题多三个：PUT /v1/vault（答案只写不读）
 // 与起草服务的 POST /v1/drafts、/v1/drafts/extract（组装根挂在图服务上，同源；只算不写，模型调用在服务端，前端不碰模型）。
 import type { KnChunk, KnJob, KnPut, KnSearch, KnSourceVerb, KnSources } from "./knowledge-types";
@@ -12,6 +13,7 @@ import type {
 import type { KaitiAcceptance, KaitiExtract, KaitiOverrides, KaitiVetted, PlatformEntry, PlatformTask } from "./kaiti";
 import { HUMAN_OPS } from "./ops";
 import type { SessionActivity } from "./activity-types";
+import type { RetryView } from "./run-types";
 import type { Evolution } from "./evolution-types";
 import type { AnArtifactView, AnDecideBody, AnSubmitted, AnalysesView, AnalysisDetail, BangView } from "./analysis-types";
 import type { KeySlot, KeysView, ModelProbe, ModelProfile, Settings, SettingsDoc, SettingsLogEntry, SettingsSources } from "./settings-types";
@@ -124,7 +126,8 @@ export function createApi(cfg: ApiConfig) {
     draftExtract: (text: string) => post<KaitiExtract>("/v1/drafts/extract", { text }),
     /** 起草并校验。交回 draft（与 nonce）即不再调模型，只重新校验；overrides 是确认卡上人改的风险与预算。 */
     /** raw：上一轮起草不可用、已按原话开题（地图 Q38）；交回人选的项时不再调起草模型。不能与 draft 同给。 */
-    draftVet: (body: { text: string; answer?: string; profile?: string; draft?: Record<string, unknown>; raw?: boolean; model?: string; nonce?: string; overrides?: KaitiOverrides; acceptance?: KaitiAcceptance[]; strict?: boolean }) =>
+    /** stated：新建页“开题后直接可以访问”一行的勾选，{地址: 进不进}；这项功能不适用的题上服务端不看它。 */
+    draftVet: (body: { text: string; answer?: string; profile?: string; draft?: Record<string, unknown>; raw?: boolean; model?: string; nonce?: string; overrides?: KaitiOverrides; acceptance?: KaitiAcceptance[]; strict?: boolean; stated?: Record<string, boolean> }) =>
       post<KaitiVetted>("/v1/drafts", body),
     // ---- 从平台导入（external-verdict §5.8）----
     // 读也要人的令牌（服务端只对人开放）
@@ -141,6 +144,10 @@ export function createApi(cfg: ApiConfig) {
       return accepted(await post<ProposalResponse>("/v1/problems", { id, idem_key: idemKey, ops }));
     },
     // ---- 记忆（通鉴，v5 第四期知识页）----
+    /** 司南此刻是否在故障退避（17 §4.6）：第几次重试、还要等多久、原因。运行时事实，不在事件账里，所以没有 as_of。 */
+    retryView: (pid: string) => get<RetryView>(`/v1/problems/${enc(pid)}/retry`),
+    /** 人点了“立即重试”：这一次不用等。没在退避时 409 not_backing_off。只认人的令牌。 */
+    retryNow: (pid: string) => post<RetryView>(`/v1/problems/${enc(pid)}/retry`, {}),
     activity: (lease: string, after = 0, asOf: number | null = null) =>
       get<SessionActivity>(`/v1/leases/${enc(lease)}/activity?after=${after}${asOf !== null ? `&as_of=${asOf}` : ""}`),
     memory: () => get<{ items: MemRow[]; as_of: number }>("/v1/memory"),

@@ -1,0 +1,391 @@
+"""做完模型的求解会话的形态（执行模型重做 17 §4.3、§4.4、§5、§6.6、§9.4；功法 h1.solo@3；1e 第二份）。
+
+假 CLI 走真的代理、真的工具端点、真的图服务；任务级环境是进程内替身（test_task_env_session.FakeEnvs）。看的是
+智能体实际读到的与会话运行器实际做的：
+
+- 提示词换成做完那一份，“你的处境”一节的每一个数都取自执行路径上的那同一个值，改了值就改了字；
+- 没交付就停下时原地续接（续接词说钱和时间还剩多少），没有轮数上限；连着空转换成三选一；
+- 停滞：工具在途不计时；模型一侧没有输出才中断并续接，连续 3 次才按故障结束；
+- 停下的正当出口：交付、要等的求助、软线（一轮收尾交付后停）；
+- 随工具返回带的：用掉的越线（50%、75%、90%）、同一件事连续失败 3 次的提醒、人在这期间给的指导；
+- 交付成功后抓一份环境清单。
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+import time
+from pathlib import Path
+
+import pytest
+from adapter_rig import upstream  # noqa: F401  fixture
+from test_solve import lease_solve
+from test_task_env_session import ASK, DELIVER, EXEC, FakeEnvs, make, results
+
+from paoding_adapter import backend as be
+from paoding_adapter import situation as sit
+from paoding_adapter.session import STALL_ROUNDS, AdapterConfig, image_label, image_of
+from paoding_adapter.tools import MANIFEST_CMD
+from paoding_executor.contract import WAIT_MAX_S, WAIT_S, Limits
+
+ANSWER = {"tool": DELIVER, "input": {"outcome": "answered", "answer": "42", "claims": []}}
+
+
+class HookEnvs(FakeEnvs):
+    """在替身上加几样：命令里带 `false` 的以退出码 1 结束（带 `|| true` 的除外）；`nap` 的在工具里睡 1.5 秒；
+    hooks 里登记的命令跑之前先调一下登记的函数（模拟会话进行中发生的事：人给了指导、哮天犬叫收尾、时间过去了）。"""
+
+    def __init__(self, graph, blobs):
+        super().__init__(graph, blobs)
+        self.hooks: dict[str, object] = {}
+
+    def exec(self, pid, cmd, idem_key, wait_s=120, background=False, cwd="/workspace"):
+        for k, fn in self.hooks.items():
+            if k in cmd:
+                fn()
+        if "nap" in cmd:
+            time.sleep(1.5)
+        r = super().exec(pid, cmd, idem_key, wait_s, background, cwd)
+        if "false" in cmd and "|| true" not in cmd:
+            return dataclasses.replace(r, exit_code=1)
+        return r
+
+
+@pytest.fixture
+def rig(tmp_path, upstream):  # noqa: F811
+    g, r = make(tmp_path, upstream)
+    r.envs = HookEnvs(g, r.blobs)
+    r.cfg.task_envs = r.envs
+    r.cfg.wall_clock = lambda: g.state["now"]  # 与图服务的事件时钟同一把（测试里是假钟）
+    yield g, r
+    r.close()
+
+
+def prompts(rig) -> list[str]:
+    script = Path(rig.cfg.extra_env["PD_FAKE_SCRIPT"])
+    return [json.loads(x) for x in Path(f"{script}.prompts").read_text(encoding="utf-8").splitlines()]
+
+
+def system_md(rig, lease) -> str:
+    return (rig.cfg.root / lease / "system.md").read_text(encoding="utf-8")
+
+
+# ---------------------------------------------------------------- 处境：告知与执行同源
+
+
+def test_the_prompt_tells_the_situation_from_the_values_the_system_runs_with(rig):
+    g, r = rig
+    r.script([ANSWER])
+    lease = lease_solve(g)
+    rec = r.run(lease)
+    assert rec.release["outcome"] == "done"
+    text = system_md(r, lease)
+    assert "你是一个智能体的求解会话。你只处理一个任务，并且要把它做到做完为止。" in text
+    assert "{{" not in text  # 占位都换掉了
+    assert "同一个子问题连续失败 3 次" in text  # FAIL_STREAK
+    assert "这个任务一共 5.00 美元" in text  # 题的金额上限（open_lane 开题给的）
+    assert "这次会话从里面预留了 2.00 美元，用到预留的 90% 时系统会叫你收尾交付" in text  # 租约的预留、哮天犬的软线
+    assert "任务时限还剩 1 小时" in text or "任务时限还剩 59 分钟" in text  # 墙钟上限 3600 秒
+    assert f"exec 缺省等 {WAIT_S} 秒，可以要求等到 {WAIT_MAX_S} 秒" in text
+    assert "超过 30 秒没有任何输出会被中断并续接" in text  # Rig 的 stall_s=30
+    assert "4 核，内存 8 GB" in text  # 任务级环境的资源上限（TASK_LIMITS）
+    assert "已经可以访问：" in text and "包源：deb.debian.org:443、pypi.org:443" in text
+    assert f"pip 直接装，装在 {sit.VENV}" in text and "系统包用 apt-get" in text
+    assert "- 轮数：没有上限。" in text
+    assert "本任务开始时没有任何出站权限" not in text  # 开题即批：不再说“没有任何出站权限”
+
+
+def test_changing_a_value_the_system_runs_with_changes_what_the_agent_reads(rig):
+    g, r = rig
+    r.cfg.stall_s = 600
+    r.cfg.soft_line = 0.8
+    r.cfg.env_limits = Limits(cpu=2.0, mem_mb=3000, pids=256, wall_s=0)
+    r.cfg.image_note = {"basic": "python、编译器、curl"}.get  # 按实际起的镜像查（这里没登记 bases：起的就叫 basic）
+    r.envs.system_packages = False
+    r.script([ANSWER])
+    lease = lease_solve(g)
+    r.run(lease)
+    text = system_md(r, lease)
+    assert "超过 10 分钟没有任何输出" in text
+    assert "用到预留的 80% 时系统会叫你收尾交付" in text and "到 80% 时系统会叫你收尾交付" in text
+    assert "2 核，内存 3000 MB" in text
+    assert "（python、编译器、curl；全表用 env 看）" in text
+    assert "系统包装不了（这个部署关掉了）" in text
+
+
+DIGEST = "sha256:" + "ab" * 32
+
+
+def test_a_task_opened_on_an_image_digest_runs_that_image_and_reads_its_list_from_it(tmp_path, upstream):  # noqa: F811
+    """开题时记下了镜像摘要（变更表 006 第十七节）：起的就是那一版，处境里的那句清单按实际起的镜像查。
+    登记的名字后来指向了新建的一版，这道题不跟着换。"""
+    g, r = make(tmp_path, upstream, env={"base": "full", "baseline_ref": f"full@{DIGEST}"})
+    try:
+        r.cfg.wall_clock = lambda: g.state["now"]
+        r.cfg.bases = {"basic": "python:3.12-slim", "full": "paoding-full:1"}
+        seen: list[str] = []
+        r.cfg.image_note = lambda image: seen.append(image) or "Debian 13、python 3.12；系统包 gcc、git"
+        r.script([ANSWER])
+        lease = lease_solve(g)
+        assert r.run(lease).release["outcome"] == "done"
+        ((_, spec),) = r.envs.specs
+        assert spec.image == DIGEST and spec.baseline_ref == f"full@{DIGEST}"
+        assert seen == [DIGEST]
+        text = system_md(r, lease)
+        assert "镜像 full@sha256:abababababab（Debian 13、python 3.12；系统包 gcc、git；全表用 env 看）" in text
+    finally:
+        r.close()
+
+
+@pytest.mark.parametrize(
+    ("env", "image"),
+    [
+        ({"base": "full", "baseline_ref": f"full@{DIGEST}"}, DIGEST),  # 记了摘要：起那一版
+        ({"base": "basic", "baseline_ref": "basic@1"}, "python:3.12-slim"),  # 旧写法：按登记的名字
+        ({"base": "full", "baseline_ref": f"basic@{DIGEST}"}, "paoding-full:1"),  # 摘要记在别的名字上：不认
+        ({"base": "full", "baseline_ref": "full@sha256:abc"}, "paoding-full:1"),  # 不是完整的摘要：不认
+        ({"base": "math", "baseline_ref": "math@2"}, "math"),  # 没登记的名字按原名用
+    ],
+)
+def test_which_image_a_task_runs(env, image):
+    bases = {"basic": "python:3.12-slim", "full": "paoding-full:1"}
+    assert image_of(env, bases) == image
+    assert image_label(env, image) == (f"full@{DIGEST[:19]}" if image == DIGEST else image)
+
+
+def test_situation_text_follows_its_fields():
+    base = sit.Situation(
+        usd_cap=5000,
+        usd_spent=1250,
+        reserve=2000,
+        soft_line=0.9,
+        wall_cap_s=7200,
+        wall_used_s=600,
+        image="paoding-full:1",
+        cpu=1.5,
+        mem_mb=2048,
+        halved=("cpu",),
+        system_packages=True,
+        venv="/workspace/.venv",
+        tier="declared",
+        allowed=("api.example.com:443",),
+        packages=("pypi.org:443",),
+        can_request=False,
+        wait_s=120,
+        wait_max_s=600,
+        stall_s=90,
+        tokens_cap=100000,
+        tokens_spent=2500,
+        deadline_left_s=5400,
+    )
+    text = base.text()
+    assert "还剩 3.75 美元" in text and "预留了 2.00 美元" in text
+    assert "token：这个任务一共 100000，已用 2500，还剩 97500" in text
+    assert "任务时限还剩 1 小时 50 分钟" in text and "外部时限还剩 1 小时 30 分钟" in text
+    assert "1.5 核，内存 2 GB（这台机器不够，按一半给的）" in text
+    assert "只有授权范围里写明的地址。已经可以访问：api.example.com:443。别的地址连不上。" in text
+    assert "包源" not in text  # 档位不是 packages：包源不放行，也就不写
+    assert "超过 1 分钟没有任何输出" in text
+    assert base.fill("a {{处境}} b {{连续失败}}") == f"a {text} b 3"
+    base.lease_spent = 500
+    assert "这次会话的钱还剩 1.50 美元" in base.continue_prompt(0)
+    assert base.continue_prompt(0).startswith("你还没有交付，也没有说卡住。")
+    assert base.continue_prompt(3).startswith("你已经连续 3 次一接着就停下了。")
+
+
+def test_signature_and_failure_follow_the_web_rule():
+    assert sit.signature("exec", {"cmd": "FOO=1 sudo /usr/bin/python3 x.py"}) == "exec:python3"
+    assert sit.signature("exec", {"cmd": "env time make -j4"}) == "exec:make"
+    assert sit.signature("jobs", {"action": "list"}) == "jobs"
+    assert sit.failed("exec", {"exit_code": 2}) and not sit.failed("exec", {"exit_code": None, "job": "j_1"})
+    assert sit.failed("env", {"ok": False, "code": "x"}) and not sit.failed("exec", {"exit_code": 0})
+    assert sit.crossed(0.4, 0.8) == [50, 75] and sit.crossed(0.5, 0.6) == [] and sit.crossed(0.89, 0.9) == [90]
+
+
+# ---------------------------------------------------------------- 原地续接、没有轮数上限
+
+
+def test_a_session_that_stops_without_delivering_is_carried_on_in_place(rig):
+    g, r = rig
+    r.script(
+        [{"tool": EXEC, "input": {"cmd": "echo 1"}}],
+        resumes=[[{"tool": EXEC, "input": {"cmd": "echo 2"}}], [ANSWER]],
+    )
+    rec = r.run(lease_solve(g))
+    assert rec.rounds == 3 and rec.release["outcome"] == "done", rec.release
+    first, *carried = prompts(r)
+    assert not first.startswith("你还没有交付")
+    assert len(carried) == 2 and all(p.startswith("你还没有交付，也没有说卡住。") for p in carried)
+    assert "这次会话的钱还剩" in carried[0] and "时间还剩" in carried[0]
+    assert "写笔记" not in "".join(carried)  # 不再是“写笔记然后结束”
+
+
+def test_there_is_no_turn_cap(rig):
+    g, r = rig
+    r.cfg.max_turns = 2  # 班次模型的回合上限：做完模型的会话不受它管
+    r.script([{"tool": EXEC, "input": {"cmd": f"echo {i}"}} for i in range(5)] + [ANSWER])
+    rec = r.run(lease_solve(g))
+    assert rec.rounds == 1 and rec.release["outcome"] == "done", rec.release
+
+
+def test_idle_rounds_turn_the_prompt_into_three_choices_and_a_quiet_round_ends_it(rig):
+    g, r = rig
+    say = {"say": "我想想。"}
+    r.script([say], resumes=[[say], [say], [ANSWER]])
+    rec = r.run(lease_solve(g))
+    assert rec.release["outcome"] == "done"
+    ps = prompts(r)
+    assert ps[1].startswith("你还没有交付") and ps[2].startswith("你还没有交付")
+    assert ps[3].startswith("你已经连续 3 次一接着就停下了。") and "deliver" in ps[3] and "ask_human" in ps[3]
+
+
+def test_a_round_without_a_single_model_request_ends_the_carrying_on(rig):
+    """再续也一样：交给司南（按“什么都没做”退避）。"""
+    g, r = rig
+    r.script([{"tool": EXEC, "input": {"cmd": "echo 1"}}], resumes=[])
+    rec = r.run(lease_solve(g))
+    assert rec.rounds == 2 and rec.release["outcome"] == "nothing"
+
+
+def test_a_waiting_ask_ends_the_session_without_carrying_on(rig):
+    g, r = rig
+    ask = {"question": "要哪个账号？", "needs": ["测试账号"], "wait": True}
+    r.script([{"tool": ASK, "input": ask}], resumes=[[ANSWER]])
+    rec = r.run(lease_solve(g))
+    assert rec.rounds == 1 and rec.release["outcome"] == "nothing"
+
+
+def test_an_ask_that_does_not_wait_is_carried_on(rig):
+    g, r = rig
+    r.script([{"tool": ASK, "input": {"question": "要哪个账号？"}}], resumes=[[ANSWER]])
+    rec = r.run(lease_solve(g))
+    assert rec.rounds == 2 and rec.release["outcome"] == "done"
+
+
+def test_the_soft_line_gets_one_closing_round_then_stops(rig):
+    g, r = rig
+    lease = lease_solve(g)
+    r.envs.hooks["soft"] = lambda: r.runner.soft_line(lease)
+    r.script(
+        [{"tool": EXEC, "input": {"cmd": "echo soft"}}, {"tool": EXEC, "input": {"cmd": "echo more"}}],
+        resumes=[[{"tool": EXEC, "input": {"cmd": "echo closing"}}], [ANSWER]],
+    )
+    rec = r.run(lease)
+    assert rec.rounds == 2 and rec.release["outcome"] == "nothing", rec.release
+    assert prompts(r)[1] == be.SOLVE_CLOSING_BUDGET
+
+
+# ---------------------------------------------------------------- 停滞
+
+
+def test_a_tool_in_flight_is_not_a_stall(rig):
+    g, r = rig
+    r.cfg.stall_s = 1
+    r.script([{"tool": EXEC, "input": {"cmd": "nap"}}, ANSWER])
+    rec = r.run(lease_solve(g))
+    assert rec.rounds == 1 and rec.release["outcome"] == "done", rec.release
+
+
+def test_a_stall_is_interrupted_and_carried_on(rig):
+    g, r = rig
+    r.cfg.stall_s = 1
+    r.script([{"hang": 30}], resumes=[[ANSWER]])
+    rec = r.run(lease_solve(g))
+    assert rec.rounds == 2 and rec.release["outcome"] == "done", rec.release
+    assert rec.exit_codes[0] == 130  # 中断（SIGINT），不是终止
+    assert prompts(r)[1].startswith("你还没有交付")
+
+
+def test_three_stalls_in_a_row_end_the_session_as_a_fault(rig):
+    g, r = rig
+    r.cfg.stall_s = 1
+    r.script([{"hang": 30}], resumes=[[{"hang": 30}]] * STALL_ROUNDS + [[ANSWER]])
+    rec = r.run(lease_solve(g))
+    assert rec.rounds == STALL_ROUNDS and rec.release["outcome"] == "failed", rec.release
+
+
+# ---------------------------------------------------------------- 随工具返回带的
+
+
+def test_used_lines_are_said_once_when_crossed(rig):
+    g, r = rig
+    p = g.state["problems"]["p1"]
+    cap_ms = p["budget"]["wall_s"] * 1000
+    now = [int(p["opened_ts"])]
+    r.cfg.wall_clock = lambda: now[0]
+
+    def step(frac):
+        now[0] = int(p["opened_ts"]) + int(cap_ms * frac)
+
+    r.envs.hooks.update({"at55": lambda: step(0.55), "at60": lambda: step(0.6), "at95": lambda: step(0.95)})
+    r.script(
+        [
+            {"tool": EXEC, "input": {"cmd": "echo at55"}},
+            {"tool": EXEC, "input": {"cmd": "echo at60"}},
+            {"tool": EXEC, "input": {"cmd": "echo at95"}},
+            ANSWER,
+        ]
+    )
+    a, b, c, _ = results(r.run(lease_solve(g)))
+    assert a["crossed"] == ["时间已经用掉 50%，还剩 27 分钟。"]
+    assert "crossed" not in b  # 没越新线：不带
+    assert c["crossed"] == ["时间已经用掉 90%，还剩 3 分钟。"]  # 一次越过两条只说最高的
+
+
+def test_the_same_thing_failing_three_times_gets_a_hint(rig):
+    g, r = rig
+    run = [{"tool": EXEC, "input": {"cmd": cmd}} for cmd in ("false a", "ls", "false b", "false c")]
+    r.script([*run, {"tool": EXEC, "input": {"cmd": "/bin/false d"}}, {"tool": EXEC, "input": {"cmd": "false e"}}])
+    out = results(r.run(lease_solve(g)))
+    assert [("hint" in o) for o in out] == [False, False, False, True, False, False]
+    assert out[3]["hint"] == "这件事（false）已经连续失败 3 次：换一条路，或者在 PLAN.md 里把它标成卡住，先做别的。"
+    # 别的事成功不清零（与网页同一个规则）；同一件事成功一次才清零
+    cmds = ("false", "false", "echo ok", "false", "false x || true", "false", "false", "false")
+    r.script([{"tool": EXEC, "input": {"cmd": c}} for c in cmds])
+    out = results(r.run(lease_solve(g, key="s2")))
+    assert [("hint" in o) for o in out] == [False, False, False, True, False, False, False, True]
+
+
+def test_guidance_given_during_the_session_reaches_the_agent_once(rig):
+    g, r = rig
+    before = g.submit("tok-human", "p1", "h0", [{"op": "hint", "body": {"text": "先看 README"}}])["results"][0]["id"]
+    said = []
+    r.envs.hooks["guide"] = lambda: said.append(
+        g.submit("tok-human", "p1", "h1", [{"op": "hint", "body": {"text": "别用 sympy"}}])["results"][0]["id"]
+    )
+    r.script(
+        [
+            {"tool": EXEC, "input": {"cmd": "echo guide"}},
+            {"tool": EXEC, "input": {"cmd": "echo next"}},
+            ANSWER,
+        ]
+    )
+    lease = lease_solve(g)
+    first, second, _ = results(r.run(lease))
+    assert first["guidance"] == [{"id": said[0], "text": "别用 sympy"}]
+    assert "guidance" not in second
+    assert before not in json.dumps(first)  # 开起时已有的在任务包里，不再送
+    assert "先看 README" in prompts(r)[0] and "别用 sympy" not in prompts(r)[0]
+
+
+def test_a_successful_delivery_takes_an_environment_manifest(rig):
+    g, r = rig
+    r.script([ANSWER])
+    (delivered,) = results(r.run(lease_solve(g)))
+    assert delivered["ok"] and delivered["environment"].startswith("a_")
+    art = g.state["artifacts"][delivered["environment"]]
+    assert art["class"] == "exec" and art["exec"]["command"] == MANIFEST_CMD
+    assert r.envs.calls[-1]["cmd"] == MANIFEST_CMD
+
+
+def test_a_manifest_that_cannot_be_taken_does_not_fail_the_delivery(rig):
+    g, r = rig
+
+    def gone():
+        raise RuntimeError("环境停着")
+
+    r.envs.hooks["pip list"] = gone
+    r.script([ANSWER])
+    (delivered,) = results(r.run(lease_solve(g)))
+    assert delivered["ok"] and "environment" not in delivered

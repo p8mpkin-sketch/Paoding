@@ -23,6 +23,7 @@ import copy
 import dataclasses
 import hashlib
 import http.client
+import ipaddress
 import json
 import re
 import threading
@@ -37,7 +38,9 @@ from paoding_graph.contract import BadBody, GraphHttp, GraphService, MountError,
 
 KEY_NOTE = "密钥重启后失效，可用环境变量持久注入"  # 裁决附加 2：设置页常显
 CAP_KEYS = ("global_usd_milli", "open_usd_milli", "open_wall_s", "practice_usd_milli", "practice_wall_s")
-ROLES = ("draft", "bootstrap", "reason", "explore", "verify")
+ROLES = ("draft", "bootstrap", "reason", "explore", "verify", "solve")  # solve：开放道的求解会话（租约的 kind）
+# 后加的角色：这一项加进来之前写下的快照照旧有效、摘要不变，缺的那一项按 route_of 的规矩取
+LATE_ROLES = ("solve",)
 TIERS = ("strong", "mid", "light")
 RISKS = ("r0", "r1", "r2")
 SLOT_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
@@ -46,7 +49,7 @@ _SECRETISH = re.compile(r"(api_?key|secret|password|token)$", re.I)
 
 def defaults(*, endpoint: str = "", model: str = "", global_cap_usd_milli: int = 500_000) -> dict[str, Any]:
     """第一次启动时的设置：全局硬顶取今天写死的 500 美元；单题与练习的顶取占位值（与 qicao 的 DEFAULT_CAPS
-    同一组数，起草的默认预算与内核硬顶对得上），在设置页改。一个缺省模型档案，五个角色都指它，密钥槽 default。
+    同一组数，起草的默认预算与内核硬顶对得上），在设置页改。一个缺省模型档案，六个角色都指它，密钥槽 default。
     端点与模型 id 从 config.yaml 迁入（03 §7）。"""
     return {
         "caps": {
@@ -106,9 +109,9 @@ def _no_secrets(obj: object, where: str = "settings") -> None:
 
 def validate(raw: object) -> dict[str, Any]:
     # grants 节可缺：这一节加进来之前写下的快照照旧有效、摘要不变，缺省即"运行时扩权关"
-    allowed = {"caps", "risk", "models", "grants", "budget", "lanes"}
+    allowed = {"caps", "risk", "models", "grants", "budget", "lanes", "net"}
     if not isinstance(raw, dict) or not {"caps", "risk", "models"} <= set(raw) <= allowed:
-        raise BadBody("settings 是 {caps, risk, models} 三项，可选 grants、budget、lanes")
+        raise BadBody("settings 是 {caps, risk, models} 三项，可选 grants、budget、lanes、net")
     _no_secrets(raw)
     caps = raw["caps"]
     if not isinstance(caps, dict) or set(caps) != set(CAP_KEYS):
@@ -161,40 +164,71 @@ def validate(raw: object) -> dict[str, Any]:
     if not profiles:
         raise BadBody("models.profiles 至少一个档案")
     routes = models["routes"]
-    if not isinstance(routes, dict) or set(routes) != set(ROLES):
-        raise BadBody(f"models.routes 是 {list(ROLES)} 五个角色")
+    if not isinstance(routes, dict) or not set(ROLES) - set(LATE_ROLES) <= set(routes) <= set(ROLES):
+        raise BadBody(f"models.routes 是 {list(ROLES)} 六个角色（{'、'.join(LATE_ROLES)} 可缺）")
     for role in ROLES:
-        if routes[role] not in names:
+        if role in routes and routes[role] not in names:
             raise BadBody(f"models.routes.{role}={routes[role]!r} 不是已登记的档案")
-    out = {"caps": c, "risk": rules, "models": {"profiles": profiles, "routes": {r: routes[r] for r in ROLES}}}
+    out = {
+        "caps": c,
+        "risk": rules,
+        "models": {"profiles": profiles, "routes": {r: routes[r] for r in ROLES if r in routes}},
+    }
     if "grants" in raw:
         g = raw["grants"]
         if (
             not isinstance(g, dict)
-            or not {"runtime", "auto"} <= set(g) <= {"runtime", "auto", "readonly_allow"}
+            or not {"runtime", "auto"} <= set(g) <= {"runtime", "auto", "readonly_allow", "statement", "spans"}
             or not isinstance(g["runtime"], bool)
+            or not isinstance(g.get("statement", True), bool)
+            or not isinstance(g.get("spans", True), bool)
             or not isinstance(g["auto"], dict)
             or set(g["auto"]) != {"practice"}
             or not isinstance(g["auto"]["practice"], bool)
         ):
-            raise BadBody("grants 是 {runtime: bool, auto: {practice: bool}, readonly_allow?: [...]}")
+            raise BadBody(
+                "grants 是 {runtime: bool, auto: {practice: bool}, readonly_allow?: [...], "
+                "statement?: bool, spans?: bool}"
+            )
         out["grants"] = {"runtime": g["runtime"], "auto": {"practice": g["auto"]["practice"]}}
+        if "statement" in g:
+            # 题面里写明的地址开题即批（docs/design/fenjue/17-exec-model.md §7.3，体质修炼 006-7）的回滚开关：
+            # 可缺，缺即开；只在做完模型的题上有作用。写 false 即回到开题零出站、地址一律执行时申请
+            out["grants"]["statement"] = g["statement"]
+        if "spans" in g:
+            # 端口段与整台主机（17 §7.3，体质修炼 006-8）的回滚开关：可缺，缺即开；只在做完模型的题上、
+            # 本部署接上了任务级环境时有作用。写 false 即回到只收 主机:端口，写了另两种形状的开题拒（not_enabled）
+            out["grants"]["spans"] = g["spans"]
         if "readonly_allow" in g:  # 开放道只读白名单（地图 Q36）：可缺，缺即空
             out["grants"]["readonly_allow"] = _readonly_allow(g["readonly_allow"])
     if "lanes" in raw:
         ln = raw["lanes"]
         if (
             not isinstance(ln, dict)
-            or not {"open"} <= set(ln) <= {"open", "idle_close_days", "review"}
+            or not {"open"} <= set(ln) <= {"open", "idle_close_days", "review", "exec_model"}
             or not isinstance(ln["open"], bool)
             or not isinstance(ln.get("review", True), bool)
+            or ln.get("exec_model", "shifts") not in EXEC_MODELS
         ):
-            raise BadBody("lanes 是 {open: bool, idle_close_days?: 正整数, review?: bool}")
+            raise BadBody(
+                "lanes 是 {open: bool, idle_close_days?: 正整数, review?: bool, exec_model?: continuous | shifts}"
+            )
         out["lanes"] = {"open": ln["open"]}
         if "idle_close_days" in ln:  # 开放道交付后闲置多久自动关（地图 Q33）；缺省 7 天
             out["lanes"]["idle_close_days"] = _pos_int(ln["idle_close_days"], "lanes.idle_close_days")
         if "review" in ln:  # 开放道交付后起复核会话（地图 Q34，open-lane §12 第 4 条：缺省开，花费在验证份额内）
             out["lanes"]["review"] = ln["review"]
+        if "exec_model" in ln:
+            # 开放道的执行模型（docs/design/fenjue/17-exec-model.md §3.4，体质修炼 006-1）：continuous 是做到做完为止，
+            # shifts 是班次模型（旧行为）。新开的题照它抄入，在跑的题不受影响。可缺：一期的各份没有全部合入之前
+            # 缺省仍是 shifts，全部合入的那一份把缺省翻成 continuous
+            out["lanes"]["exec_model"] = ln["exec_model"]
+    if "net" in raw:
+        # 包源表（docs/design/fenjue/17-exec-model.md §7.1、§7.2）：可缺，缺即内置的那一张（packages_of）
+        nt = raw["net"]
+        if not isinstance(nt, dict) or set(nt) != {"packages"}:
+            raise BadBody("net 是 {packages: [主机:端口, …]}")
+        out["net"] = {"packages": _packages(nt["packages"])}
     if "budget" in raw:
         # 时限与花费分开的开关（docs/design/external-verdict/ §5.6）：缺省 elapsed 即旧行为
         bd = raw["budget"]
@@ -202,6 +236,58 @@ def validate(raw: object) -> dict[str, Any]:
             raise BadBody(f"budget 是 {{wall_mode: {'|'.join(WALL_MODES)}, life_s: 正整数}}")
         out["budget"] = {"wall_mode": bd["wall_mode"], "life_s": _pos_int(bd["life_s"], "budget.life_s")}
     return out
+
+
+# 包源表（docs/design/fenjue/17-exec-model.md §7.1、§7.2；体质修炼 006-10 的设置层一侧）：出站档位是“包源”的任务，
+# 执行环境除了授权范围里的地址，还连得上这张表里的。表是数据：公共包索引与系统包源，可以整张换成内网镜像。
+# 设置里没有 net 这一节时用内置的这一张（旧快照照旧有效、摘要不变）；写了就以写的为准，写成空表即一个也不放。
+PACKAGE_SOURCES = ("deb.debian.org:80", "deb.debian.org:443", "pypi.org:443", "files.pythonhosted.org:443")
+PACKAGES_MAX = 64
+# 一行是 主机:端口。主机是一个写明的名字或地址，不带通配；端口必须写明（执行层编规格时同一条，compile.split_address）
+_PACKAGE_ROW = re.compile(
+    r"^(?P<host>[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?)"
+    r":(?:6553[0-5]|655[0-2]\d|65[0-4]\d{2}|6[0-4]\d{3}|[1-5]\d{4}|[1-9]\d{0,3})$"
+)
+# 出口网关一律不放行的（executor 的 egress.HARD、HOST_NAMES）：这台电脑自己、链路本地、组播与保留段。
+# 写进表里也连不上，所以在这里就说清楚。宿主在局域网里的地址这里看不出来，由网关启动时现查
+NEVER_NETS = tuple(ipaddress.ip_network(n) for n in ("0.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16", "224.0.0.0/3"))
+NEVER_NAMES = ("localhost", "host.docker.internal", "gateway.docker.internal")
+
+
+def _never(host: str) -> bool:
+    if host in NEVER_NAMES or host.endswith(".localhost"):
+        return True
+    try:
+        ip = ipaddress.IPv4Address(host)
+    except ValueError:
+        return False
+    return any(ip in n for n in NEVER_NETS)
+
+
+def _packages(v: object) -> list[str]:
+    if not isinstance(v, list) or len(v) > PACKAGES_MAX:
+        raise BadBody(f"net.packages 是至多 {PACKAGES_MAX} 行的列表")
+    out: list[str] = []
+    for i, row in enumerate(v):
+        m = _PACKAGE_ROW.fullmatch(row) if isinstance(row, str) else None
+        if m is None:
+            raise BadBody(f"net.packages[{i}] 要写成 主机:端口，主机是一个写明的名字或地址、不带通配：{row!r}")
+        host = m["host"].lower()
+        if _never(host):
+            raise BadBody(
+                f"net.packages[{i}] 是这台电脑自己或网关一律不放行的地址：{row!r}。内网镜像请写它在内网里的名字或地址"
+            )
+        row = f"{host}:{row.rpartition(':')[2]}"  # 主机名不分大小写：存小写的，查重也按它
+        if row in out:
+            raise BadBody(f"net.packages[{i}] 重复：{row}")
+        out.append(row)
+    return out
+
+
+def packages_of(settings: dict[str, Any]) -> tuple[str, ...]:
+    """此刻生效的包源表：设置里写了就是写的那一张（可以是空的），没写即内置的。"""
+    net = settings.get("net")
+    return tuple(net["packages"]) if net is not None else PACKAGE_SOURCES
 
 
 # 只读白名单的一行：net 的 host:port，主机名可用 fnmatch 通配（*、?），端口必须写明
@@ -239,13 +325,30 @@ def readonly_of(settings: dict[str, Any], version: int) -> ReadonlyAllow | None:
 
 
 WALL_MODES = ("elapsed", "spend")
+EXEC_MODELS = ("continuous", "shifts")  # 设置 lanes.exec_model 的取值；内核只认识 continuous，shifts 即不抄入
 FORMATS = ("anthropic", "openai")  # 与 adapter 的 proxy.FORMATS 同一份取值
 DEFAULT_BUDGET = {"wall_mode": "elapsed", "life_s": 7 * 86400}
+
+
+def exec_model_of(settings: dict[str, Any]) -> str | None:
+    """给内核 Config 的执行模型：设置里写了 continuous 才抄入；缺省与 shifts 都是 None（班次模型）。"""
+    return "continuous" if (settings.get("lanes") or {}).get("exec_model") == "continuous" else None
 
 
 def budget_of(settings: dict[str, Any]) -> dict[str, Any]:
     """设置里的 budget 节；缺省（旧快照）即 wall_mode=elapsed，哮天犬照旧按开题墙钟关题。"""
     return settings.get("budget") or dict(DEFAULT_BUDGET)
+
+
+def route_of(settings: dict[str, Any], role: str) -> str:
+    """角色 → 档案名。solve 可缺（加这一项之前写下的快照）：缺即 default 档案——第一次启动时按启动配置的端点与模型
+    建的那一个，通常就是加这一项之前求解会话实际用的；没有 default 档案时跟 reason 走。设置页存一次就写实了。"""
+    routes = settings["models"]["routes"]
+    if role in routes:
+        return str(routes[role])
+    if any(p["name"] == "default" for p in settings["models"]["profiles"]):
+        return "default"
+    return str(routes["reason"])
 
 
 def grants_of(settings: dict[str, Any]) -> dict[str, Any]:
@@ -325,7 +428,7 @@ class SettingsStore:
         """角色 → 模型档案（端点、模型 id、密钥槽）。override 是任务级覆盖：只能选已登记档案，不能填端点或密钥。"""
         if role not in ROLES:
             raise KeyError(f"没有角色 {role!r}")
-        name = override or self.settings["models"]["routes"][role]
+        name = override or route_of(self.settings, role)
         p = self.profile(name)
         if p is None:
             raise KeyError(f"没有模型档案 {name!r}：任务级只能从已登记档案里选")
@@ -425,8 +528,13 @@ def probe(profile: dict[str, Any], keyring: KeyRing, default_upstream: str, tls:
 class SettingsHub:
     """设置存储 + 钥匙环的端点；每次设置变更推到图服务（单题硬顶、设置摘要）与端点代理（全局硬顶）。"""
 
-    def __init__(self, store: SettingsStore, graph: GraphService, proxy: EndpointProxy) -> None:
+    def __init__(
+        self, store: SettingsStore, graph: GraphService, proxy: EndpointProxy, *, spans_live: bool = False
+    ) -> None:
+        """spans_live：本部署接上了任务级环境（出口网关执行得了端口段与整台主机）。没接上时设置项 grants.spans
+        怎么写，内核的形状开关都关着。"""
         self.store, self.graph, self.proxy = store, graph, proxy
+        self.spans_live = spans_live
         self.keyring: KeyRing = proxy.keyring
         # 设置变更后要跟着换的别处（一句话开题：内核的练习道信封抄设置层的练习上限）
         self.listeners: list[Callable[[dict[str, Any]], None]] = []
@@ -448,6 +556,8 @@ class SettingsHub:
             readonly_allow=readonly_of(self.store.settings, self.store.version),
             idle_close_s=int((self.store.settings.get("lanes") or {}).get("idle_close_days", 7)) * 86400,
             review_open=bool((self.store.settings.get("lanes") or {}).get("review", True)),
+            exec_model=exec_model_of(self.store.settings),
+            scope_spans=self.spans_live and bool(grants_of(self.store.settings).get("spans", True)),
         )
         self.proxy.cfg.global_cap_usd_milli = caps["global_usd_milli"]
         for fn in self.listeners:

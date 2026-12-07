@@ -32,7 +32,7 @@
 
 ### 实现取值（待评审方确认）
 
-1. **本机进程内打开图服务**：骨架直接打开 `PD_HOME/g.sqlite`。图服务独立成进程（司南循环在跑）时，两个进程各自持有状态，pd 的写入要等对方重放才看得见；D10 改走 HTTP/Unix socket 绑定，接口不变。
+1. **读本机、写交给运行中的全栈**：读仍是本机打开 `PD_HOME/g.sqlite` 回放。写之前先试着拿数据目录里的写者锁（`live.py`）：全栈起服务时拿住它、在旁边的 `writer.json` 留下自己的地址，pd 拿不到就把同一批提议原样经那个地址的 HTTP 交给它写（开题走 `POST /v1/problems`，其余走提议通道），写完补读日志；拿得到即没有全栈在跑，在锁里补读之后本机写。锁被占着又找不到活着的全栈、连不上或读不到人的令牌，就报错、不写。以前 pd 在运行中的图服务背后直接写日志，它不重读，提示与追问要重启才进会话（评测基建第四件，2026-12-06）。经 HTTP 写下的事件，身份是全栈的人的令牌（`human`），不是 `--actor`。
 2. 内建判官表取异议 001 裁决的三个（replay、exact_match、seal_check）；配置判官随 judgebox 落地后从 `judges.d` 读。
 3. `pd hint add` 需要 pid（规格命令表里没写），取 `--pid` 或 `PD_PROBLEM`。
 
@@ -47,4 +47,4 @@
 
 ### 与网页同源（HMI §2、§11）
 
-四语域表 `REGISTER` 与等级词表 `LEVEL_WORDS` 取自 `paoding_graph.contract`，`pd` 的行首标记和 HTTP 视图里的 `register` 是同一张表。`pd/tests/test_pd_http.py` 验 HT-17：同一项人的操作，`pd` 与 HTTP 提议通道写下的事件体逐字段相同。`pd` 自身仍以进程内方式打开图服务，改走 HTTP 绑定留待 D10。
+四语域表 `REGISTER` 与等级词表 `LEVEL_WORDS` 取自 `paoding_graph.contract`，`pd` 的行首标记和 HTTP 视图里的 `register` 是同一张表。`pd/tests/test_pd_http.py` 验 HT-17：同一项人的操作，`pd` 与 HTTP 提议通道写下的事件体逐字段相同。全栈在跑时 `pd` 的写就走这条提议通道（实现取值第 1 条）；读仍以进程内方式回放日志。

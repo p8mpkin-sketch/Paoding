@@ -61,7 +61,21 @@ class Granted(TypedDict):
     request: str
 
 
-class ScopeRule(TypedDict):
+class RuleFrom(TypedDict):
+    """这条规则出自题面的哪里（体质修炼 006-7）：题面文本里的码位区间 [start, end) 与它在第几句（从 1 起）。
+    只有开题时写下的规则可以带；任务页“开题时即可访问”一栏读的就是它。内核只存不解释，不进等级、消费门与画像。"""
+
+    start: int
+    end: int
+    sentence: int
+    picked: NotRequired[bool]  # 默认不进（引用材料里的、只是参考的）而人在新建页勾上的；没有即不是
+
+
+# from 是 Python 的保留字，这一个键用函数式写法声明
+_RuleOrigin = TypedDict("_RuleOrigin", {"from": NotRequired[RuleFrom]})
+
+
+class ScopeRule(_RuleOrigin):
     resource: str
     pattern: str
     actions: list[str]
@@ -92,6 +106,7 @@ class ScopeRequest(TypedDict):
     policy: NotRequired[dict[str, Any]]  # via=auto 时的信封戳 {version, digest}
     readonly: NotRequired[dict[str, Any]]  # 写入时命中只读白名单（地图 Q36）：白名单戳 {version, digest}
     reason: NotRequired[str]
+    patterns: NotRequired[list[str]]  # 体质修炼 006-8：人批准时把端口改宽了，逐条是批成的地址；没改过就没有
 
 
 class VaultRef(TypedDict):
@@ -221,6 +236,10 @@ class Problem(TypedDict):
     settings: NotRequired[Body]  # 宪章 D5：{version, digest}，开题时的设置快照；不进等级、消费门与画像
     gongfa: NotRequired[Body]  # 焚决 F3：{jie, digest}，开题时的功法；同 settings，只记不解释
     repins: NotRequired[list[Body]]  # 体质修炼 003：人改钉 {seq, ts, to: {jie, digest}, reason}；gongfa 不动
+    # 体质修炼 006（执行模型重做，docs/design/fenjue/17-exec-model.md）。三项都只在带 exec_model 的题上出现
+    exec_model: NotRequired[str]  # continuous：做到做完为止；开题时由设置抄入。没有即班次模型（旧行为）
+    asks: NotRequired[list[Body]]  # 求助（ask）：{id, seq, ts, lease, question, tried, needs, wait, answered?}
+    limits: NotRequired[list[Body]]  # 到界限的标记（哮天犬的 budget_mark）：{seq, ts, axis}；墙钟到点只在这里看得到
 
 
 class Producer(TypedDict):
@@ -338,6 +357,8 @@ class Lease(TypedDict):
     outcome: NotRequired[str]
     ended_seq: NotRequired[int]
     transcript_ref: NotRequired[str]
+    issued_ts: NotRequired[int]  # 体质修炼 006：带 exec_model 的题上记租约的起止时刻，算墙钟与等人用
+    ended_ts: NotRequired[int]
 
 
 class Hint(TypedDict):
@@ -349,6 +370,7 @@ class Hint(TypedDict):
     closed: bool
     text: str
     about: NotRequired[str]
+    answers: NotRequired[list[str]]  # 体质修炼 006：这句指导答复了哪几条求助（ask 的编号）
 
 
 class Cost(TypedDict):

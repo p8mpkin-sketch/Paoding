@@ -12,7 +12,9 @@
     pd kaiti "<原文>" [--answer …] [--strict] [--yes]   一句话开题（判不了的进开放道，直接开始；见 kaiti.py）
     pd close <pid> [--feedback adopted|rejected|none] [--reason "<文本>"] [--confirm 四顾项,…] [--yes]
                                             关题（开放道可带采纳与否；扩过权的要逐条确认四顾）
-    pd follow-up <pid> "<追问>" [--add <美元>]   开放道交付之后追问（剩余不够收尾时要 --add 追加预算）
+    pd follow-up <pid> "<追问>" [--add <美元>] [--add-tokens <个数>]
+                                            开放道交付之后追问（剩余不够收尾时要 --add 追加预算；
+                                            受限的是 token 时要 --add-tokens）
     pd halt <pid> [--reason "<文本>"]       开放道叫停：不再派新会话，在途的交出已有结果
     pd repin <pid> --to-jie N [--to-digest <摘要前缀>] --reason "<文本>"
                                             在跑的题改钉到存档里更低的一版功法，下一次派工起生效（体质修炼 003）
@@ -22,7 +24,8 @@
     pd connector list    pd connector tasks <平台>    pd connector import <平台> <任务号> [--yes]   从平台导入
 
 pid 取 --pid 或环境变量 PD_PROBLEM。数据目录取 --home 或 PD_HOME（g.sqlite 与 blobs/）。
-M0 的骨架以本机进程内方式打开图服务；图服务独立成进程后改走 HTTP/Unix socket 绑定（接口相同，D10）。
+读：本机打开图服务，回放数据目录里的日志。写：数据目录里有运行中的全栈（它拿着写者锁，见 live.py）就经它的 HTTP
+交给它写，在途会话不用重启就看得见；没有才本机写。人的令牌同下。
 settings、keys、connector 与 repin 走运行中的全栈的 HTTP（--url 或 PD_URL，缺省 http://127.0.0.1:8100）：钥匙环只在端点代理的
 内存里（宪章 03 §4）。人的令牌取 PD_TOKEN，或 --token-file（缺省 <home>/human.token）。
 输出遵守四语域标记、等级词表与判据徽章（render.py）。不存在人填画像三轴的入口：画像只能事后覆盖。
@@ -36,6 +39,7 @@ import hashlib
 import json
 import os
 import sys
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -44,7 +48,7 @@ import yaml
 
 from paoding_graph.contract import BlobStore, Config, GraphService, TokenRegistry, closeout_items, seen_card, views
 
-from . import connector, kaiti, render
+from . import connector, kaiti, live, render
 
 HUMAN_TOKEN = "pd-local-human"
 
@@ -60,15 +64,59 @@ def default_judges() -> dict:
 
 
 class Local:
-    def __init__(self, home: Path, actor: dict, judges: dict | None = None):
+    def __init__(self, home: Path, actor: dict, judges: dict | None = None, token_file: str | None = None):
         home.mkdir(parents=True, exist_ok=True)
-        reg = TokenRegistry()
-        reg.issue(actor, HUMAN_TOKEN)
-        self.graph = GraphService(home / "g.sqlite", Config(judges=judges or default_judges()), reg)
+        self.home, self.actor, self.judges, self.token_file = home, actor, judges or default_judges(), token_file
+        self.graph = self._open()
         self.blobs = BlobStore(home / "blobs")
 
+    def _open(self) -> GraphService:
+        reg = TokenRegistry()
+        reg.issue(self.actor, HUMAN_TOKEN)
+        return GraphService(self.home / "g.sqlite", Config(judges=self.judges), reg)
+
+    def _catch_up(self) -> None:
+        """日志里有本机还没回放的事件（全栈或别的 pd 写的）：重开一次，读到链头。"""
+        if self.graph.events(after=self.graph.head(), limit=1):
+            self.graph.log.close()
+            self.graph = self._open()
+
     def submit(self, pid: str, idem: str, ops: list) -> dict:
-        return self.graph.submit(HUMAN_TOKEN, pid, idem, ops)
+        """写之前先试着拿数据目录的写者锁（live.py）：拿到即没有全栈在跑，本机写；全栈在跑就交给它写。
+        不在运行中的图服务背后写：那样事件落了盘，它却要重启才看得见（提示不进在途会话，追问受理了却不动）。"""
+        end = time.monotonic() + live.WAIT_S
+        while True:
+            with live.claim(self.home) as mine:
+                if mine:
+                    self._catch_up()
+                    return self.graph.submit(HUMAN_TOKEN, pid, idem, ops)
+            url = live.address(self.home)
+            if url:
+                out = self._via(url, pid, idem, ops)
+                self._catch_up()  # 全栈写下的事件读回来：调用方接着用 graph.state 报结果
+                return out
+            if time.monotonic() >= end:  # 锁被占着，却找不到活着的全栈：不写
+                raise SystemExit(f"[证据] 数据目录 {self.home} 的写者锁被占着，找不到运行中的全栈的地址：没有写")
+            time.sleep(0.1)
+
+    def _via(self, url: str, pid: str, idem: str, ops: list) -> dict:
+        """同一批提议原样交给运行中的全栈：开题走开题的端点，其余走提议通道（与网页同一个 API）。"""
+        try:
+            r = Remote(url, _token(self.home, self.token_file))
+        except OSError as e:
+            raise SystemExit(
+                f"[证据] 数据目录 {self.home} 有运行中的全栈（{url}），读不到人的令牌：{e}；没有写"
+            ) from None
+        try:
+            if ops[-1]["op"] == "open_problem":
+                code, out = r.call("POST", "/v1/problems", {"id": pid, "idem_key": idem, "ops": ops})
+            else:
+                code, out = r.call("POST", f"/v1/problems/{pid}/proposals", {"idem_key": idem, "ops": ops})
+        except OSError as e:
+            raise SystemExit(f"[证据] 数据目录 {self.home} 有运行中的全栈（{url}），但连不上：{e}；没有写") from None
+        if "results" not in out:  # 服务层就拒了（令牌、形状、Blob 不在）：照内核结果的形状交回，调用方一样报
+            return {"ok": False, "results": [{**out, "ok": False, "code": out.get("code") or f"HTTP {code}"}]}
+        return out
 
 
 def _input(local: Local, pid: str, path: Path) -> dict:
@@ -202,10 +250,19 @@ def cmd_follow_up(local: Local, a, w) -> int:
     body: dict = {"text": a.text, "seen": {"seq": st["seq"]}}
     if a.add:
         body["budget_add_usd_milli"] = round(float(a.add) * 1000)
-    out = local.submit(pid, f"pd-follow:{pid}:{st['seq']}", [{"op": "follow_up", "body": body}])
+    if a.add_tokens:
+        body["budget_add_tokens"] = int(a.add_tokens)
+    # 幂等键里带上追问的内容：被拒之后在同一个链头上改了再提（例如补上追加的预算），是另一次提交，
+    # 不该拿回上一次的拒绝
+    what = hashlib.sha256(json.dumps(body, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()[:12]
+    out = local.submit(pid, f"pd-follow:{pid}:{st['seq']}:{what}", [{"op": "follow_up", "body": body}])
     if not out["ok"]:
         code = _fail(out)
-        hint = "；剩余不够这一轮收尾，用 --add <美元> 追加预算" if "over_budget" in code and not a.add else ""
+        hint = ""
+        if "over_budget" in code and "token" in code:
+            hint = "；用 --add-tokens <个数> 追加 token"
+        elif "over_budget" in code and not a.add:
+            hint = "；剩余不够这一轮收尾，用 --add <美元> 追加预算"
         w(f"[证据] 追问被拒：{code}{hint}\n")
         return 1
     w(f"[人] 已追问 {pid}，它会接着之前的工作区再做一轮\n")
@@ -479,22 +536,41 @@ def cmd_repin(r: Remote, a, w) -> int:
     return 0
 
 
-def _remote(a) -> Remote:
+def _token(home: Path, token_file: str | None) -> str:
+    """人的令牌：PD_TOKEN，或 --token-file（缺省 <home>/human.token，全栈起来时写下的那一份）。"""
     token = os.environ.get("PD_TOKEN", "").strip()
     if not token:
-        tf = Path(a.token_file) if a.token_file else Path(a.home) / "human.token"
+        tf = Path(token_file) if token_file else home / "human.token"
         token = tf.read_text(encoding="utf-8").strip()
-    return Remote(a.url, token)
+    return token
+
+
+def _remote(a) -> Remote:
+    return Remote(a.url, _token(Path(a.home), a.token_file))
 
 
 # 可缺的叶子：快照里没有也能 set（设置存储在写入时校验形状）
-OPTIONAL_LEAVES = frozenset({"grants.readonly_allow", "lanes.idle_close_days", "lanes.review"})
+OPTIONAL_LEAVES = frozenset(
+    {
+        "grants.readonly_allow",
+        "grants.statement",
+        "lanes.idle_close_days",
+        "lanes.review",
+        "lanes.exec_model",
+        "models.routes.solve",
+        "net.packages",
+    }
+)
+# 可缺的整节：快照里没有这一节时，set 它里面的键会连同这一节一起建
+OPTIONAL_SECTIONS = frozenset({"net"})
 
 
 def _set_path(doc: dict, path: str, value: object) -> None:
     keys = path.split(".")
     cur = doc
-    for k in keys[:-1]:
+    for i, k in enumerate(keys[:-1]):
+        if isinstance(cur, dict) and k not in cur and ".".join(keys[: i + 1]) in OPTIONAL_SECTIONS:
+            cur[k] = {}
         if not isinstance(cur, dict) or k not in cur:
             raise KeyError(path)
         cur = cur[k]
@@ -609,6 +685,7 @@ def parser() -> argparse.ArgumentParser:
     fu.add_argument("target")
     fu.add_argument("text")
     fu.add_argument("--add", help="追加预算（美元）：剩余不够这一轮收尾时要带")
+    fu.add_argument("--add-tokens", help="追加 token（个数）：做完模型的题受限的是 token 时要带")
     ht = sp.add_parser("halt")
     ht.add_argument("target")
     ht.add_argument("--reason")
@@ -655,7 +732,7 @@ def main(
         return connector.cmd_connector(_remote(a), a, w, read)
     if a.cmd == "repin":
         return cmd_repin(_remote(a), a, w)
-    local = Local(Path(a.home), {"kind": "human", "id": a.actor}, judges)
+    local = Local(Path(a.home), {"kind": "human", "id": a.actor}, judges, a.token_file)
     if a.cmd == "problem":
         return cmd_open(local, a, w)
     if a.cmd == "kaiti":

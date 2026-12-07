@@ -22,12 +22,11 @@ import os
 import shutil
 import subprocess
 import sys
-import tempfile
 import uuid
 from pathlib import Path
 from typing import Any
 
-from paoding_adapter.contract import PROXY_PORT, RELAY_ALIAS, RELAY_SCRIPT, UnixBridge
+from paoding_adapter.contract import PROXY_PORT, RELAY_ALIAS, RELAY_SCRIPT, UnixBridge, short_dir
 from paoding_executor.contract import DockerExecutor, Limits, compile_spec, gate_log
 
 LABEL, OWNER, ROLE = "paoding.sandbox", "paoding.owner", "paoding.role"
@@ -117,7 +116,7 @@ class BaselineBox:
         self.relay = f"{self.sid}-ep"
         labels = ["--label", f"{LABEL}={self.sid}", "--label", f"{ROLE}=endpoints"]
         if self.transport == "unix":
-            self._sock_dir = Path(tempfile.mkdtemp(prefix="pd-eval-"))  # 套接字路径有长度上限，放短路径
+            self._sock_dir = short_dir("pd-eval-")
             self._sock_dir.chmod(0o700)
             self._bridge = UnixBridge(self._sock_dir / "proxy.sock", self.proxy_port)
             mount = ["--mount", f"type=bind,src={self._sock_dir},dst=/run/pd,readonly", "--user", self.user]

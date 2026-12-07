@@ -6,7 +6,7 @@ import { ChevronDown } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { newIdemKey } from "../api/client";
 import type { ProfilePreview, Risk, VaultRef } from "../api/types";
-import type { KaitiAcceptance, KaitiExtract, KaitiKnowledge, KaitiOverrides, KaitiRow, KaitiVetted } from "../api/kaiti";
+import type { KaitiAcceptance, KaitiExtract, KaitiKnowledge, KaitiOverrides, KaitiRow, KaitiStated, KaitiVetted } from "../api/kaiti";
 import type { KnSource } from "../api/knowledge-types";
 import type { Settings, SettingsSources } from "../api/settings-types";
 import { useServices } from "../app/context";
@@ -17,6 +17,7 @@ import { Kbd, Mark, SectionHead, btnClass } from "../kit";
 import {
   circled, fieldWord, goalSentences, GROUPS, groupOf, segments, SOURCE, spanNumbers, usdOf, valueText, wallOf, wizardDraftOf,
 } from "../model/kaiti";
+import { routeOf } from "../model/settings";
 import { draftFromTemplate } from "../model/wizard";
 import { Link, Recent } from "./Problems";
 import { pending, recorded, rejected } from "../ui/feedback";
@@ -40,6 +41,31 @@ function Extracted({ ext }: { ext: KaitiExtract | null }) {
       ))}
       {ext.answers > 0 && <span className="kt-chip" data-kind="answer">答案行 {ext.answers} 处 · 已收起，不进题面、不给起草模型</span>}
     </div>
+  );
+}
+
+const pickOf = (r: KaitiStated, picks: Record<string, boolean>) => !r.blocked && (picks[r.value.toLowerCase()] ?? r.on);
+
+/** 开题后直接可以访问（执行模型重做 §7.3）：题面里字面出现的地址，回车之前就逐条列出，每条可以勾掉。
+ * 表是服务端给的（确定性，不调模型），这里只排版、只收人的勾选。引用材料里的默认不勾；这台电脑上的地址列出但不能勾。 */
+function StatedRow({ rows, picks, disabled, onPick }: { rows: KaitiStated[]; picks: Record<string, boolean>; disabled: boolean; onPick: (value: string, on: boolean) => void }) {
+  if (rows.length === 0) return null;
+  return (
+    <fieldset className="kt-stated" data-kaiti-stated>
+      <legend>新建后直接可以访问</legend>
+      <ul>
+        {rows.map((r) => (
+          <li key={r.value} data-stated={r.value} data-aside={r.aside || undefined} data-blocked={r.blocked || undefined}>
+            <label>
+              <input type="checkbox" checked={pickOf(r, picks)} disabled={disabled || r.blocked !== ""} onChange={(e) => onPick(r.value, e.target.checked)} />
+              <code><Plain text={r.value} /></code>
+            </label>
+            <span className="t2">原文第 {r.sentence} 句{r.blocked ? " · 这台电脑上的地址，新建时不开" : r.aside ? " · 引用材料里的，默认不开" : ""}</span>
+          </li>
+        ))}
+      </ul>
+      <p className="t2">勾着的一新建就能访问，不再另外问你；去掉的不开，要用时会先问你。新建后在任务页“结构”一栏里可以撤销。</p>
+    </fieldset>
   );
 }
 
@@ -69,7 +95,7 @@ function Source({ r, nums }: { r: KaitiRow; nums: Map<string, number> }) {
   );
 }
 
-const SESSION_ROLES = [["bootstrap", "Bootstrap"], ["reason", "Reason"], ["explore", "Explore"], ["verify", "Verify"]] as const;
+const SESSION_ROLES = [["bootstrap", "Bootstrap"], ["reason", "Reason"], ["explore", "Explore"], ["verify", "Verify"], ["solve", "Solve"]] as const;
 
 /** 05 模型（宪章 02 §3.2、03 §3.1，Q10、Q12）：起草用哪个档案（改了即重新起草）；执行用哪个档案（缺省按角色路由，
  * 另选即写进任务的 prefs.model，会话开起时按它解析一次）。两处都只列设置页登记过的档案。 */
@@ -112,7 +138,7 @@ function ModelBlock({ v, models, busy, onPick, onRun, nums }: {
             {run ? (runRow && <Source r={runRow} nums={nums} />) : (
               <>
                 <span className="kt-val" data-session-routes>
-                  {models ? SESSION_ROLES.map(([k, w]) => `${w} → ${models.routes[k]}`).join(" · ") : "读取中…"}
+                  {models ? SESSION_ROLES.map(([k, w]) => `${w} → ${routeOf(models, k)}`).join(" · ") : "读取中…"}
                 </span>
                 <Mark ch={SOURCE.table.ch} tone={SOURCE.table.tone} label="查设置页的角色路由" />
               </>
@@ -224,7 +250,12 @@ export function Kaiti({ home = false }: { home?: boolean } = {}) {
   const writable = cfg.token !== null;
   const [text, setText] = useState("");
   const [answer, setAnswer] = useState("");
-  const [ext, setExt] = useState<KaitiExtract | null>(null);
+  // of：这份抽取是按哪一段原文算的。人的勾选只在表与现在的原文对得上时才随回车交出去
+  const [ext, setExt] = useState<{ of: string; out: KaitiExtract } | null>(null);
+  // “开题后直接可以访问”一行里人动过的勾选（按地址记，小写）；没动过的照表里的默认
+  const [picks, setPicks] = useState<Record<string, boolean>>({});
+  // 上一次回车交出去的勾选：重新校验（改预算、换模型）时原样带上，不然会退回默认
+  const [sent, setSent] = useState<Record<string, boolean> | null>(null);
   const [v, setV] = useState<KaitiVetted | null>(null);
   const [ov, setOv] = useState<KaitiOverrides>({});
   const [acc, setAcc] = useState<KaitiAcceptance[] | null>(null);
@@ -253,7 +284,7 @@ export function Kaiti({ home = false }: { home?: boolean } = {}) {
   useEffect(() => {
     if (!writable || !text.trim()) { setExt(null); return; }
     let live = true;
-    const t = setTimeout(() => { api.draftExtract(text).then((x) => { if (live) setExt(x); }, () => { if (live) setExt(null); }); }, EXTRACT_DEBOUNCE_MS);
+    const t = setTimeout(() => { api.draftExtract(text).then((x) => { if (live) setExt({ of: text, out: x }); }, () => { if (live) setExt(null); }); }, EXTRACT_DEBOUNCE_MS);
     return () => { live = false; clearTimeout(t); };
   }, [api, text, writable]);
 
@@ -297,12 +328,19 @@ export function Kaiti({ home = false }: { home?: boolean } = {}) {
 
   const nums = useMemo(() => (v ? spanNumbers(v.spans, v.derivation) : new Map<string, number>()), [v]);
 
+  // 那一行此刻列的：给了答案的题走确认卡，卡上自有授权一块，这一行不出
+  const stated = answer.trim() || (ext?.out.answers ?? 0) > 0 ? [] : ext?.out.stated ?? [];
+
   async function draftIt(profile: string | null = null, strict = false) {
     if (!text.trim() || busy) return;
     setBusy("draft"); setErr(null); setFieldErr(null);
     let out: KaitiVetted | null = null;
+    // 人看着那一行按的回车：列着的每一条都算表过态（这台电脑上的勾不了，不交）。表还没跟上现在的原文时不交，照默认
+    const rows = ext?.of === text ? stated.filter((r) => !r.blocked) : [];
+    const st = rows.length ? { stated: Object.fromEntries(rows.map((r) => [r.value, pickOf(r, picks)])) } : {};
+    setSent(st.stated ?? null);
     try {
-      out = await api.draftVet({ text, ...(answer.trim() ? { answer } : {}), ...(profile ? { profile } : {}), ...(strict ? { strict } : {}) });
+      out = await api.draftVet({ text, ...(answer.trim() ? { answer } : {}), ...(profile ? { profile } : {}), ...(strict ? { strict } : {}), ...st });
       const t = tier ? tiers?.tiers[tier] : undefined;
       const want: KaitiOverrides = { ...(runPick ? { model: runPick } : {}), ...(t ? { usd_milli: t.usd_milli, wall_s: t.wall_s } : {}), ...(kn.mode !== "auto" ? { knowledge: kn } : {}) };
       let picked: KaitiOverrides = {};
@@ -310,7 +348,7 @@ export function Kaiti({ home = false }: { home?: boolean } = {}) {
         // 交回同一份草案（不再调模型），只加输入框下面选的执行模型与预算档位；
         // 起草不可用、按原话开的题（地图 Q38）没有草案：带 raw，服务端照原话再算一遍，也不调模型
         picked = want;
-        out = await api.draftVet({ text, ...(answer.trim() ? { answer } : {}), ...again(out), ...(profile ? { profile } : {}), nonce: out.nonce, overrides: picked });
+        out = await api.draftVet({ text, ...(answer.trim() ? { answer } : {}), ...again(out), ...(profile ? { profile } : {}), nonce: out.nonce, overrides: picked, ...st });
       }
       setV(out); setOv(picked); setProf(profile); setAcc(null);
     } catch (e) {
@@ -327,7 +365,7 @@ export function Kaiti({ home = false }: { home?: boolean } = {}) {
     if (!v || !(v.draft || isRaw(v))) return;
     setBusy("revet"); setFieldErr(null);
     try {
-      const out = await api.draftVet({ text, ...(answer.trim() ? { answer } : {}), ...again(v), ...(prof ? { profile: prof } : {}), nonce: v.nonce, overrides: next, ...(acc ? { acceptance: acc } : {}) });
+      const out = await api.draftVet({ text, ...(answer.trim() ? { answer } : {}), ...again(v), ...(prof ? { profile: prof } : {}), nonce: v.nonce, overrides: next, ...(acc ? { acceptance: acc } : {}), ...(sent ? { stated: sent } : {}) });
       setV(out); setOv(next);
     } catch (e) {
       setFieldErr(rejectText(e as Error) ?? (e as Error).message);
@@ -437,7 +475,9 @@ export function Kaiti({ home = false }: { home?: boolean } = {}) {
           <textarea id="kt-text" ref={box} className="kt-box" data-field="kaiti-text" value={text} placeholder={strictOn ? EXAMPLE : "说一句要做的事。不用给标准答案，做完会附上证据。"} rows={3}
             disabled={!writable || busy === "open"}
             onChange={(e) => { setText(e.target.value); if (v) setV(null); }} onKeyDown={onKey} />
-          <Extracted ext={ext} />
+          <Extracted ext={ext?.out ?? null} />
+          <StatedRow rows={stated} picks={picks} disabled={!writable || busy !== null}
+            onPick={(value, on) => { setPicks((p) => ({ ...p, [value.toLowerCase()]: on })); if (v) setV(null); }} />
           <div className="kt-bar">
             <ChipPop label="模型" value={runPick ? runPick : "自动"} field="run-model" disabled={!writable || busy !== null}>
               <p className="kt-pop-h">执行用的模型</p>
@@ -484,7 +524,7 @@ export function Kaiti({ home = false }: { home?: boolean } = {}) {
             </div>
           )}
         </div>
-        <p className="kt-facts"><span>回车开始，Shift+回车换行</span><span>默认不联网，要访问外部地址时会先问你</span><span>预算用完前会先把已有结果交出来</span></p>
+        <p className="kt-facts"><span>回车开始，Shift+回车换行</span><span>{stated.some((r) => pickOf(r, picks)) ? "上面勾着的地址一新建就能访问，别的地址要用时会先问你" : "默认不联网，要访问外部地址时会先问你"}</span><span>预算用完前会先把已有结果交出来</span></p>
         {!writable && <p className="t2">新建任务要人的令牌：先在左下角配置。</p>}
         {err && <p className="error" data-reject>{rejectText(err) ?? err.message}</p>}
       </section>

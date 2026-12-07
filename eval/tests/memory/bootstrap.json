@@ -1,8 +1,8 @@
 {"steps": [
   {"tool": "mcp__paoding__exec", "input": {"cmd": "python -c \"print('ready')\""}},
-  {"tool": "Write", "input": {"file_path": "probe.sh", "content": "test -e /workspace/inputs/1 && exit 1\npython -c \"print('ready')\"\n"}},
-  {"tool": "Write", "input": {"file_path": "ctl.txt", "content": "x\n"}},
-  {"tool": "Write", "input": {"file_path": "answer.txt", "content": "42"}},
+  {"tool": "Edit", "input": {"file_path": "probe.sh", "old_string": "", "new_string": "test -e /workspace/inputs/1 && exit 1\npython -c \"print('ready')\"\n"}},
+  {"tool": "Edit", "input": {"file_path": "ctl.txt", "old_string": "", "new_string": "x\n"}},
+  {"tool": "Edit", "input": {"file_path": "answer.txt", "old_string": "", "new_string": "42"}},
   {"tool": "mcp__paoding__submit", "input": {"ops": [
     {"op": "add_fact", "tmp_id": "f", "claim_type": "observation", "title": "执行环境可用",
      "summary": "探测命令输出 ready；对照（有输入文件时）不输出", "premises": [], "grounds": ["$r0.artifact"],

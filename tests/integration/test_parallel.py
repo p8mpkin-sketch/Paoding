@@ -42,7 +42,7 @@ def prepare(rig, tmp_path, **cfg):
     put(
         "explore",
         [
-            {"tool": "Write", "input": {"file_path": "note.txt", "content": "来过"}},
+            {"tool": "Edit", "input": {"file_path": "note.txt", "old_string": "", "new_string": "来过"}},
             {"hang": HANG_S},
             {"tool": SUBMIT, "input": {"ops": [], "final": {"outcome": "nothing"}}},
         ],

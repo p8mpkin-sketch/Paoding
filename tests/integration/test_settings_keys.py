@@ -14,6 +14,7 @@ import json
 import logging
 import secrets
 import sys
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -26,11 +27,24 @@ sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "scripts" / "e2e"))
 
 import oplog  # noqa: E402
-from drive import open_problem  # noqa: E402
-from settings_hub import KEY_NOTE, BadBody, defaults, digest_of, grants_of, readonly_of  # noqa: E402
+from drive import call, open_problem  # noqa: E402
+from settings_hub import (  # noqa: E402
+    KEY_NOTE,
+    PACKAGE_SOURCES,
+    BadBody,
+    SettingsStore,  # noqa: E402
+    defaults,
+    digest_of,
+    exec_model_of,
+    grants_of,
+    packages_of,
+    readonly_of,
+    route_of,
+)
 from settings_hub import validate as validate_settings  # noqa: E402
 from stack import Stack, StackConfig  # noqa: E402
 
+from paoding_adapter.activity import read_end  # noqa: E402
 from paoding_pd.cli import main as pd  # noqa: E402
 from paoding_qicao.contract import Settings as QicaoSettings  # noqa: E402
 
@@ -179,6 +193,20 @@ def test_pd_settings_and_keys(stack, monkeypatch):
     assert not stack.keyring.ready("default")
 
 
+def test_pd_sets_the_solve_route_on_a_snapshot_written_before_it_existed(stack, monkeypatch):
+    """routes.solve 是后加的：在它之前写的设置快照里没有这一项，pd settings set 照样能写上（不报“没有设置项”）。"""
+    monkeypatch.setenv("PD_TOKEN", stack.human_token)
+    _, doc = req(stack.url, "GET", "/v1/settings")
+    s = doc["settings"]
+    s["models"]["routes"].pop("solve")
+    code, _ = req(stack.url, "PUT", "/v1/settings", {"base_digest": doc["digest"], "settings": s}, stack.human_token)
+    assert code == 200 and "solve" not in stack.settings.store.settings["models"]["routes"]
+    out = io.StringIO()
+    assert pd(["--url", stack.url, "settings", "set", "models.routes.solve", "default"], out=out) == 0, out.getvalue()
+    assert stack.settings.store.settings["models"]["routes"]["solve"] == "default"
+    assert pd(["--url", stack.url, "settings", "set", "models.routes.solve", "nope"], out=io.StringIO()) == 1
+
+
 def _grep_tree(root: Path, needle: bytes) -> list[str]:
     return [str(f) for f in root.rglob("*") if f.is_file() and needle in f.read_bytes()]
 
@@ -314,6 +342,80 @@ def test_grants_section_is_optional_and_checked():
             validate_settings({**d, "grants": bad})
 
 
+def test_solve_sessions_have_their_own_route_and_old_snapshots_without_it_stay_valid(tmp_path):
+    """开放道的求解会话（租约 kind solve）按 models.routes.solve 取档案；任务里选的档案照样优先。这一项是后加的：
+    没有它的旧快照照旧有效、摘要不变，缺即 default 档案，没有 default 档案时跟 reason 走。"""
+    d = defaults(model="main-1")
+    assert d["models"]["routes"]["solve"] == "default"
+    light = {**d["models"]["profiles"][0], "name": "light", "model": "light-1"}
+    two = {**d, "models": {"profiles": [*d["models"]["profiles"], light], "routes": {**d["models"]["routes"]}}}
+    two["models"]["routes"]["solve"] = "light"
+    store = SettingsStore(tmp_path / "s1", two)
+    assert store.resolve("solve")["model"] == "light-1"
+    assert store.resolve("solve", "default")["model"] == "main-1"  # 任务里选的优先
+    with pytest.raises(KeyError, match="没有角色"):
+        store.resolve("idler")
+
+    routes = {r: v for r, v in two["models"]["routes"].items() if r != "solve"}
+    old = {**two, "models": {**two["models"], "routes": routes}}
+    assert validate_settings(old) == old and digest_of(validate_settings(old)) == digest_of(old)
+    assert (
+        route_of(old, "solve") == "default"
+        and SettingsStore(tmp_path / "s2", old).resolve("solve")["model"] == "main-1"
+    )
+    renamed = {**old, "models": {"profiles": [light], "routes": dict.fromkeys(routes, "light")}}
+    assert route_of(renamed, "solve") == "light"
+    for bad in ({**routes, "solve": "nope"}, {**routes, "solve": "light", "judge": "light"}, {"solve": "light"}):
+        with pytest.raises(BadBody):
+            validate_settings({**two, "models": {**two["models"], "routes": bad}})
+
+
+def test_a_solve_session_runs_on_the_profile_its_route_names_without_a_warning(tmp_path, caplog):
+    """全栈：开放道的求解会话按 routes.solve 取档案（原来没有这个角色，每个会话都记一条“解析不到”的警告，
+    退回 CLI 的缺省模型）。"""
+    script = tmp_path / "solve.json"
+    deliver = {"tool": "mcp__paoding__deliver", "input": {"outcome": "blocked", "needs": ["要人给报表系统的地址"]}}
+    script.write_text(json.dumps({"steps": [deliver], "resume_steps": []}), encoding="utf-8")
+    p = tmp_path / "config.yaml"
+    p.write_text(yaml.safe_dump({"backend": {"kind": "fake", "scripts": {"solve": str(script)}}, "executor": "none"}))
+    s = Stack(StackConfig.load(tmp_path / "home", p, port=0, static_dir=None, poll_s=0.1))
+    store = s.settings.store
+    light = {**store.settings["models"]["profiles"][0], "name": "light", "model": "light-1"}
+    routes = {**store.settings["models"]["routes"], "solve": "light"}
+    store.settings = {
+        **store.settings,
+        "models": {"profiles": [*store.settings["models"]["profiles"], light], "routes": routes},
+    }
+    url = s.start()
+    try:
+        with caplog.at_level(logging.WARNING):
+            tok = s.human_token
+            out = call(url, "/v1/drafts", {"text": "登录公司内网的报表系统，告诉我上个月的销售额。"}, token=tok)
+            assert out["lane"] == "open", out
+            for b in out["blobs"]:
+                call(url, "/v1/blobs", token=tok, raw=b["text"].encode())
+            pid = out["pid"]
+            assert call(url, "/v1/problems", {"id": pid, "idem_key": "w1", "ops": out["ops"]}, token=tok)["ok"]
+            deadline = time.monotonic() + 60
+            while time.monotonic() < deadline:
+                done = [
+                    l for l in s.graph.state["leases"].values() if l["problem_id"] == pid and l.get("transcript_ref")
+                ]
+                if done:
+                    break
+                time.sleep(0.2)
+            (lease,) = done
+            # 释放先入账，会话目录里的结束文件随后才写（会话收尾时）：照引擎自己的读法，读不出来就再读，另给几秒
+            sdir, until = s.adapter_cfg.root / lease["id"], time.monotonic() + 10
+            while (end := read_end(sdir)) is None and time.monotonic() < until:
+                time.sleep(0.1)
+            assert end is not None, f"{sdir} 里的结束文件 10 秒内没有读出来"
+        assert lease["kind"] == "solve" and end["model"] == "light-1", end
+        assert not [r for r in caplog.records if "模型档案解析不到" in r.getMessage()]
+    finally:
+        s.stop()
+
+
 def test_profile_format_is_optional_and_checked():
     """模型档案的 format（OpenAI 兼容）：可缺，缺省即 anthropic，旧快照摘要不变；给了只认 anthropic、openai。"""
     d = defaults()
@@ -340,6 +442,21 @@ def test_lanes_idle_close_days_is_optional_and_checked():
         validate_settings({**d, "lanes": {"open": True, "idle": 3}})
 
 
+def test_lanes_exec_model_is_optional_and_defaults_to_shifts():
+    """开放道的执行模型（17-exec-model §3.4，体质修炼 006-1）：lanes.exec_model 可缺（旧快照摘要不变）；
+    给了须为 continuous 或 shifts。只有 continuous 会被抄给内核；缺省仍是班次模型，等一期各份全部合入再翻。"""
+    d = defaults()
+    assert "exec_model" not in d["lanes"]
+    assert digest_of(validate_settings(d)) == digest_of(d)
+    assert exec_model_of(d) is None
+    for value, cfg in (("continuous", "continuous"), ("shifts", None)):
+        ok = validate_settings({**d, "lanes": {"open": True, "exec_model": value}})
+        assert ok["lanes"] == {"open": True, "exec_model": value} and exec_model_of(ok) == cfg
+    for bad in ("forever", True, None, 1):
+        with pytest.raises(BadBody):
+            validate_settings({**d, "lanes": {"open": True, "exec_model": bad}})
+
+
 def test_lanes_review_is_optional_and_defaults_on():
     """开放道的复核（地图 Q34，open-lane §12 第 4 条）：lanes.review 可缺（缺即开，旧快照摘要不变）；给了须为布尔。"""
     d = defaults()
@@ -352,6 +469,24 @@ def test_lanes_review_is_optional_and_defaults_on():
     for bad in (0, "false", None):
         with pytest.raises(BadBody):
             validate_settings({**d, "lanes": {"open": True, "review": bad}})
+
+
+def test_grants_statement_is_optional_and_defaults_on():
+    """题面里写明的地址开题即批的回滚开关（17-exec-model §7.3，体质修炼 006-7）：grants.statement 可缺（缺即开，
+    旧快照摘要不变）；给了须为布尔。起草服务读它：只在做完模型的题上有作用。"""
+    d = defaults()
+    assert "statement" not in d["grants"]
+    assert digest_of(validate_settings(d)) == digest_of(d)
+    cont = {**d, "lanes": {"open": True, "exec_model": "continuous"}}
+    assert QicaoSettings.from_doc({"settings": cont}).stated_ok("open")
+    assert not QicaoSettings.from_doc({"settings": d}).stated_ok("open")  # 缺省仍是班次模型：不生效
+    for value in (True, False):
+        ok = validate_settings({**cont, "grants": {**d["grants"], "statement": value}})
+        assert ok["grants"]["statement"] is value
+        assert QicaoSettings.from_doc({"settings": ok}).stated_ok("open") is value
+    for bad in (0, "false", None, {}):
+        with pytest.raises(BadBody):
+            validate_settings({**d, "grants": {**d["grants"], "statement": bad}})
 
 
 def test_grants_readonly_allow_is_optional_and_checked():
@@ -398,3 +533,126 @@ def test_pd_writes_the_readonly_allowlist_and_the_graph_takes_it(stack, monkeypa
     assert pd(["--url", stack.url, "settings", "set", "grants.readonly_allow", '[{resource: net, pattern: "x"}]']) == 1
     assert pd(["--url", stack.url, "settings", "set", "grants.readonly_allow", "[]"]) == 0
     assert stack.graph.cfg.readonly_allow is None
+
+
+def test_pd_turns_stated_addresses_off_and_the_draft_service_follows(stack, monkeypatch):
+    """体质修炼 006-7 的撤回办法：pd settings set grants.statement false 之后，题面里的地址照旧只当材料。
+    起草服务与内核读的是同一份设置：做完模型（lanes.exec_model）开着时才有那张表。
+    组装根另有一道放行（KaitiHub.stated）：本部署接上了任务级环境才开。这里的部署没有执行层（executor: none），
+    放行关着，设置怎么写都没有那张表。"""
+    monkeypatch.setenv("PD_TOKEN", stack.human_token)
+    text = {"text": "看看 svc.lab:8443 返回什么，写一份说明。"}
+
+    def draft() -> dict:
+        code, out = req(stack.url, "POST", "/v1/drafts", text, stack.human_token)
+        assert code == 200 and out["lane"] == "open", out
+        return out
+
+    assert "stated" not in draft()  # 缺省是班次模型
+    assert pd(["--url", stack.url, "settings", "set", "lanes.exec_model", "continuous"]) == 0
+    # 没有执行层的部署：组装根没有放行（没有任务级环境），做完模型开着也没有那张表
+    assert stack.kaiti.stated is False and "stated" not in draft()
+    assert [r["resource"] for r in draft()["ops"][-1]["body"]["scope"]] == ["workspace"]
+    stack.kaiti.stated = True  # 接上了任务级环境的部署由组装根打开；这里替它打开，看设置项这一层
+    on = draft()
+    assert [(r["value"], r["on"]) for r in on["stated"]] == [("svc.lab:8443", True)]
+    assert [r["pattern"] for r in on["ops"][-1]["body"]["scope"]] == ["svc.lab:8443", ""]
+    assert pd(["--url", stack.url, "settings", "set", "grants.statement", "false"]) == 0
+    off = draft()
+    assert "stated" not in off and [r["resource"] for r in off["ops"][-1]["body"]["scope"]] == ["workspace"]
+    assert pd(["--url", stack.url, "settings", "set", "grants.statement", "yes please"]) == 1
+    assert pd(["--url", stack.url, "settings", "set", "grants.statement", "true"]) == 0
+    assert "stated" in draft()
+
+
+def test_package_sources_are_optional_and_default_to_the_builtin_table():
+    """包源表（17-exec-model §7.1、§7.2）：net 一节可缺（旧快照摘要不变），缺即内置的那一张；
+    写了就以写的为准，写成空表即一个也不放。"""
+    d = defaults()
+    assert "net" not in d and digest_of(validate_settings(d)) == digest_of(d)
+    assert packages_of(d) == PACKAGE_SOURCES
+    mirror = {**d, "net": {"packages": ["mirror.corp:8443", "10.0.0.5:3142"]}}
+    assert packages_of(validate_settings(mirror)) == ("mirror.corp:8443", "10.0.0.5:3142")
+    empty = validate_settings({**d, "net": {"packages": []}})
+    assert empty["net"] == {"packages": []} and packages_of(empty) == ()
+
+
+def test_every_accepted_package_row_compiles_for_the_task_environment():
+    """接受的每一行，执行层编规格时都收（compile.split_address 的同一条）；主机名存小写。"""
+    from paoding_executor.contract import compile_spec
+
+    rows = ["Mirror.Corp:8443", "pypi.org:443", "10.0.0.5:3142", "a:1", "x-1.y.example:65535"]
+    got = validate_settings({**defaults(), "net": {"packages": rows}})["net"]["packages"]
+    assert got == ["mirror.corp:8443", "pypi.org:443", "10.0.0.5:3142", "a:1", "x-1.y.example:65535"]
+    env = {"base": "python:3.12-slim", "baseline_ref": "python:3.12-slim@test"}
+    spec = compile_spec("t", [], env, "r0", False, "/w", tier="packages", packages=got)
+    assert spec.packages == tuple(sorted(got))
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "pypi.org:443",  # 不是列表
+        ["pypi.org"],  # 端口必须写明
+        ["pypi.org:0"],
+        ["pypi.org:65536"],
+        ["pypi.org:443-444"],  # 包源不写端口段
+        ["pypi.org:*"],
+        ["*.pypi.org:443"],  # 不带通配
+        ["pypi.org:443\n"],
+        ["https://pypi.org:443"],
+        ["pypi.org:443/simple"],
+        ["[::1]:443"],
+        ["-pypi.org:443"],
+        [443],
+        ["localhost:3142"],  # 这台电脑自己：网关一律不放行
+        ["mirror.localhost:3142"],
+        ["127.0.0.1:3142"],
+        ["127.8.0.1:3142"],
+        ["0.0.0.0:3142"],
+        ["169.254.169.254:80"],
+        ["224.0.0.1:80"],
+        ["host.docker.internal:3142"],
+        ["Gateway.Docker.Internal:3142"],
+        ["pypi.org:443", "PyPI.org:443"],  # 重复（主机名不分大小写）
+        [f"m{i}.corp:80" for i in range(65)],  # 至多 64 行
+    ],
+)
+def test_bad_package_rows_are_refused(bad):
+    with pytest.raises(BadBody):
+        validate_settings({**defaults(), "net": {"packages": bad}})
+
+
+@pytest.mark.parametrize("bad", [[], {}, {"packages": [], "extra": 1}, {"mirrors": []}])
+def test_the_net_section_has_exactly_the_package_table(bad):
+    with pytest.raises(BadBody):
+        validate_settings({**defaults(), "net": bad})
+
+
+def test_the_refused_addresses_are_what_the_gateway_refuses():
+    """设置层拒的就是出口网关一律不放行的（egress.HARD、HOST_NAMES）：两处同一张，改一处要改另一处。"""
+    import ipaddress
+
+    from settings_hub import NEVER_NAMES, NEVER_NETS
+
+    from paoding_executor import egress
+
+    assert NEVER_NETS == tuple(ipaddress.ip_network(n.strip()) for n in egress.HARD.split(","))
+    assert set(egress.HOST_NAMES) <= set(NEVER_NAMES)
+
+
+def test_pd_writes_the_package_table_and_the_sources_say_what_is_builtin(stack, monkeypatch):
+    """pd settings set net.packages：快照里还没有 net 一节时连同这一节一起建；写坏了不落；
+    设置页读 /v1/settings/sources 里内置的那一张。"""
+    monkeypatch.setenv("PD_TOKEN", stack.human_token)
+    assert "net" not in stack.settings.store.settings
+    assert pd(["--url", stack.url, "settings", "set", "net.packages", "[mirror.corp:8443]"], out=io.StringIO()) == 0
+    assert packages_of(stack.settings.store.settings) == ("mirror.corp:8443",)
+    out = io.StringIO()
+    assert pd(["--url", stack.url, "settings", "set", "net.packages", "[127.0.0.1:3142]"], out=out) == 1
+    assert "网关一律不放行" in out.getvalue()
+    assert packages_of(stack.settings.store.settings) == ("mirror.corp:8443",)
+    assert pd(["--url", stack.url, "settings", "set", "net.nope", "1"], out=io.StringIO()) == 2
+    code, src = req(stack.url, "GET", "/v1/settings/sources")
+    assert code == 200 and src["packages"] == {"builtin": list(PACKAGE_SOURCES)}
+    assert src["live"]["packages"] is False  # 组装根还没打开（适配层接上任务级环境的那一份打开）

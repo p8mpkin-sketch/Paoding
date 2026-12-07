@@ -3,11 +3,15 @@
 它做真 CLI 在这条链上该做的事，但“想什么”由脚本决定：
 - 每一步先向 ANTHROPIC_BASE_URL 发一次 /v1/messages（带 ANTHROPIC_API_KEY，即任务令牌），让代理计量；
 - 再执行一个工具：内置工具只认 --tools 列出的那些，--restricted 下文件工具不出工作目录；
-  MCP 工具经 --mcp-config 里的地址调用（initialize → tools/list → tools/call）；
+  MCP 工具经 --mcp-config 里的地址调用（initialize → tools/list → tools/call），等一次调用至多 MCP_TOOL_TIMEOUT 毫秒
+  （与真 CLI 同名的环境变量，缺省 30 秒），超了这一轮异常退出；
 - 按 stream-json 输出事件：首个 system/init，末行 result。
 
-脚本（JSON，路径由 PD_FAKE_SCRIPT 给出）：{"steps": [...], "resume_steps": [...]}。
-步骤：{"tool": 名, "input": {...}, "say"?: 自述} | {"exit": 码} | {"hang": 秒}。
+脚本（JSON，路径由 PD_FAKE_SCRIPT 给出）：{"steps": [...], "resume_steps": [...]}。每次续接都跑 resume_steps；
+脚本里有 "resumes": [[...], [...], ...] 时，第 n 次续接跑第 n 份，用完了就一步也不跑（续接计数记在脚本旁的
+`<脚本>.resumed`）。每一轮拿到的提示词（-p）逐行追加到脚本旁的 `<脚本>.prompts`，测试拿它看续接词。
+步骤：{"tool": 名, "input": {...}, "say"?: 自述} | {"say": 自述}（只说话、不调工具的一回合）| {"exit": 码}
+| {"hang": 秒}。
 say 是同一条 assistant 消息里工具调用前的文字块（自述）。
 input 里形如 "$r3.artifact" 的字符串替换为第 3 步工具结果的字段（步号从 0 起）；
 字段可以逐级取，例如 "$r0.items.0.id"。
@@ -53,7 +57,7 @@ def post(url: str, body: dict[str, Any], headers: dict[str, str]) -> tuple[int, 
         url, data=json.dumps(body).encode(), method="POST", headers={"content-type": "application/json", **headers}
     )
     try:
-        with urllib.request.urlopen(req, timeout=30) as r:
+        with urllib.request.urlopen(req, timeout=int(os.environ.get("MCP_TOOL_TIMEOUT", "30000")) / 1000) as r:
             data = r.read()
             return r.status, (json.loads(data) if data else None)
     except urllib.error.HTTPError as e:
@@ -105,6 +109,25 @@ def builtin(name: str, inp: dict[str, Any], allowed: list[str], restricted: bool
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(inp["content"])
         return False, f"Wrote {p}"
+    if name == "Edit":  # 与真 CLI 同：old_string 留空且文件不在即新建；否则 old_string 须恰好出现一次
+        old, new = inp.get("old_string", ""), inp.get("new_string", "")
+        if not old:
+            if p.exists():
+                return True, "Cannot create new file - file already exists."
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(new)
+            return False, f"Created {p}"
+        if not p.is_file():
+            return True, "File does not exist."
+        text = p.read_text()
+        n = text.count(old)
+        if n != 1:
+            return (
+                True,
+                "String to replace not found in file." if n == 0 else f"Found {n} matches of the string to replace.",
+            )
+        p.write_text(text.replace(old, new))
+        return False, f"Updated {p}"
     if name == "Bash":  # 原生 Bash：在工作目录里照跑命令（评测台 baseline 的干跑用它连题目环境）
         r = subprocess.run(["sh", "-c", inp["command"]], cwd=cwd, capture_output=True, text=True, timeout=120)
         return r.returncode != 0, (r.stdout + r.stderr)[-8000:]
@@ -122,6 +145,17 @@ def main() -> None:
     flags = parse(sys.argv[1:])
     script = json.loads(Path(os.environ["PD_FAKE_SCRIPT"]).read_text())
     steps = script.get("resume_steps", []) if "--resume" in flags else script.get("steps", [])
+    sp = Path(os.environ["PD_FAKE_SCRIPT"])
+    try:  # 脚本所在目录可能只读（模型容器里只读挂载）：记不下就不记
+        with open(f"{sp}.prompts", "a", encoding="utf-8") as fp:
+            fp.write(json.dumps(flags.get("-p", ""), ensure_ascii=False) + "\n")
+    except OSError:
+        pass
+    if "--resume" in flags and "resumes" in script:
+        counter = Path(f"{sp}.resumed")
+        n = int(counter.read_text()) if counter.exists() else 0
+        counter.write_text(str(n + 1))
+        steps = script["resumes"][n] if n < len(script["resumes"]) else []
     base, key = os.environ.get("ANTHROPIC_BASE_URL", ""), os.environ.get("ANTHROPIC_API_KEY", "")
     cfg = json.loads(Path(flags["--mcp-config"]).read_text())["mcpServers"]
     allowed = [t for t in flags.get("--tools", "").split(",") if t]
@@ -166,6 +200,19 @@ def main() -> None:
                 }
             )
             sys.exit(1)
+        if "tool" not in step:  # 只说话的一回合：没有工具调用
+            emit(
+                {
+                    "type": "assistant",
+                    "message": {
+                        "model": msg.get("model", ""),
+                        "usage": msg.get("usage", {}),
+                        "stop_reason": "end_turn",
+                        "content": [{"type": "text", "text": step.get("say", "")}],
+                    },
+                }
+            )
+            continue
         emit(
             {
                 "type": "assistant",

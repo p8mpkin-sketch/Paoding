@@ -1,5 +1,5 @@
 {"steps": [
-  {"tool": "Write", "input": {"file_path": "NOTES.md", "content": "计划：算出 6*7，交付。\n"}},
+  {"tool": "Edit", "input": {"file_path": "NOTES.md", "old_string": "", "new_string": "计划：算出 6*7，交付。\n"}},
   {"tool": "mcp__paoding__exec", "input": {"cmd": "python -c \"print(6*7)\""}},
   {"tool": "mcp__paoding__deliver", "input": {
     "outcome": "answered",

@@ -403,11 +403,286 @@ export function staticScripts(): Script[] {
   for (const [u, ti, tc, to] of [[260, 6100, 0, 720], [310, 7400, 5600, 880], [340, 8800, 7000, 1400]] as const)
     w.ev(adapter("S1", "solve"), "cost", (i) => ({ task_id: i.S1, source: "proxy", model: "model-a", tokens_in: ti, tokens_cached: tc, tokens_out: to, usd_milli: u, wall_s: 9, price_table: "prices@1" }));
   w.release("S1", "solve", 280);
-  return [{ pid: b.pid, steps: b.steps }, { pid: c.pid, steps: c.steps }, { pid: d.pid, steps: d.steps }, { pid: e.pid, steps: e.steps }, { pid: o.pid, steps: o.steps }, { pid: r.pid, steps: r.steps }, { pid: w.pid, steps: w.steps }];
+  // demo-9：开放道，一场长的求解会话在跑（过程列表与分组的示例）。连着读十个文件、连着四次 cat、连着三次 sed；
+  // 一次出错且输出被截断的命令、一次模型输出到上限、一次失败的工具调用、会话中途人给的一条指导。
+  const g = new Builder("demo-9");
+  const dig = "查清 parse_date 丢时区的问题影响到哪些调用方，给出修法与要补的测试。";
+  g.input("statement", `${dig}\n`);
+  g.open("示例题：查清丢时区影响到哪里", dig, {
+    goal: { statement: dig, accept: "open" },
+    scope: [{ resource: "workspace", pattern: "", actions: ["read", "write"], risk: "r0" }],
+    budget: { usd_milli: 4000, wall_s: 3600, verify_share: 0.2, bootstrap_share: 0.3 },
+    judges: [], profile: { info: "complete", judge: "none", reversibility: "r0" },
+  });
+  g.lease("S1", "solve");
+  let turns = 0;
+  const bill = (n: number) => {
+    for (; turns < n; turns++) {
+      const k = turns;
+      g.ev(adapter("S1", "solve"), "cost", (i) => ({ task_id: i.S1, source: "proxy", model: "model-a", tokens_in: 4000 + k * 310, tokens_cached: k ? 3600 + k * 290 : 0, tokens_out: 60 + (k % 5) * 45, usd_milli: 18 + (k % 4) * 3, wall_s: 4, price_table: "prices@1" }));
+    }
+  };
+  let seen = 0;
+  LONG_STEPS.forEach((x, n) => {
+    seen++;
+    if (x.hint) g.ev(HUMAN, "hint", () => ({ text: x.hint }), `h${n}`);
+    // 在途的那一次（最后一步）还没有留档
+    if (x.tool === "exec" && n < LONG_STEPS.length - 1) { bill(seen); g.exec(`e${n}`, "S1", "shell", x.gist ?? "", x.out ?? "", x.exit ?? 0, x.truncated ?? false); }
+  });
+  bill(seen);
+  // demo-10：开放道，与一道真实题同规模（八十多次模型调用、五十多次工具调用）：第一个求解会话交了一版（部分完成），
+  // 你追问之后第二个会话在跑。含连着读十二个文件、同一类命令连续失败、输出被截断、模型输出到上限、失败的工具调用、
+  // 会话中途的一条指导、交付之后的一条追问、一段没有自述只有动作的开头。工作记录（过程）与执行图的示例都用它。
+  const k = new Builder("demo-10");
+  const fix = "把 parse_date 丢时区的问题修掉：查清影响到哪些调用方，修好落库的地方，补上测试。";
+  k.input("statement", `${fix}\n`);
+  k.open("示例题：修掉丢时区并补测试", fix, {
+    goal: { statement: fix, accept: "open" },
+    scope: [{ resource: "workspace", pattern: "", actions: ["read", "write"], risk: "r0" }],
+    budget: { usd_milli: 12000, wall_s: 7200, verify_share: 0.2, bootstrap_share: 0.3 },
+    judges: [], profile: { info: "complete", judge: "none", reversibility: "r0" },
+  });
+  BIG_SESSIONS.forEach((steps, si) => {
+    const S = `S${si + 1}`;
+    if (si === 1) k.ev(HUMAN, "follow_up", () => ({ text: "夏令时那两条也修掉吧，不要留已知问题。" }));
+    k.lease(S, "solve");
+    const lastSession = si === BIG_SESSIONS.length - 1;
+    steps.forEach((x, n) => {
+      if (x.hint) k.ev(HUMAN, "hint", () => ({ text: x.hint }), `h${si}_${n}`);
+      k.ev(adapter(S, "solve"), "cost", (i) => ({ task_id: i[S], source: "proxy", model: "model-a", tokens_in: 5200 + n * 240, tokens_cached: n ? 4700 + n * 230 : 0, tokens_out: 80 + (n % 6) * 60, usd_milli: 22 + (n % 5) * 4, wall_s: 5, price_table: "prices@1" }));
+      const inFlight = lastSession && n === steps.length - 1;
+      if (x.tool === "exec" && !inFlight) k.exec(`e${si}_${n}`, S, "shell", x.gist ?? "", x.out ?? "", x.exit ?? 0, x.truncated ?? false);
+    });
+    if (!lastSession) {
+      k.authored("answer", S, "修了三处：`src/dates.py` 的 parse_date 改用 fromisoformat 并保留偏移量；`src/api/events.py` 与 `src/jobs/reminder.py` 落库前统一转成 UTC。\n\n补了四条测试。夏令时切换那天的两条还没修，标成了已知问题。\n", "text/markdown");
+      k.ev(adapter(S, "solve"), "deliver", (i) => ({
+        outcome: "partial", answer: i.answer,
+        claims: [
+          { text: "带偏移量的输入不再丢偏移，tests/test_dates.py 里对应的 3 条通过", refs: [i[`e${si}_${steps.length - 2}`]] },
+          { text: "落库的两处在写入前转成 UTC", refs: [] },
+        ],
+        self_check: [{ what: "tests/test_dates.py 重跑一遍", result: "pass", refs: [i[`e${si}_${steps.length - 2}`]] }],
+        unverified: ["夏令时切换那天的两条测试标成了已知问题，没有修"], needs: [],
+      }), "dlv");
+      k.release(S, "solve", 180);
+    }
+  });
+  // demo-11：开放道，两个会话同时在途（进度带多会话显示规则的示例）：第一个求解会话交了一版并结束；你追问之后
+  // 第二个求解会话在跑，同时另一个模型在复核第一版的交付。复核开始得比第二个求解晚——进度带仍应显示在途的求解，
+  // 复核折成“+1 个会话”。
+  const m = new Builder("demo-11");
+  const page = "给事件列表接口加分页：默认每页 50 条，返回下一页的游标，补上测试。";
+  m.input("statement", `${page}\n`);
+  m.open("示例题：给列表接口加分页", page, {
+    goal: { statement: page, accept: "open" },
+    scope: [{ resource: "workspace", pattern: "", actions: ["read", "write"], risk: "r0" }],
+    budget: { usd_milli: 6000, wall_s: 3600, verify_share: 0.2, bootstrap_share: 0.3 },
+    judges: [], profile: { info: "complete", judge: "none", reversibility: "r0" },
+  });
+  DUO_SESSIONS.forEach((steps, si) => {
+    const S = `S${si + 1}`;
+    if (si === 1) m.ev(HUMAN, "follow_up", () => ({ text: "CSV 导出也照这个办法加上分页。" }));
+    m.lease(S, "solve");
+    const lastSession = si === DUO_SESSIONS.length - 1;
+    steps.forEach((x, n) => {
+      m.ev(adapter(S, "solve"), "cost", (i) => ({ task_id: i[S], source: "proxy", model: "model-a", tokens_in: 4800 + n * 260, tokens_cached: n ? 4300 + n * 250 : 0, tokens_out: 90 + (n % 4) * 70, usd_milli: 24 + (n % 3) * 5, wall_s: 5, price_table: "prices@1" }));
+      const inFlight = lastSession && n === steps.length - 1;
+      if (x.tool === "exec" && !inFlight) m.exec(`e${si}_${n}`, S, "shell", x.gist ?? "", x.out ?? "", x.exit ?? 0, x.truncated ?? false);
+      // 第二个求解会话做到一半时，复核会话开始核第一版的交付；两个会话从这里起同时在途
+      if (lastSession && n === 2) {
+        m.lease("V1", "verify", "dlv");
+        m.exec("e_rr", "V1", "shell", DUO_REVIEW_CMD, "....\n4 passed in 0.31s\n");
+      }
+    });
+    if (!lastSession) {
+      m.authored("answer", S, "事件列表接口加了分页：`limit` 缺省 50、上限 200，返回 `next_cursor`；游标是最后一条的 id。补了四条测试。\n", "text/markdown");
+      m.ev(adapter(S, "solve"), "deliver", (i) => ({
+        outcome: "answered", answer: i.answer,
+        claims: [
+          { text: "不带参数时返回 50 条与下一页的游标，tests/test_events_page.py 的 4 条通过", refs: [i[`e${si}_${steps.length - 1}`]] },
+          { text: "limit 超过 200 时按 200 取", refs: [] },
+        ],
+        self_check: [{ what: "tests/test_events_page.py 重跑一遍", result: "pass", refs: [i[`e${si}_${steps.length - 1}`]] }],
+        unverified: [], needs: [],
+      }), "dlv");
+      m.release(S, "solve", 160);
+    }
+  });
+  return [{ pid: b.pid, steps: b.steps }, { pid: c.pid, steps: c.steps }, { pid: d.pid, steps: d.steps }, { pid: e.pid, steps: e.steps }, { pid: o.pid, steps: o.steps }, { pid: r.pid, steps: r.steps }, { pid: w.pid, steps: w.steps }, { pid: g.pid, steps: g.steps }, { pid: k.pid, steps: k.steps }, { pid: m.pid, steps: m.steps }];
 }
 
+/** demo-9 的长会话：一步是一次模型调用连同它发起的一次工具调用。剧本的留档、计量与会话活动都从这一份出。 */
+type LongStep = { think?: string; say?: string; tool?: string; gist?: string; out?: string; ok?: boolean; exit?: number; truncated?: boolean; stop?: string; hint?: string };
+const SRC_FILES = ["src/dates.py", "src/calendar/recur.py", "src/calendar/ics.py", "src/api/events.py", "src/api/serializers.py", "src/jobs/reminder.py", "src/jobs/digest.py", "src/export/csv.py", "src/export/ical.py", "src/utils/tz.py"];
+const LONG_STEPS: LongStep[] = [
+  { think: "先摸清仓库结构，再找 parse_date 的全部调用方。调用方多的话逐个读，别凭函数名猜。", say: "先看仓库结构，再找 parse_date 的调用方。", tool: "exec", gist: "ls -la src tests", out: "src:\napi  calendar  dates.py  export  jobs  utils\n\ntests:\ntest_dates.py  test_events.py  test_export.py\n" },
+  { tool: "exec", gist: "rg -n 'parse_date\\(' src --type py | head -40", out: SRC_FILES.map((f, i) => `${f}:${12 + i * 7}:    when = parse_date(raw)`).join("\n") + "\n" },
+  ...SRC_FILES.map((f, i): LongStep => ({ ...(i === 3 ? { think: "api/events.py 把结果直接写进数据库，这里丢了时区就是脏数据，不只是显示问题。继续把剩下的读完。" } : {}), tool: "Read", gist: f, out: `def handler(raw):\n    when = parse_date(raw)  # ${f}\n    return when.isoformat()` })),
+  { say: "十个调用方读完了：api 与 jobs 两处会把结果落库，其余只用于显示。先看落库的两处写了什么。", tool: "exec", gist: "cat src/api/events.py", out: "from dates import parse_date\n\ndef create(raw):\n    return db.insert(parse_date(raw))\n" },
+  { tool: "exec", gist: "cat src/api/serializers.py", out: "class EventOut:\n    starts_at: datetime\n" },
+  { think: "serializers 里没有再处理时区，说明全靠 parse_date 给对。", tool: "exec", gist: "cat src/jobs/reminder.py", out: "def due(now):\n    return [e for e in events() if parse_date(e.raw) <= now]\n" },
+  { tool: "exec", gist: "cat src/jobs/digest.py", out: "def window(day):\n    start = parse_date(day)\n" },
+  { say: "跑一遍全部测试，看现在红了哪些。", tool: "exec", gist: "python -m pytest -q --maxfail=50", out: "..F.F......F...F\n" + "E   AssertionError: assert '2024-03-10T02:30:00' == '2024-03-10T02:30:00-05:00'\n".repeat(12), exit: 1, truncated: true },
+  { hint: "先只看 tests/test_dates.py，别的测试套件太慢。", think: "收到指导：只看 test_dates.py。把失败的断言逐条列出来。", say: "按你的指导，只跑 tests/test_dates.py，并把失败的断言逐条列出来：第一条是带偏移量的输入丢了偏移；第二条是夏令时切换那天的本地时刻；第三条", stop: "max_tokens" },
+  { tool: "exec", gist: "python -m pytest -q tests/test_dates.py", out: "..F.F\n2 failed, 3 passed\n", exit: 1 },
+  { tool: "exec", gist: "sed -n '1,40p' src/dates.py", out: "def parse_date(s):\n    return datetime.strptime(s[:19], \"%Y-%m-%dT%H:%M:%S\")\n" },
+  { tool: "exec", gist: "sed -n '1,60p' tests/test_dates.py", out: "def test_offset():\n    assert parse_date('2024-03-10T02:30:00-05:00').utcoffset() is not None\n" },
+  { tool: "exec", gist: "sed -n '1,30p' src/utils/tz.py", out: "def to_utc(dt):\n    return dt.astimezone(timezone.utc)\n" },
+  { say: "查一下 fromisoformat 在 3.10 上对偏移量的支持，免得修法依赖更高的版本。", tool: "WebFetch", gist: "https://docs.python.org/3.10/library/datetime.html#datetime.datetime.fromisoformat", out: "不在可以访问的范围里：docs.python.org", ok: false },
+  { think: "联不了网就不查文档了，直接在本地的解释器上试。", say: "文档查不了，改成在本地直接试：把旧实现换成 fromisoformat 再跑 test_dates.py。", tool: "exec", gist: "git stash && python - <<'PY'\nfrom datetime import datetime\nprint(datetime.fromisoformat('2024-03-10T02:30:00-05:00').utcoffset())\nPY\npython -m pytest -q tests/test_dates.py" },
+];
+
+/** demo-10 的两个会话。一段 = 一句自述（自己占一次模型调用）加它后面的几次工具调用（各占一次模型调用）。 */
+type Act = [tool: string, gist: string, out?: string, o?: Partial<LongStep>];
+type Phase = { say?: string; think?: string; hint?: string; stop?: string; acts?: Act[] };
+const phases = (ps: Phase[]): LongStep[] => ps.flatMap((p) => [
+  ...(p.say || p.think || p.hint ? [{ ...(p.think ? { think: p.think } : {}), ...(p.say ? { say: p.say } : {}), ...(p.hint ? { hint: p.hint } : {}), ...(p.stop ? { stop: p.stop } : {}) }] : []),
+  ...(p.acts ?? []).map(([tool, gist, out, o]): LongStep => ({ tool, gist, out: out ?? "ok\n", ...(o ?? {}) })),
+]);
+const BIG_FILES = [...SRC_FILES, "src/api/filters.py", "src/jobs/cleanup.py"];
+const ASSERT = "E   AssertionError: assert '2024-03-10T02:30:00' == '2024-03-10T02:30:00-05:00'\n";
+const BIG_SESSIONS: LongStep[][] = [
+  phases([
+    { think: "先摸清仓库结构，再找 parse_date 的全部调用方。调用方多的话逐个读，别凭函数名猜。", say: "先看仓库结构，再把 parse_date 的调用方找全，逐个读一遍。", acts: [
+      ["exec", "ls -la src tests", "src:\napi  calendar  dates.py  export  jobs  utils\n\ntests:\ntest_dates.py  test_events.py  test_export.py\n"],
+      ["exec", "rg -n 'parse_date\\(' src --type py | head -40", BIG_FILES.map((f, i) => `${f}:${12 + i * 7}:    when = parse_date(raw)`).join("\n") + "\n"],
+      ...BIG_FILES.map((f): Act => ["Read", f, `def handler(raw):\n    when = parse_date(raw)  # ${f}\n    return when.isoformat()`]),
+    ] },
+    { say: "十二个调用方读完了：api 与 jobs 两处会把结果落库，其余只用于显示。落库的地方丢了时区就是脏数据，先看现有测试覆盖到哪。", acts: [
+      ["exec", "cat tests/test_dates.py", "def test_plain():\n    assert parse_date('2024-03-10T02:30:00').year == 2024\n"],
+      ["exec", "python -m pytest -q --maxfail=50", "..F.F......F...F\n" + ASSERT.repeat(12), { exit: 1, truncated: true }],
+    ] },
+    { say: "全量测试里有 4 条失败，都与时区有关。先写一个最小复现，确认是 parse_date 自己丢的。", acts: [
+      ["Write", "repro/tz_repro.py", "Wrote repro/tz_repro.py"],
+      ["exec", "python repro/tz_repro.py", "None\nexpected -05:00\n", { exit: 1 }],
+    ] },
+    { think: "strptime 的格式串只取了前 19 个字符，偏移量被直接截掉。换 fromisoformat 最省事。", say: "复现成功：带偏移量的输入被截掉了偏移。把 parse_date 改成 fromisoformat，保留偏移量。", acts: [
+      ["Edit", "src/dates.py", "Edited src/dates.py"],
+      ["exec", "python -m pytest -q tests/test_dates.py", "..F.F\n2 failed, 3 passed\n", { exit: 1 }],
+    ] },
+    { say: "偏移量的三条过了，还剩两条：夏令时切换那天的本地时刻。看一下 tz 工具函数怎么处理不存在的时刻。", acts: [
+      ["exec", "sed -n '1,30p' src/utils/tz.py", "def to_utc(dt):\n    return dt.astimezone(timezone.utc)\n"],
+      ["Edit", "src/utils/tz.py", "Edited src/utils/tz.py"],
+      ["exec", "python -m pytest -q tests/test_dates.py -k dst", "FF\n2 failed\n", { exit: 1 }],
+    ] },
+    { hint: "夏令时那两条先别管，标成已知问题，优先把落库的两处修对。", think: "收到指导：夏令时先放下。落库的两处是 api/events.py 与 jobs/reminder.py。", say: "按你的指导，夏令时两条先标成已知问题，把刚才对 tz.py 的改动撤掉，先修落库的两处。", acts: [
+      ["exec", "git checkout -- src/utils/tz.py", ""],
+      ["Edit", "tests/test_dates.py", "Edited tests/test_dates.py"],
+      ["Edit", "src/api/events.py", "Edited src/api/events.py"],
+      ["Edit", "src/jobs/reminder.py", "Edited src/jobs/reminder.py"],
+      ["exec", "python -m pytest -q tests/test_dates.py tests/test_events.py", "........xx\n8 passed, 2 xfailed\n"],
+    ] },
+    { say: "落库的两处修好了，相关测试通过。查一下 fromisoformat 在 3.10 上对偏移量的支持，免得修法依赖更高的版本。", acts: [
+      ["WebFetch", "https://docs.python.org/3.10/library/datetime.html#datetime.datetime.fromisoformat", "不在可以访问的范围里：docs.python.org", { ok: false }],
+    ] },
+    { think: "联不了网就不查文档了，直接在本地的解释器上试。", say: "文档查不了，改成在本地的解释器上直接试。", acts: [
+      ["exec", "python -c \"from datetime import datetime; print(datetime.fromisoformat('2024-03-10T02:30:00-05:00').utcoffset())\"", "-1 day, 19:00:00\n"],
+    ] },
+    { say: "3.10 上可用。补四条测试：带正负偏移量的输入各一条、落库前转 UTC 两条。", acts: [
+      ["Edit", "tests/test_events.py", "Edited tests/test_events.py"],
+      ["Write", "tests/test_reminder.py", "Wrote tests/test_reminder.py"],
+      ["exec", "python -m pytest -q tests/test_events.py tests/test_reminder.py", "......\n6 passed\n"],
+    ] },
+    { say: "整理交付说明：修了三处，补了四条测试；夏令时两条标成已知问题，原因是不存在的本地时刻需要先定取舍：往后顺延、报错、还是按", stop: "max_tokens" },
+    { say: "交付前把全量测试再跑一遍。", acts: [
+      ["exec", "git diff --stat", " src/api/events.py | 4 +-\n src/dates.py | 6 +-\n src/jobs/reminder.py | 3 +-\n 3 files changed\n"],
+      ["exec", "python -m pytest -q", "..............xx..\n16 passed, 2 xfailed\n"],
+      ["deliver", "partial", "{\"delivery\": \"d_1\"}"],
+    ] },
+  ]),
+  phases([
+    { acts: [
+      ["exec", "git status --short", ""],
+      ["exec", "sed -n '1,60p' tests/test_dates.py", "@pytest.mark.xfail\ndef test_dst_gap():\n    ...\n"],
+    ] },
+    { think: "追问要求把夏令时两条修掉。3 月 10 日 02:30 在美东不存在，11 月 3 日 01:30 出现两次。", say: "接着修夏令时的两条。先确认这两条各自卡在哪：一条是不存在的本地时刻，一条是重复出现的本地时刻。", acts: [
+      ["exec", "python -m pytest -q tests/test_dates.py -k dst --runxfail", "FF\n2 failed\n", { exit: 1 }],
+      ["Read", "src/utils/tz.py", "def to_utc(dt):\n    return dt.astimezone(timezone.utc)\n"],
+      ["Read", "src/dates.py", "def parse_date(s):\n    return datetime.fromisoformat(s)\n"],
+    ] },
+    { say: "问题在 to_utc：没有时区的本地时刻直接按系统时区解释。给它加一个显式的时区参数，并用 fold 区分重复的时刻。", acts: [
+      ["Edit", "src/utils/tz.py", "Edited src/utils/tz.py"],
+      ["exec", "python -m pytest -q tests/test_dates.py -k dst --runxfail -x", "F\n1 failed\n", { exit: 1 }],
+    ] },
+    { say: "重复的那条过了，不存在的那条还红：fold 管不了不存在的时刻。", acts: [
+      ["Read", "tests/conftest.py", "import pytest\n"],
+      ["Edit", "src/utils/tz.py", "Edited src/utils/tz.py"],
+      ["exec", "python -m pytest -q tests/test_dates.py -k dst_gap --runxfail", "F\n1 failed\n", { exit: 1 }],
+      ["exec", "python -m pytest -q tests/test_dates.py -k dst_gap --runxfail -vv", "FAILED tests/test_dates.py::test_dst_gap\n" + ASSERT.repeat(3), { exit: 1 }],
+    ] },
+    { think: "连着失败了几次。断言期望的是往后顺延一小时（03:30），我的实现是往前取。先看断言原文，别再猜。", say: "连着几次没过，先停下来看断言到底期望什么，不再凭印象改。", acts: [
+      ["exec", "sed -n '60,90p' tests/test_dates.py", "def test_dst_gap():\n    assert parse_local('2024-03-10T02:30:00', 'America/New_York').hour == 3\n"],
+      ["exec", "rg -n 'parse_local' src tests", "src/utils/tz.py:14:def parse_local(s, tz):\ntests/test_dates.py:61:    assert parse_local(\n"],
+    ] },
+    { say: "断言期望的是往后顺延到 03:30，我刚才取的是往前。改成往后顺延。", acts: [
+      ["Edit", "src/utils/tz.py", "Edited src/utils/tz.py"],
+      ["exec", "python -m pytest -q tests/test_dates.py --runxfail", ".....\n5 passed\n"],
+    ] },
+    { say: "两条都过了。把 xfail 标记去掉，再看落库的两处要不要跟着用 parse_local。", acts: [
+      ["Edit", "tests/test_dates.py", "Edited tests/test_dates.py"],
+      ["exec", "cat src/api/events.py", "from dates import parse_date\n\ndef create(raw):\n    return db.insert(to_utc(parse_date(raw)))\n"],
+      ["exec", "cat src/jobs/reminder.py", "def due(now):\n    return [e for e in events() if to_utc(parse_date(e.raw)) <= now]\n"],
+      ["exec", "cat src/jobs/digest.py", "def window(day):\n    start = parse_date(day)\n"],
+      ["exec", "cat src/jobs/cleanup.py", "def stale(before):\n    return parse_date(before)\n"],
+    ] },
+    { say: "digest 与 cleanup 传进来的是不带时区的日期，属于本地时刻，要走 parse_local。改这两处并各补一条测试。", acts: [
+      ["Edit", "src/jobs/digest.py", "Edited src/jobs/digest.py"],
+      ["Edit", "src/jobs/cleanup.py", "Edited src/jobs/cleanup.py"],
+      ["Write", "tests/test_jobs_tz.py", "Wrote tests/test_jobs_tz.py"],
+      ["exec", "python -m pytest -q tests/test_jobs_tz.py", "..\n2 passed\n"],
+    ] },
+    { say: "最后把全量测试跑一遍，确认没有带坏别的。", acts: [
+      ["exec", "python -m pytest -q --durations=5"],
+    ] },
+  ]),
+];
+
 /** 复核会话（地图 Q34）的示例活动：读交付里的依据、重跑一条自检、交回读数。 */
-export function reviewActivityDemo(): Record<string, unknown>[] {
+/** demo-11 的两个求解会话（第二个在途）与复核会话重跑的那条命令。 */
+const DUO_REVIEW_CMD = "python -m pytest -q tests/test_events_page.py";
+const DUO_SESSIONS: LongStep[][] = [
+  phases([
+    { think: "先看列表接口现在怎么取数，再决定游标用什么。", say: "先看事件列表接口现在的写法和它的测试。", acts: [
+      ["Read", "src/api/events.py", "def list_events():\n    return db.query(Event).all()"],
+      ["exec", "rg -n 'list_events' src tests", "src/api/events.py:14:def list_events():\ntests/test_events.py:9:    rows = list_events()\n"],
+    ] },
+    { say: "现在是一次取全表。改成按 id 做游标：limit 缺省 50、上限 200，返回 next_cursor。", acts: [
+      ["Edit", "src/api/events.py", "Edited src/api/events.py"],
+      ["Write", "tests/test_events_page.py", "Wrote tests/test_events_page.py"],
+      ["exec", "python -m pytest -q tests/test_events_page.py", "....\n4 passed in 0.29s\n"],
+    ] },
+  ]),
+  phases([
+    { say: "CSV 导出走的是另一条路。先看它怎么取数，再把同一套游标接上。", acts: [
+      ["Read", "src/export/csv.py", "def export_csv():\n    rows = db.query(Event).all()\n    return to_csv(rows)"],
+      ["exec", "rg -n 'export_csv' src tests", "src/export/csv.py:8:def export_csv():\ntests/test_export.py:21:    body = export_csv()\n"],
+    ] },
+    { think: "导出是流式的，不能一页一页返回给调用方；应该在内部按游标分批取，对外仍是一个文件。", say: "导出对外仍是一个文件，改成内部按游标分批取，每批 200 条，免得一次把全表读进内存。", acts: [
+      ["Edit", "src/export/csv.py", "Edited src/export/csv.py"],
+      ["exec", "python -m pytest -q tests/test_export.py", "..F\nE   AssertionError: assert 200 == 450\n1 failed, 2 passed in 0.44s\n", { exit: 1 }],
+    ] },
+    { say: "只导出了第一批：循环里忘了把游标往后推。修掉再跑。", acts: [
+      ["Edit", "src/export/csv.py", "Edited src/export/csv.py"],
+      ["exec", "python -m pytest -q tests/test_export.py tests/test_events_page.py"],
+    ] },
+  ]),
+];
+/** 按剧本给会话活动的那几道题：题目 → 各求解会话的步骤。 */
+const SCRIPTED: Record<string, LongStep[][]> = { "demo-10": BIG_SESSIONS, "demo-11": DUO_SESSIONS };
+
+export function reviewActivityDemo(pid = ""): Record<string, unknown>[] {
+  // demo-11：复核还在途——读完交付、重跑了一遍测试，正在逐条对主张，没有收尾
+  if (pid === "demo-11") {
+    return [
+      { kind: "think", text: "两条主张：第一条引用了测试的执行记录，重跑一遍就能核；第二条没有引用，得去读实现。" },
+      { ...turn(3900, 160, 0) },
+      { kind: "say", text: "先把交付引用的那条测试重跑一遍，再去读 limit 上限的实现。" },
+      { kind: "call", tool: "exec", gist: DUO_REVIEW_CMD, id: "w1" },
+      { kind: "result", id: "w1", ok: true, gist: "....\n4 passed in 0.31s", size: 26 },
+      { ...turn(4400, 90, 3700) },
+      { kind: "call", tool: "Read", gist: "src/api/events.py", id: "w2" },
+    ].map((x, i) => ({ n: i + 1, round: 1, ...x }));
+  }
   return [
     { kind: "think", text: "逐条读主张引用的留档，看输出里有没有直接支撑；复现脚本能重跑的重跑一遍。" },
     { ...turn(4100, 180, 0) },
@@ -425,7 +700,23 @@ export function reviewActivityDemo(): Record<string, unknown>[] {
 /** 会话活动（GET /v1/leases/{id}/activity）的示例条目：假后端不跑 CLI，按会话种类与在途与否给一份固定的流水。
  *  含模型调用（turn：模型、token、停止原因）与思考（think）；t（本机毫秒）由假后端按留档登记的时刻补上。 */
 const turn = (inp: number, out: number, cache: number, stop = "tool_use") => ({ kind: "turn", model: "model-a", in: inp, out, cache_read: cache, cache_write: cache ? 0 : inp - 400, stop });
-export function activityDemo(live: boolean, pid = ""): Record<string, unknown>[] {
+export function activityDemo(live: boolean, pid = "", nth = 0): Record<string, unknown>[] {
+  const scripted = SCRIPTED[pid];
+  if (scripted) {
+    const steps = scripted[Math.min(nth, scripted.length - 1)];
+    const xs: Record<string, unknown>[] = [];
+    steps.forEach((x, n) => {
+      const last = n === steps.length - 1;
+      if (x.think) xs.push({ kind: "think", text: x.think });
+      xs.push({ ...turn(5200 + n * 240, 80 + (n % 6) * 60, n ? 4700 + n * 230 : 0, x.stop ?? (x.tool ? "tool_use" : "end_turn")) });
+      if (x.say) xs.push({ kind: "say", text: x.say });
+      if (!x.tool) return;
+      xs.push({ kind: "call", tool: x.tool, gist: x.gist, id: `k${nth}_${n}` });
+      if (!last || !live) xs.push({ kind: "result", id: `k${nth}_${n}`, ok: x.ok ?? !(x.exit ?? 0), gist: (x.out ?? "ok").slice(0, 600), size: (x.out ?? "ok").length * (x.truncated ? 40 : 1) });
+    });
+    if (!live) xs.push({ ...turn(14000, 260, 13200, "end_turn") }, { kind: "end", ok: true, turns: steps.length + 1, gist: "success" });
+    return xs.map((x, i) => ({ n: i + 1, round: 1, ...x }));
+  }
   if (pid === "demo-6") {
     return [
       { kind: "think", text: "要比较的是“崩溃后能恢复到哪一步”，光读文档不够，得每家写一个中途杀进程的复现，看重启后从哪接着跑。先记计划，再找各家的持久化接口。" },
@@ -447,6 +738,20 @@ export function activityDemo(live: boolean, pid = ""): Record<string, unknown>[]
       { ...turn(8100, 40, 7300, "end_turn") },
       { kind: "end", ok: true, turns: 9, gist: "success", ms: 41000 },
     ].map((x, i) => ({ n: i + 1, round: 1, ...x }));
+  }
+  if (pid === "demo-9") {
+    const xs: Record<string, unknown>[] = [];
+    LONG_STEPS.forEach((x, n) => {
+      const last = n === LONG_STEPS.length - 1;
+      if (x.think) xs.push({ kind: "think", text: x.think });
+      xs.push({ ...turn(4000 + n * 310, 60 + (n % 5) * 45, n ? 3600 + n * 290 : 0, x.stop ?? "tool_use") });
+      if (x.say) xs.push({ kind: "say", text: x.say });
+      if (!x.tool) return;
+      xs.push({ kind: "call", tool: x.tool, gist: x.gist, id: `g${n}` });
+      if (!last || !live) xs.push({ kind: "result", id: `g${n}`, ok: x.ok ?? !(x.exit ?? 0), gist: (x.out ?? "ok").slice(0, 600), size: (x.out ?? "ok").length * (x.truncated ? 40 : 1) });
+    });
+    if (!live) xs.push({ ...turn(11000, 300, 10400, "end_turn") }, { kind: "end", ok: true, turns: LONG_STEPS.length + 1, gist: "success" });
+    return xs.map((x, i) => ({ n: i + 1, round: 1, ...x }));
   }
   const xs: Record<string, unknown>[] = [
     { kind: "think", text: "变红是相对上一次提交说的。先看最近几次提交改了什么，再整体跑一遍测试，拿到失败名单。" },

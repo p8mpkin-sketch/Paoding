@@ -37,6 +37,16 @@ def _example(fx: str) -> dict:
     return json.loads((EX / f"case-{CASE[fx]}.expected.json").read_text(encoding="utf-8"))["expected"]
 
 
+def _today(ref: str | None) -> str | None:
+    """设计样例写成时那团火的版本，换成今天功法里同一团火的版本：样例比的是“归哪团火”，本火修订（不升品阶，
+    例如 h1.solo@2 → @3）不改归属。不在今天功法里的照原样，照样比不上。"""
+    if ref is None:
+        return None
+    fid = ref.split("@", 1)[0]
+    now = [r for refs in shapes.gongfa()["fires"].values() for r in refs if r.split("@", 1)[0] == fid]
+    return now[0] if len(now) == 1 else ref
+
+
 def _run(fx: str, tmp: Path):
     """一路走到交接包：G1 全选、G2 全确认、G3 按 cases.g3_block。返回 (引擎, [每次交付])。"""
     eng = cases.engine(fx, "code", tmp, Recorded.load(cases.recording(fx, "code")))
@@ -69,7 +79,7 @@ def test_placement_matches_the_design_example(runs, fx):
     p = eng.get("placement:C1")
     want = _example(fx)["placement"]
     assert [(a["atom"], a["home"], a.get("owner_now")) for a in p["atoms"]] == [
-        (a["atom"], a["home"], a.get("owner_now")) for a in want["atoms"]
+        (a["atom"], a["home"], _today(a.get("owner_now"))) for a in want["atoms"]
     ]
     pick = ("id", "slot", "seats", "also_touches", "ports", "lineage", "switch")
     assert {k: p["fire"].get(k) for k in pick} == {k: want["fire"].get(k) for k in pick}
@@ -79,7 +89,10 @@ def test_placement_matches_the_design_example(runs, fx):
     assert p["replaces"] == want["replaces"]
     assert [
         (c["fire"], c["atom"], c["kind"], c["resolution"], "partition_by" in c) for c in p["conflicts"]["fires"]
-    ] == [(c["fire"], c["atom"], c["kind"], c["resolution"], "partition_by" in c) for c in want["conflicts"]["fires"]]
+    ] == [
+        (_today(c["fire"]), c["atom"], c["kind"], c["resolution"], "partition_by" in c)
+        for c in want["conflicts"]["fires"]
+    ]
     assert [(k["kernel"], k["resolution"]) for k in p["conflicts"]["kernel"]] == [
         (k["kernel"], k["resolution"]) for k in want["conflicts"]["kernel"]
     ]
@@ -332,7 +345,7 @@ def test_h1_seat_admits_only_replacement():
     }
     sk = ruwei.skeleton(_cand("H1"), _essence(), prop)
     row = sk.placement["conflicts"]["fires"][0]
-    assert (row["fire"], row["kind"], row["resolution"]) == ("h1.solo@2", "parametric", "replace")
+    assert (row["fire"], row["kind"], row["resolution"]) == ("h1.solo@4", "parametric", "replace")
     assert "不能分开并存" in row["note"]
     assert sk.placement["replaces"] == "h1.solo"
     assert sk.placement["fire"]["lineage"]["from"] == ["h1.solo"]
@@ -466,13 +479,13 @@ def test_group_installs_and_reverts_together(monkeypatch):
         "verdict": None, "reverts": [], "metrics": {"reverts": 0},
     }  # fmt: skip
     g2, old = lh.install(g, d)
-    assert old == "h1.solo@2"
+    assert old == "h1.solo@4"
     assert "h1.staged@1" in g2["fires"]["H1"] and g2["fires"]["H7"] == ["h7.result-stages@1"]
-    assert g2["holdout"]["H7"] == ["h7.result@1"] and "h1.solo@2" in g2["holdout"]["H1"]
+    assert g2["holdout"]["H7"] == ["h7.result@1"] and "h1.solo@4" in g2["holdout"]["H1"]
     d, g3 = lh.jue(d, g, "cz", "2026-11-21", "huolian", [])
     d2, g4 = lh.sanhuo(d, g3, "cz", "2026-11-22", "演示")
     assert g4["fires"] == g["fires"] and g4.get("holdout", {}) == g.get("holdout", {})
-    assert d2["reverts"][0]["back_to"] == "h1.solo@2"
+    assert d2["reverts"][0]["back_to"] == "h1.solo@4"
 
 
 def test_ruwei_checks_group_members():
@@ -573,6 +586,8 @@ def test_dry_run_report(dry):
         "difficulty",
         "likely_outcome",
     )
+    for it in want["items"]:  # 样例写成时的火版本换成今天的（见 _today）
+        it["conflicts"] = [" ".join([_today(c.split(" ", 1)[0]) or "", c.split(" ", 1)[1]]) for c in it["conflicts"]]
     assert [{k: it.get(k) for k in pick} for it in r["items"]] == [{k: it.get(k) for k in pick} for it in want["items"]]
     assert all(c["ok"] for c in eng.get("dry_run.v"))
     assert all(c["id"] != "K6" for it in r["items"] for c in it["checks"])

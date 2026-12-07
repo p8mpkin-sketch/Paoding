@@ -11,11 +11,19 @@ backend:
 
 executor:
   kind: docker               # docker：本机 Docker；fake：替身执行层（只供测试）
-  bases:
+  bases:                     # 基础规格名 → 镜像；这里写的逐项盖在缺省（basic、full 两项）上
     basic: python:3.12-slim  # 执行容器的基础镜像，不是题目容器
+    # full: paoding-full:1   # 能力完整的镜像（17 §6.3），缺省就登记了：docker build -t paoding-full:1 scripts/images/full
+  # continuous_base: full    # 做完模型的题开在哪个基础规格上，缺省 full（开题时记下镜像摘要）；写 basic 即撤回。镜像没建时先开在 basic
+  # system_packages: true    # 任务级环境里装得了系统包（以管理员身份、带装包的几项能力）；false 即只许 pip，缺省 true
+  # gateway_image: paoding-gateway:1  # 任务级执行环境的出口网关的镜像（python3 加 nft）：docker build -t paoding-gateway:1 - < executor/src/paoding_executor/gateway.Dockerfile
+  # companions: [pd-relay-8810]  # 伴随服务：部署登记的本机容器名（例如连评测台的中继）。题的规则写到它时按本机容器接进任务网络，
+  #                              # 它晚起、或被删了同名重建，巡查每轮接回去；登记不放行，照旧要有规则。缺省没有
 
 poll_s: 0.3                  # 司南与判官运行器的轮询间隔（秒）
 dog_interval_s: 1.0          # 哮天犬的巡查间隔（秒）
 # reclaim_grace_s: 60        # 租约结束后过这么久，巡查才按租约标签回收它留下的沙箱（秒），缺省 60
+# env_hibernate_s: 1800     # 任务级执行环境：题等人满这么久就休眠（停而不删，再派工时启动回来；秒），缺省 1800
+# env_close_grace_s: 600     # 任务级执行环境：关题后过这么久销毁（秒），缺省 600
 # max_sessions: 3            # 每题并发会话上限（司南），缺省 3
 # 真实后端（backend.kind: real）的各项见 adapter/SPEC.md；密钥只经环境变量名（api_key_env）给出，不写进本文件

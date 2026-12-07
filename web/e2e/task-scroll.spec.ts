@@ -128,6 +128,9 @@ test("右栏自己滚，不带着正文走；各节从上往下排，不被拉�
 test("中等宽度（右栏排到下面）：整页一个滚动区，滚得到右栏；输入条吸在底部", async ({ page }) => {
   await page.setViewportSize({ width: 1000, height: 700 });
   await open(page, "demo-8");
+  // 先等答案排出来再滚：答案是连上之后另取的，晚到时正文在视口上方长高一大截，浏览器的滚动锚定把滚动位置
+  // 跟着往下推（滚到 500 之后变成 2000 多，CI 上见过 2232）。这是浏览器替人留住正在看的那一段，不是页面的毛病
+  await expect(page.locator("[data-answer] [data-prose-table]").first()).toBeVisible();
   const pageBox = page.locator(".cockpit.task");
   await wheel(page, ".cockpit.task", 500);
   expect(await pageBox.evaluate((e) => e.scrollTop)).toBe(500);

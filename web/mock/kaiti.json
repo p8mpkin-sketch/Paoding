@@ -239,6 +239,89 @@
     ],
     "answers": 0
    }
+  },
+  "stated": {
+   "text": "看看 svc.lab:8443 的接口返回什么，写一份说明。之前的日志里有“dial old.lab:9000 timeout”。这台电脑的 localhost:3000 上还有一份旧的。",
+   "out": {
+    "text": "看看 svc.lab:8443 的接口返回什么，写一份说明。之前的日志里有“dial old.lab:9000 timeout”。这台电脑的 localhost:3000 上还有一份旧的。",
+    "spans": [
+     {
+      "id": "s1",
+      "kind": "addr",
+      "start": 3,
+      "end": 15,
+      "text": "svc.lab:8443"
+     },
+     {
+      "id": "s2",
+      "kind": "addr",
+      "start": 43,
+      "end": 55,
+      "text": "old.lab:9000"
+     },
+     {
+      "id": "s3",
+      "kind": "addr",
+      "start": 71,
+      "end": 85,
+      "text": "localhost:3000"
+     },
+     {
+      "id": "s4",
+      "kind": "sentence",
+      "start": 0,
+      "end": 30,
+      "text": "看看 svc.lab:8443 的接口返回什么，写一份说明。"
+     },
+     {
+      "id": "s5",
+      "kind": "sentence",
+      "start": 30,
+      "end": 65,
+      "text": "之前的日志里有“dial old.lab:9000 timeout”。"
+     },
+     {
+      "id": "s6",
+      "kind": "sentence",
+      "start": 65,
+      "end": 94,
+      "text": "这台电脑的 localhost:3000 上还有一份旧的。"
+     }
+    ],
+    "answers": 0,
+    "stated": [
+     {
+      "value": "svc.lab:8443",
+      "start": 3,
+      "end": 15,
+      "sentence": 1,
+      "span": "s1",
+      "aside": "",
+      "blocked": "",
+      "on": true
+     },
+     {
+      "value": "old.lab:9000",
+      "start": 43,
+      "end": 55,
+      "sentence": 2,
+      "span": "s2",
+      "aside": "quote",
+      "blocked": "",
+      "on": false
+     },
+     {
+      "value": "localhost:3000",
+      "start": 71,
+      "end": 85,
+      "sentence": 3,
+      "span": "s3",
+      "aside": "",
+      "blocked": "loopback",
+      "on": false
+     }
+    ]
+   }
   }
  },
  "drafts": {
@@ -2061,6 +2144,389 @@
         "accept": "open"
        },
        "scope": [
+        {
+         "resource": "workspace",
+         "pattern": "",
+         "actions": [
+          "read",
+          "write"
+         ],
+         "risk": "r0"
+        }
+       ],
+       "budget": {
+        "usd_milli": 2000,
+        "wall_s": 1800,
+        "verify_share": 0.2,
+        "bootstrap_share": 0.3
+       },
+       "env": {
+        "base": "basic",
+        "baseline_ref": "basic@1"
+       },
+       "judges": []
+      }
+     }
+    ]
+   }
+  },
+  "stated": {
+   "text": "看看 svc.lab:8443 的接口返回什么，写一份说明。之前的日志里有“dial old.lab:9000 timeout”。这台电脑的 localhost:3000 上还有一份旧的。",
+   "out": {
+    "lane": "open",
+    "eligible": false,
+    "notes": [],
+    "derivation": [
+     {
+      "field": "goal.statement",
+      "value": "看看 svc.lab:8443 的接口返回什么，写一份说明。",
+      "source": "span",
+      "spans": [
+       "s4"
+      ]
+     },
+     {
+      "field": "title",
+      "value": "看看 svc.lab:8443 的接口返回什么",
+      "source": "model"
+     },
+     {
+      "field": "goal.check",
+      "value": "开放道 · 不登记判据",
+      "source": "table",
+      "note": "交付带证据，未经独立判定"
+     },
+     {
+      "field": "scope[0].pattern",
+      "value": "svc.lab:8443",
+      "source": "span",
+      "spans": [
+       "s1"
+      ],
+      "note": "题面第 1 句：开题即可访问"
+     },
+     {
+      "field": "scope[0].risk",
+      "value": "r2",
+      "source": "table",
+      "note": "未命中风险表，按规格缺省 r2（只作记录）"
+     },
+     {
+      "field": "scope.stated",
+      "value": "old.lab:9000",
+      "source": "span",
+      "spans": [
+       "s2"
+      ],
+      "note": "题面第 2 句：引号或引用行里的，默认不开"
+     },
+     {
+      "field": "scope.stated",
+      "value": "localhost:3000",
+      "source": "span",
+      "spans": [
+       "s3"
+      ],
+      "note": "题面第 3 句：那台电脑上的地址，这一版不能开题即批"
+     },
+     {
+      "field": "materials",
+      "value": "old.lab:9000",
+      "source": "span",
+      "spans": [
+       "s2"
+      ],
+      "note": "没有进授权范围的地址：只当文字，不开通路"
+     },
+     {
+      "field": "materials",
+      "value": "localhost:3000",
+      "source": "span",
+      "spans": [
+       "s3"
+      ],
+      "note": "没有进授权范围的地址：只当文字，不开通路"
+     },
+     {
+      "field": "scope[1]",
+      "value": "workspace",
+      "source": "table"
+     },
+     {
+      "field": "budget.usd_milli",
+      "value": 2000,
+      "source": "prior",
+      "note": "档位 medium（table）· placeholder:placeholder-0"
+     },
+     {
+      "field": "budget.wall_s",
+      "value": 1800,
+      "source": "prior",
+      "note": "档位 medium（table）· placeholder:placeholder-0"
+     },
+     {
+      "field": "budget.shares",
+      "value": {
+       "verify_share": 0.2,
+       "bootstrap_share": 0.3
+      },
+      "source": "table"
+     },
+     {
+      "field": "draft.model",
+      "value": "heuristic",
+      "source": "table",
+      "note": "起草模型档案"
+     }
+    ],
+    "input": {
+     "title": "看看 svc.lab:8443 的接口返回什么",
+     "origin": {
+      "statement_ref": "$statement",
+      "materials": [
+       "$references"
+      ]
+     },
+     "goal": {
+      "statement": "看看 svc.lab:8443 的接口返回什么，写一份说明。",
+      "accept": "open"
+     },
+     "scope": [
+      {
+       "resource": "net",
+       "pattern": "svc.lab:8443",
+       "actions": [
+        "connect"
+       ],
+       "risk": "r2",
+       "from": {
+        "start": 3,
+        "end": 15,
+        "sentence": 1
+       }
+      },
+      {
+       "resource": "workspace",
+       "pattern": "",
+       "actions": [
+        "read",
+        "write"
+       ],
+       "risk": "r0"
+      }
+     ],
+     "budget": {
+      "usd_milli": 2000,
+      "wall_s": 1800,
+      "verify_share": 0.2,
+      "bootstrap_share": 0.3
+     },
+     "env": {
+      "base": "basic",
+      "baseline_ref": "basic@1"
+     },
+     "judges": []
+    },
+    "priors": "placeholder:placeholder-0",
+    "stated": [
+     {
+      "value": "svc.lab:8443",
+      "start": 3,
+      "end": 15,
+      "sentence": 1,
+      "span": "s1",
+      "aside": "",
+      "blocked": "",
+      "on": true
+     },
+     {
+      "value": "old.lab:9000",
+      "start": 43,
+      "end": 55,
+      "sentence": 2,
+      "span": "s2",
+      "aside": "quote",
+      "blocked": "",
+      "on": false
+     },
+     {
+      "value": "localhost:3000",
+      "start": 71,
+      "end": 85,
+      "sentence": 3,
+      "span": "s3",
+      "aside": "",
+      "blocked": "loopback",
+      "on": false
+     }
+    ],
+    "external": null,
+    "needs_ack": null,
+    "pid": "kt-5e3cb2891f39",
+    "nonce": "fixture-stated",
+    "text": "看看 svc.lab:8443 的接口返回什么，写一份说明。之前的日志里有“dial old.lab:9000 timeout”。这台电脑的 localhost:3000 上还有一份旧的。",
+    "spans": [
+     {
+      "id": "s1",
+      "kind": "addr",
+      "start": 3,
+      "end": 15,
+      "text": "svc.lab:8443"
+     },
+     {
+      "id": "s2",
+      "kind": "addr",
+      "start": 43,
+      "end": 55,
+      "text": "old.lab:9000"
+     },
+     {
+      "id": "s3",
+      "kind": "addr",
+      "start": 71,
+      "end": 85,
+      "text": "localhost:3000"
+     },
+     {
+      "id": "s4",
+      "kind": "sentence",
+      "start": 0,
+      "end": 30,
+      "text": "看看 svc.lab:8443 的接口返回什么，写一份说明。"
+     },
+     {
+      "id": "s5",
+      "kind": "sentence",
+      "start": 30,
+      "end": 65,
+      "text": "之前的日志里有“dial old.lab:9000 timeout”。"
+     },
+     {
+      "id": "s6",
+      "kind": "sentence",
+      "start": 65,
+      "end": 94,
+      "text": "这台电脑的 localhost:3000 上还有一份旧的。"
+     }
+    ],
+    "has_answer": false,
+    "draft": {
+     "title": "看看 svc.lab:8443 的接口返回什么",
+     "goal_sentence": [
+      "s4"
+     ],
+     "entries": [
+      {
+       "span": "s1",
+       "role": "entry"
+      },
+      {
+       "span": "s2",
+       "role": "entry"
+      },
+      {
+       "span": "s3",
+       "role": "entry"
+      }
+     ],
+     "deliverable": null,
+     "check": {
+      "form": "none"
+     },
+     "deadline": null,
+     "spend": null,
+     "tier_guess": null,
+     "materials": []
+    },
+    "model": "heuristic",
+    "zero_confirm": false,
+    "caps": {
+     "open_usd_milli": 20000,
+     "open_wall_s": 14400
+    },
+    "blobs": [
+     {
+      "name": "statement",
+      "media_type": "text/plain; charset=utf-8",
+      "text": "看看 svc.lab:8443 的接口返回什么，写一份说明。之前的日志里有“dial old.lab:9000 timeout”。这台电脑的 localhost:3000 上还有一份旧的。",
+      "hash": "596bbb10f2f17521f78ae9e80bb647eb596a43dd3a1349d83ebfc28b50b1b1ae",
+      "size": 172
+     },
+     {
+      "name": "references",
+      "media_type": "text/uri-list",
+      "text": "old.lab:9000\nlocalhost:3000\n",
+      "hash": "37f018077ca74033e00d5e61685b4cecc5ad9fd91186de458006808f6bb6ef20",
+      "size": 28
+     },
+     {
+      "name": "derivation",
+      "media_type": "application/vnd.paoding.kaiti-derivation+json",
+      "text": "{\"derivation\":[{\"field\":\"goal.statement\",\"source\":\"span\",\"spans\":[\"s4\"],\"value\":\"看看 svc.lab:8443 的接口返回什么，写一份说明。\"},{\"field\":\"title\",\"source\":\"model\",\"value\":\"看看 svc.lab:8443 的接口返回什么\"},{\"field\":\"goal.check\",\"note\":\"交付带证据，未经独立判定\",\"source\":\"table\",\"value\":\"开放道 · 不登记判据\"},{\"field\":\"scope[0].pattern\",\"note\":\"题面第 1 句：开题即可访问\",\"source\":\"span\",\"spans\":[\"s1\"],\"value\":\"svc.lab:8443\"},{\"field\":\"scope[0].risk\",\"note\":\"未命中风险表，按规格缺省 r2（只作记录）\",\"source\":\"table\",\"value\":\"r2\"},{\"field\":\"scope.stated\",\"note\":\"题面第 2 句：引号或引用行里的，默认不开\",\"source\":\"span\",\"spans\":[\"s2\"],\"value\":\"old.lab:9000\"},{\"field\":\"scope.stated\",\"note\":\"题面第 3 句：那台电脑上的地址，这一版不能开题即批\",\"source\":\"span\",\"spans\":[\"s3\"],\"value\":\"localhost:3000\"},{\"field\":\"materials\",\"note\":\"没有进授权范围的地址：只当文字，不开通路\",\"source\":\"span\",\"spans\":[\"s2\"],\"value\":\"old.lab:9000\"},{\"field\":\"materials\",\"note\":\"没有进授权范围的地址：只当文字，不开通路\",\"source\":\"span\",\"spans\":[\"s3\"],\"value\":\"localhost:3000\"},{\"field\":\"scope[1]\",\"source\":\"table\",\"value\":\"workspace\"},{\"field\":\"budget.usd_milli\",\"note\":\"档位 medium（table）· placeholder:placeholder-0\",\"source\":\"prior\",\"value\":2000},{\"field\":\"budget.wall_s\",\"note\":\"档位 medium（table）· placeholder:placeholder-0\",\"source\":\"prior\",\"value\":1800},{\"field\":\"budget.shares\",\"source\":\"table\",\"value\":{\"bootstrap_share\":0.3,\"verify_share\":0.2}},{\"field\":\"draft.model\",\"note\":\"起草模型档案\",\"source\":\"table\",\"value\":\"heuristic\"}],\"eligible\":false,\"external\":null,\"input\":{\"budget\":{\"bootstrap_share\":0.3,\"usd_milli\":2000,\"verify_share\":0.2,\"wall_s\":1800},\"env\":{\"base\":\"basic\",\"baseline_ref\":\"basic@1\"},\"goal\":{\"accept\":\"open\",\"statement\":\"看看 svc.lab:8443 的接口返回什么，写一份说明。\"},\"judges\":[],\"origin\":{\"materials\":[\"$references\"],\"statement_ref\":\"$statement\"},\"scope\":[{\"actions\":[\"connect\"],\"from\":{\"end\":15,\"sentence\":1,\"start\":3},\"pattern\":\"svc.lab:8443\",\"resource\":\"net\",\"risk\":\"r2\"},{\"actions\":[\"read\",\"write\"],\"pattern\":\"\",\"resource\":\"workspace\",\"risk\":\"r0\"}],\"title\":\"看看 svc.lab:8443 的接口返回什么\"},\"lane\":\"open\",\"needs_ack\":null,\"notes\":[],\"pid\":\"kt-5e3cb2891f39\",\"priors\":\"placeholder:placeholder-0\",\"stated\":[{\"aside\":\"\",\"blocked\":\"\",\"end\":15,\"on\":true,\"sentence\":1,\"span\":\"s1\",\"start\":3,\"value\":\"svc.lab:8443\"},{\"aside\":\"quote\",\"blocked\":\"\",\"end\":55,\"on\":false,\"sentence\":2,\"span\":\"s2\",\"start\":43,\"value\":\"old.lab:9000\"},{\"aside\":\"\",\"blocked\":\"loopback\",\"end\":85,\"on\":false,\"sentence\":3,\"span\":\"s3\",\"start\":71,\"value\":\"localhost:3000\"}]}",
+      "hash": "41599e3666d4e6629b79f9393249ce9fae4ae6e0208e9d84208fe4b331bda242",
+      "size": 2750
+     }
+    ],
+    "ops": [
+     {
+      "op": "register_artifact",
+      "body": {
+       "hash": "596bbb10f2f17521f78ae9e80bb647eb596a43dd3a1349d83ebfc28b50b1b1ae",
+       "size": 172,
+       "media_type": "text/plain; charset=utf-8",
+       "class": "input"
+      }
+     },
+     {
+      "op": "register_artifact",
+      "body": {
+       "hash": "37f018077ca74033e00d5e61685b4cecc5ad9fd91186de458006808f6bb6ef20",
+       "size": 28,
+       "media_type": "text/uri-list",
+       "class": "input"
+      }
+     },
+     {
+      "op": "register_artifact",
+      "body": {
+       "hash": "41599e3666d4e6629b79f9393249ce9fae4ae6e0208e9d84208fe4b331bda242",
+       "size": 2750,
+       "media_type": "application/vnd.paoding.kaiti-derivation+json",
+       "class": "input"
+      }
+     },
+     {
+      "op": "open_problem",
+      "body": {
+       "title": "看看 svc.lab:8443 的接口返回什么",
+       "origin": {
+        "statement_ref": "$0",
+        "materials": [
+         "$1"
+        ],
+        "draft": {
+         "record": "$2",
+         "lane": "open"
+        }
+       },
+       "goal": {
+        "statement": "看看 svc.lab:8443 的接口返回什么，写一份说明。",
+        "accept": "open"
+       },
+       "scope": [
+        {
+         "resource": "net",
+         "pattern": "svc.lab:8443",
+         "actions": [
+          "connect"
+         ],
+         "risk": "r2",
+         "from": {
+          "start": 3,
+          "end": 15,
+          "sentence": 1
+         }
+        },
         {
          "resource": "workspace",
          "pattern": "",
@@ -6505,6 +6971,1172 @@
        "judges": [
         "structure_check"
        ]
+      }
+     }
+    ]
+   }
+  }
+ ],
+ "stated": [
+  {
+   "name": "stated",
+   "stated": {
+    "svc.lab:8443": true,
+    "old.lab:9000": false
+   },
+   "out": {
+    "lane": "open",
+    "eligible": false,
+    "notes": [],
+    "derivation": [
+     {
+      "field": "goal.statement",
+      "value": "看看 svc.lab:8443 的接口返回什么，写一份说明。",
+      "source": "span",
+      "spans": [
+       "s4"
+      ]
+     },
+     {
+      "field": "title",
+      "value": "看看 svc.lab:8443 的接口返回什么",
+      "source": "model"
+     },
+     {
+      "field": "goal.check",
+      "value": "开放道 · 不登记判据",
+      "source": "table",
+      "note": "交付带证据，未经独立判定"
+     },
+     {
+      "field": "scope[0].pattern",
+      "value": "svc.lab:8443",
+      "source": "span",
+      "spans": [
+       "s1"
+      ],
+      "note": "题面第 1 句：开题即可访问"
+     },
+     {
+      "field": "scope[0].risk",
+      "value": "r2",
+      "source": "table",
+      "note": "未命中风险表，按规格缺省 r2（只作记录）"
+     },
+     {
+      "field": "scope.stated",
+      "value": "old.lab:9000",
+      "source": "human",
+      "spans": [
+       "s2"
+      ],
+      "note": "题面第 2 句：你去掉了"
+     },
+     {
+      "field": "scope.stated",
+      "value": "localhost:3000",
+      "source": "span",
+      "spans": [
+       "s3"
+      ],
+      "note": "题面第 3 句：那台电脑上的地址，这一版不能开题即批"
+     },
+     {
+      "field": "materials",
+      "value": "old.lab:9000",
+      "source": "span",
+      "spans": [
+       "s2"
+      ],
+      "note": "没有进授权范围的地址：只当文字，不开通路"
+     },
+     {
+      "field": "materials",
+      "value": "localhost:3000",
+      "source": "span",
+      "spans": [
+       "s3"
+      ],
+      "note": "没有进授权范围的地址：只当文字，不开通路"
+     },
+     {
+      "field": "scope[1]",
+      "value": "workspace",
+      "source": "table"
+     },
+     {
+      "field": "budget.usd_milli",
+      "value": 2000,
+      "source": "prior",
+      "note": "档位 medium（table）· placeholder:placeholder-0"
+     },
+     {
+      "field": "budget.wall_s",
+      "value": 1800,
+      "source": "prior",
+      "note": "档位 medium（table）· placeholder:placeholder-0"
+     },
+     {
+      "field": "budget.shares",
+      "value": {
+       "verify_share": 0.2,
+       "bootstrap_share": 0.3
+      },
+      "source": "table"
+     },
+     {
+      "field": "draft.model",
+      "value": "heuristic",
+      "source": "table",
+      "note": "起草模型档案"
+     }
+    ],
+    "input": {
+     "title": "看看 svc.lab:8443 的接口返回什么",
+     "origin": {
+      "statement_ref": "$statement",
+      "materials": [
+       "$references"
+      ]
+     },
+     "goal": {
+      "statement": "看看 svc.lab:8443 的接口返回什么，写一份说明。",
+      "accept": "open"
+     },
+     "scope": [
+      {
+       "resource": "net",
+       "pattern": "svc.lab:8443",
+       "actions": [
+        "connect"
+       ],
+       "risk": "r2",
+       "from": {
+        "start": 3,
+        "end": 15,
+        "sentence": 1
+       }
+      },
+      {
+       "resource": "workspace",
+       "pattern": "",
+       "actions": [
+        "read",
+        "write"
+       ],
+       "risk": "r0"
+      }
+     ],
+     "budget": {
+      "usd_milli": 2000,
+      "wall_s": 1800,
+      "verify_share": 0.2,
+      "bootstrap_share": 0.3
+     },
+     "env": {
+      "base": "basic",
+      "baseline_ref": "basic@1"
+     },
+     "judges": []
+    },
+    "priors": "placeholder:placeholder-0",
+    "stated": [
+     {
+      "value": "svc.lab:8443",
+      "start": 3,
+      "end": 15,
+      "sentence": 1,
+      "span": "s1",
+      "aside": "",
+      "blocked": "",
+      "on": true
+     },
+     {
+      "value": "old.lab:9000",
+      "start": 43,
+      "end": 55,
+      "sentence": 2,
+      "span": "s2",
+      "aside": "quote",
+      "blocked": "",
+      "on": false
+     },
+     {
+      "value": "localhost:3000",
+      "start": 71,
+      "end": 85,
+      "sentence": 3,
+      "span": "s3",
+      "aside": "",
+      "blocked": "loopback",
+      "on": false
+     }
+    ],
+    "external": null,
+    "needs_ack": null,
+    "pid": "kt-5e3cb2891f39",
+    "nonce": "fixture-stated",
+    "text": "看看 svc.lab:8443 的接口返回什么，写一份说明。之前的日志里有“dial old.lab:9000 timeout”。这台电脑的 localhost:3000 上还有一份旧的。",
+    "spans": [
+     {
+      "id": "s1",
+      "kind": "addr",
+      "start": 3,
+      "end": 15,
+      "text": "svc.lab:8443"
+     },
+     {
+      "id": "s2",
+      "kind": "addr",
+      "start": 43,
+      "end": 55,
+      "text": "old.lab:9000"
+     },
+     {
+      "id": "s3",
+      "kind": "addr",
+      "start": 71,
+      "end": 85,
+      "text": "localhost:3000"
+     },
+     {
+      "id": "s4",
+      "kind": "sentence",
+      "start": 0,
+      "end": 30,
+      "text": "看看 svc.lab:8443 的接口返回什么，写一份说明。"
+     },
+     {
+      "id": "s5",
+      "kind": "sentence",
+      "start": 30,
+      "end": 65,
+      "text": "之前的日志里有“dial old.lab:9000 timeout”。"
+     },
+     {
+      "id": "s6",
+      "kind": "sentence",
+      "start": 65,
+      "end": 94,
+      "text": "这台电脑的 localhost:3000 上还有一份旧的。"
+     }
+    ],
+    "has_answer": false,
+    "draft": {
+     "title": "看看 svc.lab:8443 的接口返回什么",
+     "goal_sentence": [
+      "s4"
+     ],
+     "entries": [
+      {
+       "span": "s1",
+       "role": "entry"
+      },
+      {
+       "span": "s2",
+       "role": "entry"
+      },
+      {
+       "span": "s3",
+       "role": "entry"
+      }
+     ],
+     "deliverable": null,
+     "check": {
+      "form": "none"
+     },
+     "deadline": null,
+     "spend": null,
+     "tier_guess": null,
+     "materials": []
+    },
+    "model": "heuristic",
+    "zero_confirm": false,
+    "caps": {
+     "open_usd_milli": 20000,
+     "open_wall_s": 14400
+    },
+    "blobs": [
+     {
+      "name": "statement",
+      "media_type": "text/plain; charset=utf-8",
+      "text": "看看 svc.lab:8443 的接口返回什么，写一份说明。之前的日志里有“dial old.lab:9000 timeout”。这台电脑的 localhost:3000 上还有一份旧的。",
+      "hash": "596bbb10f2f17521f78ae9e80bb647eb596a43dd3a1349d83ebfc28b50b1b1ae",
+      "size": 172
+     },
+     {
+      "name": "references",
+      "media_type": "text/uri-list",
+      "text": "old.lab:9000\nlocalhost:3000\n",
+      "hash": "37f018077ca74033e00d5e61685b4cecc5ad9fd91186de458006808f6bb6ef20",
+      "size": 28
+     },
+     {
+      "name": "derivation",
+      "media_type": "application/vnd.paoding.kaiti-derivation+json",
+      "text": "{\"derivation\":[{\"field\":\"goal.statement\",\"source\":\"span\",\"spans\":[\"s4\"],\"value\":\"看看 svc.lab:8443 的接口返回什么，写一份说明。\"},{\"field\":\"title\",\"source\":\"model\",\"value\":\"看看 svc.lab:8443 的接口返回什么\"},{\"field\":\"goal.check\",\"note\":\"交付带证据，未经独立判定\",\"source\":\"table\",\"value\":\"开放道 · 不登记判据\"},{\"field\":\"scope[0].pattern\",\"note\":\"题面第 1 句：开题即可访问\",\"source\":\"span\",\"spans\":[\"s1\"],\"value\":\"svc.lab:8443\"},{\"field\":\"scope[0].risk\",\"note\":\"未命中风险表，按规格缺省 r2（只作记录）\",\"source\":\"table\",\"value\":\"r2\"},{\"field\":\"scope.stated\",\"note\":\"题面第 2 句：你去掉了\",\"source\":\"human\",\"spans\":[\"s2\"],\"value\":\"old.lab:9000\"},{\"field\":\"scope.stated\",\"note\":\"题面第 3 句：那台电脑上的地址，这一版不能开题即批\",\"source\":\"span\",\"spans\":[\"s3\"],\"value\":\"localhost:3000\"},{\"field\":\"materials\",\"note\":\"没有进授权范围的地址：只当文字，不开通路\",\"source\":\"span\",\"spans\":[\"s2\"],\"value\":\"old.lab:9000\"},{\"field\":\"materials\",\"note\":\"没有进授权范围的地址：只当文字，不开通路\",\"source\":\"span\",\"spans\":[\"s3\"],\"value\":\"localhost:3000\"},{\"field\":\"scope[1]\",\"source\":\"table\",\"value\":\"workspace\"},{\"field\":\"budget.usd_milli\",\"note\":\"档位 medium（table）· placeholder:placeholder-0\",\"source\":\"prior\",\"value\":2000},{\"field\":\"budget.wall_s\",\"note\":\"档位 medium（table）· placeholder:placeholder-0\",\"source\":\"prior\",\"value\":1800},{\"field\":\"budget.shares\",\"source\":\"table\",\"value\":{\"bootstrap_share\":0.3,\"verify_share\":0.2}},{\"field\":\"draft.model\",\"note\":\"起草模型档案\",\"source\":\"table\",\"value\":\"heuristic\"}],\"eligible\":false,\"external\":null,\"input\":{\"budget\":{\"bootstrap_share\":0.3,\"usd_milli\":2000,\"verify_share\":0.2,\"wall_s\":1800},\"env\":{\"base\":\"basic\",\"baseline_ref\":\"basic@1\"},\"goal\":{\"accept\":\"open\",\"statement\":\"看看 svc.lab:8443 的接口返回什么，写一份说明。\"},\"judges\":[],\"origin\":{\"materials\":[\"$references\"],\"statement_ref\":\"$statement\"},\"scope\":[{\"actions\":[\"connect\"],\"from\":{\"end\":15,\"sentence\":1,\"start\":3},\"pattern\":\"svc.lab:8443\",\"resource\":\"net\",\"risk\":\"r2\"},{\"actions\":[\"read\",\"write\"],\"pattern\":\"\",\"resource\":\"workspace\",\"risk\":\"r0\"}],\"title\":\"看看 svc.lab:8443 的接口返回什么\"},\"lane\":\"open\",\"needs_ack\":null,\"notes\":[],\"pid\":\"kt-5e3cb2891f39\",\"priors\":\"placeholder:placeholder-0\",\"stated\":[{\"aside\":\"\",\"blocked\":\"\",\"end\":15,\"on\":true,\"sentence\":1,\"span\":\"s1\",\"start\":3,\"value\":\"svc.lab:8443\"},{\"aside\":\"quote\",\"blocked\":\"\",\"end\":55,\"on\":false,\"sentence\":2,\"span\":\"s2\",\"start\":43,\"value\":\"old.lab:9000\"},{\"aside\":\"\",\"blocked\":\"loopback\",\"end\":85,\"on\":false,\"sentence\":3,\"span\":\"s3\",\"start\":71,\"value\":\"localhost:3000\"}]}",
+      "hash": "48422e6e357d352c10233817b5c7fc566c0b9e42119742b87a2ddb254dca629a",
+      "size": 2724
+     }
+    ],
+    "ops": [
+     {
+      "op": "register_artifact",
+      "body": {
+       "hash": "596bbb10f2f17521f78ae9e80bb647eb596a43dd3a1349d83ebfc28b50b1b1ae",
+       "size": 172,
+       "media_type": "text/plain; charset=utf-8",
+       "class": "input"
+      }
+     },
+     {
+      "op": "register_artifact",
+      "body": {
+       "hash": "37f018077ca74033e00d5e61685b4cecc5ad9fd91186de458006808f6bb6ef20",
+       "size": 28,
+       "media_type": "text/uri-list",
+       "class": "input"
+      }
+     },
+     {
+      "op": "register_artifact",
+      "body": {
+       "hash": "48422e6e357d352c10233817b5c7fc566c0b9e42119742b87a2ddb254dca629a",
+       "size": 2724,
+       "media_type": "application/vnd.paoding.kaiti-derivation+json",
+       "class": "input"
+      }
+     },
+     {
+      "op": "open_problem",
+      "body": {
+       "title": "看看 svc.lab:8443 的接口返回什么",
+       "origin": {
+        "statement_ref": "$0",
+        "materials": [
+         "$1"
+        ],
+        "draft": {
+         "record": "$2",
+         "lane": "open"
+        }
+       },
+       "goal": {
+        "statement": "看看 svc.lab:8443 的接口返回什么，写一份说明。",
+        "accept": "open"
+       },
+       "scope": [
+        {
+         "resource": "net",
+         "pattern": "svc.lab:8443",
+         "actions": [
+          "connect"
+         ],
+         "risk": "r2",
+         "from": {
+          "start": 3,
+          "end": 15,
+          "sentence": 1
+         }
+        },
+        {
+         "resource": "workspace",
+         "pattern": "",
+         "actions": [
+          "read",
+          "write"
+         ],
+         "risk": "r0"
+        }
+       ],
+       "budget": {
+        "usd_milli": 2000,
+        "wall_s": 1800,
+        "verify_share": 0.2,
+        "bootstrap_share": 0.3
+       },
+       "env": {
+        "base": "basic",
+        "baseline_ref": "basic@1"
+       },
+       "judges": []
+      }
+     }
+    ]
+   }
+  },
+  {
+   "name": "stated",
+   "stated": {
+    "svc.lab:8443": true,
+    "old.lab:9000": true
+   },
+   "out": {
+    "lane": "open",
+    "eligible": false,
+    "notes": [],
+    "derivation": [
+     {
+      "field": "goal.statement",
+      "value": "看看 svc.lab:8443 的接口返回什么，写一份说明。",
+      "source": "span",
+      "spans": [
+       "s4"
+      ]
+     },
+     {
+      "field": "title",
+      "value": "看看 svc.lab:8443 的接口返回什么",
+      "source": "model"
+     },
+     {
+      "field": "goal.check",
+      "value": "开放道 · 不登记判据",
+      "source": "table",
+      "note": "交付带证据，未经独立判定"
+     },
+     {
+      "field": "scope[0].pattern",
+      "value": "svc.lab:8443",
+      "source": "span",
+      "spans": [
+       "s1"
+      ],
+      "note": "题面第 1 句：开题即可访问"
+     },
+     {
+      "field": "scope[0].risk",
+      "value": "r2",
+      "source": "table",
+      "note": "未命中风险表，按规格缺省 r2（只作记录）"
+     },
+     {
+      "field": "scope[1].pattern",
+      "value": "old.lab:9000",
+      "source": "human",
+      "spans": [
+       "s2"
+      ],
+      "note": "题面第 2 句：开题即可访问；引号或引用行里的，你勾上了"
+     },
+     {
+      "field": "scope[1].risk",
+      "value": "r2",
+      "source": "table",
+      "note": "未命中风险表，按规格缺省 r2（只作记录）"
+     },
+     {
+      "field": "scope.stated",
+      "value": "localhost:3000",
+      "source": "span",
+      "spans": [
+       "s3"
+      ],
+      "note": "题面第 3 句：那台电脑上的地址，这一版不能开题即批"
+     },
+     {
+      "field": "materials",
+      "value": "localhost:3000",
+      "source": "span",
+      "spans": [
+       "s3"
+      ],
+      "note": "没有进授权范围的地址：只当文字，不开通路"
+     },
+     {
+      "field": "scope[2]",
+      "value": "workspace",
+      "source": "table"
+     },
+     {
+      "field": "budget.usd_milli",
+      "value": 2000,
+      "source": "prior",
+      "note": "档位 medium（table）· placeholder:placeholder-0"
+     },
+     {
+      "field": "budget.wall_s",
+      "value": 1800,
+      "source": "prior",
+      "note": "档位 medium（table）· placeholder:placeholder-0"
+     },
+     {
+      "field": "budget.shares",
+      "value": {
+       "verify_share": 0.2,
+       "bootstrap_share": 0.3
+      },
+      "source": "table"
+     },
+     {
+      "field": "draft.model",
+      "value": "heuristic",
+      "source": "table",
+      "note": "起草模型档案"
+     }
+    ],
+    "input": {
+     "title": "看看 svc.lab:8443 的接口返回什么",
+     "origin": {
+      "statement_ref": "$statement",
+      "materials": [
+       "$references"
+      ]
+     },
+     "goal": {
+      "statement": "看看 svc.lab:8443 的接口返回什么，写一份说明。",
+      "accept": "open"
+     },
+     "scope": [
+      {
+       "resource": "net",
+       "pattern": "svc.lab:8443",
+       "actions": [
+        "connect"
+       ],
+       "risk": "r2",
+       "from": {
+        "start": 3,
+        "end": 15,
+        "sentence": 1
+       }
+      },
+      {
+       "resource": "net",
+       "pattern": "old.lab:9000",
+       "actions": [
+        "connect"
+       ],
+       "risk": "r2",
+       "from": {
+        "start": 43,
+        "end": 55,
+        "sentence": 2,
+        "picked": true
+       }
+      },
+      {
+       "resource": "workspace",
+       "pattern": "",
+       "actions": [
+        "read",
+        "write"
+       ],
+       "risk": "r0"
+      }
+     ],
+     "budget": {
+      "usd_milli": 2000,
+      "wall_s": 1800,
+      "verify_share": 0.2,
+      "bootstrap_share": 0.3
+     },
+     "env": {
+      "base": "basic",
+      "baseline_ref": "basic@1"
+     },
+     "judges": []
+    },
+    "priors": "placeholder:placeholder-0",
+    "stated": [
+     {
+      "value": "svc.lab:8443",
+      "start": 3,
+      "end": 15,
+      "sentence": 1,
+      "span": "s1",
+      "aside": "",
+      "blocked": "",
+      "on": true
+     },
+     {
+      "value": "old.lab:9000",
+      "start": 43,
+      "end": 55,
+      "sentence": 2,
+      "span": "s2",
+      "aside": "quote",
+      "blocked": "",
+      "on": true
+     },
+     {
+      "value": "localhost:3000",
+      "start": 71,
+      "end": 85,
+      "sentence": 3,
+      "span": "s3",
+      "aside": "",
+      "blocked": "loopback",
+      "on": false
+     }
+    ],
+    "external": null,
+    "needs_ack": null,
+    "pid": "kt-5e3cb2891f39",
+    "nonce": "fixture-stated",
+    "text": "看看 svc.lab:8443 的接口返回什么，写一份说明。之前的日志里有“dial old.lab:9000 timeout”。这台电脑的 localhost:3000 上还有一份旧的。",
+    "spans": [
+     {
+      "id": "s1",
+      "kind": "addr",
+      "start": 3,
+      "end": 15,
+      "text": "svc.lab:8443"
+     },
+     {
+      "id": "s2",
+      "kind": "addr",
+      "start": 43,
+      "end": 55,
+      "text": "old.lab:9000"
+     },
+     {
+      "id": "s3",
+      "kind": "addr",
+      "start": 71,
+      "end": 85,
+      "text": "localhost:3000"
+     },
+     {
+      "id": "s4",
+      "kind": "sentence",
+      "start": 0,
+      "end": 30,
+      "text": "看看 svc.lab:8443 的接口返回什么，写一份说明。"
+     },
+     {
+      "id": "s5",
+      "kind": "sentence",
+      "start": 30,
+      "end": 65,
+      "text": "之前的日志里有“dial old.lab:9000 timeout”。"
+     },
+     {
+      "id": "s6",
+      "kind": "sentence",
+      "start": 65,
+      "end": 94,
+      "text": "这台电脑的 localhost:3000 上还有一份旧的。"
+     }
+    ],
+    "has_answer": false,
+    "draft": {
+     "title": "看看 svc.lab:8443 的接口返回什么",
+     "goal_sentence": [
+      "s4"
+     ],
+     "entries": [
+      {
+       "span": "s1",
+       "role": "entry"
+      },
+      {
+       "span": "s2",
+       "role": "entry"
+      },
+      {
+       "span": "s3",
+       "role": "entry"
+      }
+     ],
+     "deliverable": null,
+     "check": {
+      "form": "none"
+     },
+     "deadline": null,
+     "spend": null,
+     "tier_guess": null,
+     "materials": []
+    },
+    "model": "heuristic",
+    "zero_confirm": false,
+    "caps": {
+     "open_usd_milli": 20000,
+     "open_wall_s": 14400
+    },
+    "blobs": [
+     {
+      "name": "statement",
+      "media_type": "text/plain; charset=utf-8",
+      "text": "看看 svc.lab:8443 的接口返回什么，写一份说明。之前的日志里有“dial old.lab:9000 timeout”。这台电脑的 localhost:3000 上还有一份旧的。",
+      "hash": "596bbb10f2f17521f78ae9e80bb647eb596a43dd3a1349d83ebfc28b50b1b1ae",
+      "size": 172
+     },
+     {
+      "name": "references",
+      "media_type": "text/uri-list",
+      "text": "localhost:3000\n",
+      "hash": "96d94f42a74c97d19a83aad394efb7ed6261f1b133b56d688bcdff77364e20e5",
+      "size": 15
+     },
+     {
+      "name": "derivation",
+      "media_type": "application/vnd.paoding.kaiti-derivation+json",
+      "text": "{\"derivation\":[{\"field\":\"goal.statement\",\"source\":\"span\",\"spans\":[\"s4\"],\"value\":\"看看 svc.lab:8443 的接口返回什么，写一份说明。\"},{\"field\":\"title\",\"source\":\"model\",\"value\":\"看看 svc.lab:8443 的接口返回什么\"},{\"field\":\"goal.check\",\"note\":\"交付带证据，未经独立判定\",\"source\":\"table\",\"value\":\"开放道 · 不登记判据\"},{\"field\":\"scope[0].pattern\",\"note\":\"题面第 1 句：开题即可访问\",\"source\":\"span\",\"spans\":[\"s1\"],\"value\":\"svc.lab:8443\"},{\"field\":\"scope[0].risk\",\"note\":\"未命中风险表，按规格缺省 r2（只作记录）\",\"source\":\"table\",\"value\":\"r2\"},{\"field\":\"scope[1].pattern\",\"note\":\"题面第 2 句：开题即可访问；引号或引用行里的，你勾上了\",\"source\":\"human\",\"spans\":[\"s2\"],\"value\":\"old.lab:9000\"},{\"field\":\"scope[1].risk\",\"note\":\"未命中风险表，按规格缺省 r2（只作记录）\",\"source\":\"table\",\"value\":\"r2\"},{\"field\":\"scope.stated\",\"note\":\"题面第 3 句：那台电脑上的地址，这一版不能开题即批\",\"source\":\"span\",\"spans\":[\"s3\"],\"value\":\"localhost:3000\"},{\"field\":\"materials\",\"note\":\"没有进授权范围的地址：只当文字，不开通路\",\"source\":\"span\",\"spans\":[\"s3\"],\"value\":\"localhost:3000\"},{\"field\":\"scope[2]\",\"source\":\"table\",\"value\":\"workspace\"},{\"field\":\"budget.usd_milli\",\"note\":\"档位 medium（table）· placeholder:placeholder-0\",\"source\":\"prior\",\"value\":2000},{\"field\":\"budget.wall_s\",\"note\":\"档位 medium（table）· placeholder:placeholder-0\",\"source\":\"prior\",\"value\":1800},{\"field\":\"budget.shares\",\"source\":\"table\",\"value\":{\"bootstrap_share\":0.3,\"verify_share\":0.2}},{\"field\":\"draft.model\",\"note\":\"起草模型档案\",\"source\":\"table\",\"value\":\"heuristic\"}],\"eligible\":false,\"external\":null,\"input\":{\"budget\":{\"bootstrap_share\":0.3,\"usd_milli\":2000,\"verify_share\":0.2,\"wall_s\":1800},\"env\":{\"base\":\"basic\",\"baseline_ref\":\"basic@1\"},\"goal\":{\"accept\":\"open\",\"statement\":\"看看 svc.lab:8443 的接口返回什么，写一份说明。\"},\"judges\":[],\"origin\":{\"materials\":[\"$references\"],\"statement_ref\":\"$statement\"},\"scope\":[{\"actions\":[\"connect\"],\"from\":{\"end\":15,\"sentence\":1,\"start\":3},\"pattern\":\"svc.lab:8443\",\"resource\":\"net\",\"risk\":\"r2\"},{\"actions\":[\"connect\"],\"from\":{\"end\":55,\"picked\":true,\"sentence\":2,\"start\":43},\"pattern\":\"old.lab:9000\",\"resource\":\"net\",\"risk\":\"r2\"},{\"actions\":[\"read\",\"write\"],\"pattern\":\"\",\"resource\":\"workspace\",\"risk\":\"r0\"}],\"title\":\"看看 svc.lab:8443 的接口返回什么\"},\"lane\":\"open\",\"needs_ack\":null,\"notes\":[],\"pid\":\"kt-5e3cb2891f39\",\"priors\":\"placeholder:placeholder-0\",\"stated\":[{\"aside\":\"\",\"blocked\":\"\",\"end\":15,\"on\":true,\"sentence\":1,\"span\":\"s1\",\"start\":3,\"value\":\"svc.lab:8443\"},{\"aside\":\"quote\",\"blocked\":\"\",\"end\":55,\"on\":true,\"sentence\":2,\"span\":\"s2\",\"start\":43,\"value\":\"old.lab:9000\"},{\"aside\":\"\",\"blocked\":\"loopback\",\"end\":85,\"on\":false,\"sentence\":3,\"span\":\"s3\",\"start\":71,\"value\":\"localhost:3000\"}]}",
+      "hash": "ab91f9ed043adc22ac1b5a425b3f123180a74f7729403b853663002ebd60d61f",
+      "size": 2886
+     }
+    ],
+    "ops": [
+     {
+      "op": "register_artifact",
+      "body": {
+       "hash": "596bbb10f2f17521f78ae9e80bb647eb596a43dd3a1349d83ebfc28b50b1b1ae",
+       "size": 172,
+       "media_type": "text/plain; charset=utf-8",
+       "class": "input"
+      }
+     },
+     {
+      "op": "register_artifact",
+      "body": {
+       "hash": "96d94f42a74c97d19a83aad394efb7ed6261f1b133b56d688bcdff77364e20e5",
+       "size": 15,
+       "media_type": "text/uri-list",
+       "class": "input"
+      }
+     },
+     {
+      "op": "register_artifact",
+      "body": {
+       "hash": "ab91f9ed043adc22ac1b5a425b3f123180a74f7729403b853663002ebd60d61f",
+       "size": 2886,
+       "media_type": "application/vnd.paoding.kaiti-derivation+json",
+       "class": "input"
+      }
+     },
+     {
+      "op": "open_problem",
+      "body": {
+       "title": "看看 svc.lab:8443 的接口返回什么",
+       "origin": {
+        "statement_ref": "$0",
+        "materials": [
+         "$1"
+        ],
+        "draft": {
+         "record": "$2",
+         "lane": "open"
+        }
+       },
+       "goal": {
+        "statement": "看看 svc.lab:8443 的接口返回什么，写一份说明。",
+        "accept": "open"
+       },
+       "scope": [
+        {
+         "resource": "net",
+         "pattern": "svc.lab:8443",
+         "actions": [
+          "connect"
+         ],
+         "risk": "r2",
+         "from": {
+          "start": 3,
+          "end": 15,
+          "sentence": 1
+         }
+        },
+        {
+         "resource": "net",
+         "pattern": "old.lab:9000",
+         "actions": [
+          "connect"
+         ],
+         "risk": "r2",
+         "from": {
+          "start": 43,
+          "end": 55,
+          "sentence": 2,
+          "picked": true
+         }
+        },
+        {
+         "resource": "workspace",
+         "pattern": "",
+         "actions": [
+          "read",
+          "write"
+         ],
+         "risk": "r0"
+        }
+       ],
+       "budget": {
+        "usd_milli": 2000,
+        "wall_s": 1800,
+        "verify_share": 0.2,
+        "bootstrap_share": 0.3
+       },
+       "env": {
+        "base": "basic",
+        "baseline_ref": "basic@1"
+       },
+       "judges": []
+      }
+     }
+    ]
+   }
+  },
+  {
+   "name": "stated",
+   "stated": {
+    "svc.lab:8443": false,
+    "old.lab:9000": false
+   },
+   "out": {
+    "lane": "open",
+    "eligible": false,
+    "notes": [],
+    "derivation": [
+     {
+      "field": "goal.statement",
+      "value": "看看 svc.lab:8443 的接口返回什么，写一份说明。",
+      "source": "span",
+      "spans": [
+       "s4"
+      ]
+     },
+     {
+      "field": "title",
+      "value": "看看 svc.lab:8443 的接口返回什么",
+      "source": "model"
+     },
+     {
+      "field": "goal.check",
+      "value": "开放道 · 不登记判据",
+      "source": "table",
+      "note": "交付带证据，未经独立判定"
+     },
+     {
+      "field": "scope.stated",
+      "value": "svc.lab:8443",
+      "source": "human",
+      "spans": [
+       "s1"
+      ],
+      "note": "题面第 1 句：你去掉了"
+     },
+     {
+      "field": "scope.stated",
+      "value": "old.lab:9000",
+      "source": "human",
+      "spans": [
+       "s2"
+      ],
+      "note": "题面第 2 句：你去掉了"
+     },
+     {
+      "field": "scope.stated",
+      "value": "localhost:3000",
+      "source": "span",
+      "spans": [
+       "s3"
+      ],
+      "note": "题面第 3 句：那台电脑上的地址，这一版不能开题即批"
+     },
+     {
+      "field": "materials",
+      "value": "svc.lab:8443",
+      "source": "span",
+      "spans": [
+       "s1"
+      ],
+      "note": "没有进授权范围的地址：只当文字，不开通路"
+     },
+     {
+      "field": "materials",
+      "value": "old.lab:9000",
+      "source": "span",
+      "spans": [
+       "s2"
+      ],
+      "note": "没有进授权范围的地址：只当文字，不开通路"
+     },
+     {
+      "field": "materials",
+      "value": "localhost:3000",
+      "source": "span",
+      "spans": [
+       "s3"
+      ],
+      "note": "没有进授权范围的地址：只当文字，不开通路"
+     },
+     {
+      "field": "scope[0]",
+      "value": "workspace（不开任何出站）",
+      "source": "table",
+      "note": "开题零出站，执行时按需申请"
+     },
+     {
+      "field": "budget.usd_milli",
+      "value": 2000,
+      "source": "prior",
+      "note": "档位 medium（table）· placeholder:placeholder-0"
+     },
+     {
+      "field": "budget.wall_s",
+      "value": 1800,
+      "source": "prior",
+      "note": "档位 medium（table）· placeholder:placeholder-0"
+     },
+     {
+      "field": "budget.shares",
+      "value": {
+       "verify_share": 0.2,
+       "bootstrap_share": 0.3
+      },
+      "source": "table"
+     },
+     {
+      "field": "draft.model",
+      "value": "heuristic",
+      "source": "table",
+      "note": "起草模型档案"
+     }
+    ],
+    "input": {
+     "title": "看看 svc.lab:8443 的接口返回什么",
+     "origin": {
+      "statement_ref": "$statement",
+      "materials": [
+       "$references"
+      ]
+     },
+     "goal": {
+      "statement": "看看 svc.lab:8443 的接口返回什么，写一份说明。",
+      "accept": "open"
+     },
+     "scope": [
+      {
+       "resource": "workspace",
+       "pattern": "",
+       "actions": [
+        "read",
+        "write"
+       ],
+       "risk": "r0"
+      }
+     ],
+     "budget": {
+      "usd_milli": 2000,
+      "wall_s": 1800,
+      "verify_share": 0.2,
+      "bootstrap_share": 0.3
+     },
+     "env": {
+      "base": "basic",
+      "baseline_ref": "basic@1"
+     },
+     "judges": []
+    },
+    "priors": "placeholder:placeholder-0",
+    "stated": [
+     {
+      "value": "svc.lab:8443",
+      "start": 3,
+      "end": 15,
+      "sentence": 1,
+      "span": "s1",
+      "aside": "",
+      "blocked": "",
+      "on": false
+     },
+     {
+      "value": "old.lab:9000",
+      "start": 43,
+      "end": 55,
+      "sentence": 2,
+      "span": "s2",
+      "aside": "quote",
+      "blocked": "",
+      "on": false
+     },
+     {
+      "value": "localhost:3000",
+      "start": 71,
+      "end": 85,
+      "sentence": 3,
+      "span": "s3",
+      "aside": "",
+      "blocked": "loopback",
+      "on": false
+     }
+    ],
+    "external": null,
+    "needs_ack": null,
+    "pid": "kt-5e3cb2891f39",
+    "nonce": "fixture-stated",
+    "text": "看看 svc.lab:8443 的接口返回什么，写一份说明。之前的日志里有“dial old.lab:9000 timeout”。这台电脑的 localhost:3000 上还有一份旧的。",
+    "spans": [
+     {
+      "id": "s1",
+      "kind": "addr",
+      "start": 3,
+      "end": 15,
+      "text": "svc.lab:8443"
+     },
+     {
+      "id": "s2",
+      "kind": "addr",
+      "start": 43,
+      "end": 55,
+      "text": "old.lab:9000"
+     },
+     {
+      "id": "s3",
+      "kind": "addr",
+      "start": 71,
+      "end": 85,
+      "text": "localhost:3000"
+     },
+     {
+      "id": "s4",
+      "kind": "sentence",
+      "start": 0,
+      "end": 30,
+      "text": "看看 svc.lab:8443 的接口返回什么，写一份说明。"
+     },
+     {
+      "id": "s5",
+      "kind": "sentence",
+      "start": 30,
+      "end": 65,
+      "text": "之前的日志里有“dial old.lab:9000 timeout”。"
+     },
+     {
+      "id": "s6",
+      "kind": "sentence",
+      "start": 65,
+      "end": 94,
+      "text": "这台电脑的 localhost:3000 上还有一份旧的。"
+     }
+    ],
+    "has_answer": false,
+    "draft": {
+     "title": "看看 svc.lab:8443 的接口返回什么",
+     "goal_sentence": [
+      "s4"
+     ],
+     "entries": [
+      {
+       "span": "s1",
+       "role": "entry"
+      },
+      {
+       "span": "s2",
+       "role": "entry"
+      },
+      {
+       "span": "s3",
+       "role": "entry"
+      }
+     ],
+     "deliverable": null,
+     "check": {
+      "form": "none"
+     },
+     "deadline": null,
+     "spend": null,
+     "tier_guess": null,
+     "materials": []
+    },
+    "model": "heuristic",
+    "zero_confirm": false,
+    "caps": {
+     "open_usd_milli": 20000,
+     "open_wall_s": 14400
+    },
+    "blobs": [
+     {
+      "name": "statement",
+      "media_type": "text/plain; charset=utf-8",
+      "text": "看看 svc.lab:8443 的接口返回什么，写一份说明。之前的日志里有“dial old.lab:9000 timeout”。这台电脑的 localhost:3000 上还有一份旧的。",
+      "hash": "596bbb10f2f17521f78ae9e80bb647eb596a43dd3a1349d83ebfc28b50b1b1ae",
+      "size": 172
+     },
+     {
+      "name": "references",
+      "media_type": "text/uri-list",
+      "text": "svc.lab:8443\nold.lab:9000\nlocalhost:3000\n",
+      "hash": "38cf97929d3991f3e7e0b3130200822651cb23d367045c6f0980c6a053ed447a",
+      "size": 41
+     },
+     {
+      "name": "derivation",
+      "media_type": "application/vnd.paoding.kaiti-derivation+json",
+      "text": "{\"derivation\":[{\"field\":\"goal.statement\",\"source\":\"span\",\"spans\":[\"s4\"],\"value\":\"看看 svc.lab:8443 的接口返回什么，写一份说明。\"},{\"field\":\"title\",\"source\":\"model\",\"value\":\"看看 svc.lab:8443 的接口返回什么\"},{\"field\":\"goal.check\",\"note\":\"交付带证据，未经独立判定\",\"source\":\"table\",\"value\":\"开放道 · 不登记判据\"},{\"field\":\"scope.stated\",\"note\":\"题面第 1 句：你去掉了\",\"source\":\"human\",\"spans\":[\"s1\"],\"value\":\"svc.lab:8443\"},{\"field\":\"scope.stated\",\"note\":\"题面第 2 句：你去掉了\",\"source\":\"human\",\"spans\":[\"s2\"],\"value\":\"old.lab:9000\"},{\"field\":\"scope.stated\",\"note\":\"题面第 3 句：那台电脑上的地址，这一版不能开题即批\",\"source\":\"span\",\"spans\":[\"s3\"],\"value\":\"localhost:3000\"},{\"field\":\"materials\",\"note\":\"没有进授权范围的地址：只当文字，不开通路\",\"source\":\"span\",\"spans\":[\"s1\"],\"value\":\"svc.lab:8443\"},{\"field\":\"materials\",\"note\":\"没有进授权范围的地址：只当文字，不开通路\",\"source\":\"span\",\"spans\":[\"s2\"],\"value\":\"old.lab:9000\"},{\"field\":\"materials\",\"note\":\"没有进授权范围的地址：只当文字，不开通路\",\"source\":\"span\",\"spans\":[\"s3\"],\"value\":\"localhost:3000\"},{\"field\":\"scope[0]\",\"note\":\"开题零出站，执行时按需申请\",\"source\":\"table\",\"value\":\"workspace（不开任何出站）\"},{\"field\":\"budget.usd_milli\",\"note\":\"档位 medium（table）· placeholder:placeholder-0\",\"source\":\"prior\",\"value\":2000},{\"field\":\"budget.wall_s\",\"note\":\"档位 medium（table）· placeholder:placeholder-0\",\"source\":\"prior\",\"value\":1800},{\"field\":\"budget.shares\",\"source\":\"table\",\"value\":{\"bootstrap_share\":0.3,\"verify_share\":0.2}},{\"field\":\"draft.model\",\"note\":\"起草模型档案\",\"source\":\"table\",\"value\":\"heuristic\"}],\"eligible\":false,\"external\":null,\"input\":{\"budget\":{\"bootstrap_share\":0.3,\"usd_milli\":2000,\"verify_share\":0.2,\"wall_s\":1800},\"env\":{\"base\":\"basic\",\"baseline_ref\":\"basic@1\"},\"goal\":{\"accept\":\"open\",\"statement\":\"看看 svc.lab:8443 的接口返回什么，写一份说明。\"},\"judges\":[],\"origin\":{\"materials\":[\"$references\"],\"statement_ref\":\"$statement\"},\"scope\":[{\"actions\":[\"read\",\"write\"],\"pattern\":\"\",\"resource\":\"workspace\",\"risk\":\"r0\"}],\"title\":\"看看 svc.lab:8443 的接口返回什么\"},\"lane\":\"open\",\"needs_ack\":null,\"notes\":[],\"pid\":\"kt-5e3cb2891f39\",\"priors\":\"placeholder:placeholder-0\",\"stated\":[{\"aside\":\"\",\"blocked\":\"\",\"end\":15,\"on\":false,\"sentence\":1,\"span\":\"s1\",\"start\":3,\"value\":\"svc.lab:8443\"},{\"aside\":\"quote\",\"blocked\":\"\",\"end\":55,\"on\":false,\"sentence\":2,\"span\":\"s2\",\"start\":43,\"value\":\"old.lab:9000\"},{\"aside\":\"\",\"blocked\":\"loopback\",\"end\":85,\"on\":false,\"sentence\":3,\"span\":\"s3\",\"start\":71,\"value\":\"localhost:3000\"}]}",
+      "hash": "ec4163a8daf5e6bb81c509e6adaf04c70099ed1283dcd45b46a03c3fae0b9081",
+      "size": 2693
+     }
+    ],
+    "ops": [
+     {
+      "op": "register_artifact",
+      "body": {
+       "hash": "596bbb10f2f17521f78ae9e80bb647eb596a43dd3a1349d83ebfc28b50b1b1ae",
+       "size": 172,
+       "media_type": "text/plain; charset=utf-8",
+       "class": "input"
+      }
+     },
+     {
+      "op": "register_artifact",
+      "body": {
+       "hash": "38cf97929d3991f3e7e0b3130200822651cb23d367045c6f0980c6a053ed447a",
+       "size": 41,
+       "media_type": "text/uri-list",
+       "class": "input"
+      }
+     },
+     {
+      "op": "register_artifact",
+      "body": {
+       "hash": "ec4163a8daf5e6bb81c509e6adaf04c70099ed1283dcd45b46a03c3fae0b9081",
+       "size": 2693,
+       "media_type": "application/vnd.paoding.kaiti-derivation+json",
+       "class": "input"
+      }
+     },
+     {
+      "op": "open_problem",
+      "body": {
+       "title": "看看 svc.lab:8443 的接口返回什么",
+       "origin": {
+        "statement_ref": "$0",
+        "materials": [
+         "$1"
+        ],
+        "draft": {
+         "record": "$2",
+         "lane": "open"
+        }
+       },
+       "goal": {
+        "statement": "看看 svc.lab:8443 的接口返回什么，写一份说明。",
+        "accept": "open"
+       },
+       "scope": [
+        {
+         "resource": "workspace",
+         "pattern": "",
+         "actions": [
+          "read",
+          "write"
+         ],
+         "risk": "r0"
+        }
+       ],
+       "budget": {
+        "usd_milli": 2000,
+        "wall_s": 1800,
+        "verify_share": 0.2,
+        "bootstrap_share": 0.3
+       },
+       "env": {
+        "base": "basic",
+        "baseline_ref": "basic@1"
+       },
+       "judges": []
       }
      }
     ]
