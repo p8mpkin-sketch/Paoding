@@ -75,6 +75,15 @@ def still_failed(stops: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [s for s in latest.values() if s["result"] == "failed"]
 
 
+def left_waiting(stops: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """试火台去停过的题里，最后一次核的结果是「交付后等人」的：不再跑、不再花钱，但还开在实例上，要人去关。"""
+    latest: dict[tuple[str, str], dict[str, Any]] = {}
+    for s in stops:
+        if s.get("pid"):
+            latest[(str(s.get("instance")), str(s["pid"]))] = s
+    return [s for s in latest.values() if s["result"] != "failed" and s.get("ended") == "delivered_waiting"]
+
+
 def noise_floor(d: int) -> int:
     """噪声底（cz 2026-11-27 定）：2 倍的不一致题次数的平方根，向上取整，最小为 1。"""
     return max(1, math.ceil(2 * math.sqrt(d) - 1e-9))
@@ -504,6 +513,10 @@ def build(batch_dir: Path, questions_path: Path) -> dict[str, Any]:
             "到时限、试火台没关掉、由实例的墙钟关掉的题次数": sum(
                 s["why"] == "watchdog" and s["result"] == "stopped" and s.get("refused") is not None for s in stops
             ),
+            "交付后在实例上等人的题（不再花钱；实例闲置满期限才关，要清掉就到实例上确认关题）": [
+                f"{s['key']}（实例 {s['instance']}，题号 {s['pid']}）" for s in left_waiting(stops)
+            ]
+            or "无",
             "停失败的题次（可能还在跑，要人去实例上手工停；花费是提交关题那一刻读到的数，只是下限）": [
                 f"{s['key']}（实例 {s['instance']}，题号 {s['pid']}）："
                 + STOP_FAILED_ZH.get(str(s.get("failure")), "停失败")

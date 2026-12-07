@@ -34,8 +34,9 @@
 
 **到时停题。** 题次到了时限，试火台把实例上的那道题停掉，两道闸：试火台以人的令牌提交一条关题（`close_problem`，
 理由 `shihuotai:watchdog`），实例看到题已关就叫停在途的会话；开题时写给实例的墙钟（`wall_for`）兜底，人关不掉的
-题（四顾清单非空）由实例的哮天犬到墙钟关。核实停住（事件里有关题，并且不再有在途的租约）一直等到墙钟再加
-`STOP_WAIT_S`；关题被拒不算停失败。试火中止时（总上限、整条臂不符、人按了中止）立刻去停每个正在跑的题次，不等
+题（四顾清单非空）由实例的哮天犬到墙钟关。停住有两种：题关了、没有在途的租约；或者题已经交付、没有在途的会话、
+在实例上等人（这种要人去关，屏幕与汇总报出来）。核实一直等到墙钟再加 `STOP_WAIT_S`；关题被拒不算停失败。
+试火中止时（总上限、整条臂不符、人按了中止）立刻去停每个正在跑的题次，不等
 墙钟。时限到之前见到交付的收，到了还没见到的记「看门狗」、不收回答。停不住的三种记「停失败」：试火台不中止，
 题次照样记「看门狗」，花费标成下限（`cost_is_floor`），屏幕与汇总各报一行请人手工停；接着跑之前先把它们再核一遍，
 仍停不住就不开新的题次。实例的单题墙钟硬顶比要的墙钟低，开第一道题就照实例的原话拒绝，不截短墙钟。每一次停都
@@ -87,11 +88,15 @@ YUANXING_KEYS = ("image", "upstream", "key_env")  # 原形臂的设置里必填�
 POLL_S = 5.0
 STOP_WAIT_S = 60.0  # 提交关题之后核实停住，最多等这么久：实例自己收尾至多 30 秒，留一倍余量
 STOP_POLL_S = 1.0
+# 「交付后等人」要稳住这么久才算：交付之后、没有在途的会话，并且这段时间里实例没有再派会话
+STOP_SETTLE_S = 5.0
 STOP_HTTP_S = 30.0  # 停题时对实例的每一次调用等多久算不应答
 # 开题时写给实例的墙钟（`budget.wall_s`）只做兜底：试火台自己的时限到了先停；试火台停不住的（例如开放道上扩过权、
 # 四顾清单非空，人关题要逐条确认），实例的哮天犬到墙钟终止在途会话并关题，不受四顾确认的约束。墙钟不能抢在
 # 试火台前头：哮天犬在墙钟用到 INSTANCE_SOFT_LINE 时就叫会话收尾交付，所以墙钟取「时限加余量」除以这个比例
-INSTANCE_SOFT_LINE = 0.9  # 实例哮天犬的软线（watchdog/dog.py 的 SOFT_LINE）；量具不 import 组件，这里抄一个数
+# 实例哮天犬的软线（watchdog/dog.py 的 SOFT_LINE）。量具不 import 组件，这里抄一个数；两处一改就红的是
+# tests/integration/test_shihuotai_stop.py 的 test_the_soft_line_copied_here_is_the_instance_watchdog_s
+INSTANCE_SOFT_LINE = 0.9
 WALL_MARGIN_S = 120.0  # 实例开题计时早于试火台开始等，再加轮询的间隔：给墙钟留的余量
 ABORT_WHYS = ("total-cap", "abort", "interrupt")  # 试火中止时去停在途题次的三种理由
 DEFAULT_WATCHDOG_S = 3600.0
@@ -296,6 +301,7 @@ def stop(
     to_wall: bool = False,
     wait_s: float | None = None,
     poll_s: float | None = None,
+    settle_s: float | None = None,
 ) -> dict[str, Any]:
     """把实例上的一道题停掉，分两步：提交关题，核实停住。回这一次停的经过（写进题次记录的 `stop` 一栏）。
 
@@ -304,13 +310,18 @@ def stop(
     `wait_s`：试火台关不掉的题（四顾清单非空），实例的哮天犬到墙钟会关。试火中止时不等墙钟，立刻停不住的记
     停失败并写明实例的墙钟最晚什么时候关它，接着跑之前再核一遍（`Runner.recheck`）。
 
-    `result`：stopped 停住了；not_needed 去停的时候它已经关了、也没有在途的租约；failed 停失败，`failure` 是哪一种
+    停住有两种，`ended` 写明是哪一种：closed 题关了，没有在途的租约；delivered_waiting 题没关，但已经交付、没有
+    在途的会话，在实例上等人（开放道交付之后等人的时间不算墙钟，实例不会再关它，要等闲置期满或者人去关）。后一种
+    要稳住 `settle_s` 才算。两种都不再花钱，都不算停失败。
+
+    `result`：stopped 停住了；not_needed 去停的时候它已经停住了（两种之一）；failed 停失败，`failure` 是哪一种
     （unreachable 实例不应答或回的不对、refused 关题被拒而实例到最后也没关、still_running 关了但仍有在途的租约，
     或者没被拒、事件里却一直没有关题），`detail` 是原话。`closed_by` 是谁关的、理由、什么时候（取关题那条事件）。
     `late_delivery`：关题之前事件里落了交付（关题之后实例拒收交付，拒收不进事件，这一栏量不到）。
     这个函数自己不抛：停不停得住都要有一份经过。"""
     wait_s = STOP_WAIT_S if wait_s is None else wait_s
     poll_s = STOP_POLL_S if poll_s is None else poll_s
+    settle_s = STOP_SETTLE_S if settle_s is None else settle_s
     began = time.monotonic()
     out: dict[str, Any] = {
         "asked": _iso(time.time()),
@@ -323,11 +334,27 @@ def stop(
         "refused": None,
         "closed_by": None,
         "wall_at": None,
+        "ended": None,
     }
 
     def end(result: str, failure: str | None = None, detail: str = "") -> dict[str, Any]:
         out.update(result=result, failure=failure, detail=detail, seconds=round(time.monotonic() - began, 1))
         return out
+
+    idle_since: list[float] = []  # 看到「交付了、没关、没有在途的会话」的起点；中间一断就重来
+
+    def settled(closed: bool, left: list[str]) -> str | None:
+        """停住了没有：回 closed、delivered_waiting，或 None。"""
+        if left:
+            idle_since.clear()
+            return None
+        if closed:
+            return "closed"
+        if not out["late_delivery"]:
+            return None
+        if not idle_since:
+            idle_since.append(time.monotonic())
+        return "delivered_waiting" if time.monotonic() - idle_since[0] >= settle_s else None
 
     def look() -> tuple[bool, list[str], float | None]:
         events = events_of(inst, pid, STOP_HTTP_S)
@@ -348,6 +375,7 @@ def stop(
     try:
         closed, left, backstop = look()
         if closed and not left:
+            out["ended"] = "closed"
             return end("not_needed")
         if not closed:
             body = {"reason": f"shihuotai:{why}"}
@@ -360,7 +388,9 @@ def stop(
             deadline = max(deadline, time.monotonic() + (backstop - time.time()) + wait_s)
         while True:
             closed, left, backstop = look()
-            if closed and not left:
+            how = settled(closed, left)
+            if how is not None:
+                out["ended"] = how
                 return end("stopped")
             if time.monotonic() >= deadline:
                 waited = round(time.monotonic() - began)
@@ -736,6 +766,7 @@ class Runner:
                 "refused": None,
                 "closed_by": None,
                 "wall_at": None,
+                "ended": "process_ended",
                 "cost_is_floor": False,
             }
             self._stopped(job, rec["task"], "原形适配", att.stop)
@@ -874,7 +905,14 @@ def stops_line(stops: list[dict[str, Any]]) -> str:
     due = sum(s["why"] == "watchdog" for s in stops)
     halted = sum(s["why"] in ABORT_WHYS for s in stops)
     failed = huizong.still_failed(stops)
+    waiting = huizong.left_waiting(stops)
     line = f"到时限去停的题次 {due} 个，试火中止时去停的在途题次 {halted} 个，停失败 {len(failed)} 个"
+    if waiting:
+        where = "；".join(f"{s['key']}（实例 {s['instance']}，题号 {s['pid']}）" for s in waiting)
+        line += (
+            f"。交付后在实例上等人的题 {len(waiting)} 道（不再跑、不再花钱，实例不会自己关，闲置满期限才关；"
+            f"要清掉就到实例上确认关题）：{where}"
+        )
     if failed:
         where = "；".join(f"{s['key']}（实例 {s['instance']}，题号 {s['pid']}）" for s in failed)
         line += f"：{where}。停失败的题可能还在跑，请手工停；它们的花费是提交关题那一刻读到的数，只是下限"

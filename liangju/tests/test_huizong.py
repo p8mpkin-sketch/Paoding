@@ -216,10 +216,15 @@ def test_stops_are_counted_and_failed_ones_are_named_without_the_raw_words(tmp_p
             # 中止时停失败、接着跑之前核到它已经停了：最后一次核的是停住，不再算停失败
             {**row, "key": "B2/q2/1", "pid": "t-e", "why": "interrupt", "result": "failed", "failure": "refused"},
             {**row, "key": "B2/q2/1", "pid": "t-e", "why": "recheck", "result": "not_needed", "failure": None},
+            # 被拒、随后交付、在实例上等人：停住了，不算停失败，要人去关
+            {**row, "key": "B/q2/1", "pid": "t-f", "why": "watchdog", "result": "stopped", "failure": None}
+            | {"ended": "delivered_waiting"},
         ],
     )
     check = huizong.build(bdir, qpath)["量具自检"]
-    assert check["到时限去停的题次数"] == 3 and check["试火中止时去停的在途题次数"] == 2
+    assert check["到时限去停的题次数"] == 4 and check["试火中止时去停的在途题次数"] == 2
+    (waiting,) = next(v for k, v in check.items() if k.startswith("交付后在实例上等人的题"))
+    assert waiting == "B/q2/1（实例 http://127.0.0.1:8200，题号 t-f）"
     assert check["到时限、试火台没关掉、由实例的墙钟关掉的题次数"] == 1
     (failed,) = next(v for k, v in check.items() if k.startswith("停失败的题次"))
     assert failed == "B2/q1/1（实例 http://127.0.0.1:8200，题号 t-b）：关题被拒"

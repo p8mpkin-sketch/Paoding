@@ -391,6 +391,51 @@ def test_a_close_the_instance_refuses_is_followed_until_the_instance_closes_it_a
     assert [(r["why"], r["result"], r["refused"] is not None) for r in rows] == [("watchdog", "stopped", True)]
 
 
+def test_a_run_that_delivers_after_a_refused_close_and_waits_for_people_counts_as_stopped(
+    tmp_path, inst, monkeypatch, capsys
+):
+    """关题被拒，会话随后交付、租约释放，题在实例上等人：不再跑、不再花钱，算停住（交付后等人），不算停失败，
+    不打印「还在花钱」；回答照样不收，花费是确数。汇总与屏幕上报出这道题，要人去关。"""
+    monkeypatch.setattr(shihuotai, "STOP_SETTLE_S", 0.1)
+    stuck = shihuotai.pid_of("B", shihuotai.Job("B2", "q1", 2))
+    fake = inst(on_close="refuse", wall_close=False)
+    fake.deliver = lambda pid: pid != stuck or fake.refusals > 0  # 被拒之后才交付
+    bdir, qfile, cfg = register(tmp_path, n=1)
+    assert shihuotai.run(args(bdir, qfile, cfg, instance=fake.spec, watchdog_s="0.3")) == 0
+    a = next(x for x in tici.load_all(bdir) if (x.arm, x.rep) == ("B2", 2))
+    assert a.status == "watchdog" and a.answer is None and stuck not in fake.closed
+    st = a.stop
+    assert (st["result"], st["ended"], st["failure"], st["cost_is_floor"]) == (
+        "stopped",
+        "delivered_waiting",
+        None,
+        False,
+    )
+    assert st["late_delivery"] is True and "四顾清单非空" in st["refused"] and st["closed_by"] is None
+    out = capsys.readouterr()
+    assert "停失败" not in out.err and "还在花钱" not in out.err and "停失败 0 个" in out.out
+    assert "交付后在实例上等人的题 1 道" in out.out and stuck in out.out
+    stops = read_json(bdir / "stops.json")
+    assert huizong.still_failed(stops) == [] and [x["pid"] for x in huizong.left_waiting(stops)] == [stuck]
+
+
+def test_a_batch_whose_last_stop_ended_waiting_for_people_is_not_held_back(tmp_path, inst, monkeypatch):
+    """中止时去停的题被拒、随后交付等人：接着跑不被挡，也不再去停它一遍。"""
+    monkeypatch.setattr(shihuotai, "STOP_SETTLE_S", 0.1)
+    slow = shihuotai.pid_of("B", shihuotai.Job("B2", "q1", 1))
+    fake = inst(on_close="refuse", wall_close=False)
+    fake.deliver = lambda pid: pid != slow or fake.refusals > 0
+    bdir, qfile, cfg = register(tmp_path, n=1, parallel=2)
+    with pytest.raises(Refused, match="总上限"):
+        shihuotai.run(args(bdir, qfile, cfg, instance=fake.spec, total_usd="0.002", watchdog_s="30"))
+    (row,) = [r for r in read_json(bdir / "stops.json") if r["pid"] == slow]
+    assert (row["why"], row["result"], row["ended"]) == ("total-cap", "stopped", "delivered_waiting")
+    refused = fake.refusals
+    assert shihuotai.run(args(bdir, qfile, cfg, instance=fake.spec, watchdog_s="30")) == 0
+    assert fake.refusals == refused  # 没有再去停它
+    assert len(tici.load_all(bdir)) == 4 and slow + "-s1" in fake.opened
+
+
 def test_an_instance_whose_wall_cap_is_too_low_is_refused_at_the_first_problem(tmp_path, inst):
     """实例的单题墙钟硬顶比试火台要的墙钟低：开第一道题就拒，留着实例的原话，不截短墙钟，也不跑到一半才失败。"""
     fake = inst(wall_cap=30)
