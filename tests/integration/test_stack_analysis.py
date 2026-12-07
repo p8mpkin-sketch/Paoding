@@ -118,6 +118,7 @@ def test_an_analysis_instance_runs_an_analysis_through_its_first_two_confirmatio
         assert prof["locks"] == [{"slot": "H1", "dossier": "002"}]
         assert (prof["parallel"], prof["own_repo"], prof["question_led"]) == (4, "", True)
         assert (prof["run_limit_s"], prof["wall_lines"]) == (None, False)  # 缺省不设总时限、开关关着
+        assert prof["budget_lines"] is False  # 预算的回退开关缺省关：预算只认一本账
         assert {b["model"] for b in s.upstream.reply.requests} == {"claude-sonnet-5-5"}
         # 工作区导出给界面的读端点
         exported = s.cfg.home / "analyses" / "pa1"
@@ -162,6 +163,7 @@ def test_the_analysis_section_is_validated():
     cfg = analysis_config({"run_limit_s": 5400, "wall_lines": True})
     assert (cfg["run_limit_s"], cfg["wall_lines"]) == (5400, True)
     assert (analysis_config(None)["run_limit_s"], analysis_config(None)["wall_lines"]) == (None, False)
+    assert analysis_config(None)["budget_lines"] is False and analysis_config({"budget_lines": True})["budget_lines"]
     for bad in (
         {"enabeld": True},
         {"enabled": "yes"},
@@ -180,6 +182,7 @@ def test_the_analysis_section_is_validated():
         {"run_limit_s": True},
         {"run_limit_s": "1h"},
         {"wall_lines": "yes"},
+        {"budget_lines": 1},
         [],
     ):
         with pytest.raises(ValueError):
