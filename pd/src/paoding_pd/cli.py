@@ -68,6 +68,8 @@ class Local:
         home.mkdir(parents=True, exist_ok=True)
         self.home, self.actor, self.judges, self.token_file = home, actor, judges or default_judges(), token_file
         self.graph = self._open()
+        self.via: str | None = None  # 这次有写交给了运行中的全栈：它的地址
+        self.via_as: set[str] = set()  # 那些写在事件上的身份（全栈的人的令牌的那个人）
         self.blobs = BlobStore(home / "blobs")
 
     def _open(self) -> GraphService:
@@ -92,8 +94,13 @@ class Local:
                     return self.graph.submit(HUMAN_TOKEN, pid, idem, ops)
             url = live.address(self.home)
             if url:
+                head = self.graph.head()
                 out = self._via(url, pid, idem, ops)
                 self._catch_up()  # 全栈写下的事件读回来：调用方接着用 graph.state 报结果
+                self.via = url
+                self.via_as |= {
+                    e["actor"]["id"] for e in self.graph.events(after=head) if e["actor"]["kind"] == "human"
+                }
                 return out
             if time.monotonic() >= end:  # 锁被占着，却找不到活着的全栈：不写
                 raise SystemExit(f"[证据] 数据目录 {self.home} 的写者锁被占着，找不到运行中的全栈的地址：没有写")
@@ -733,6 +740,15 @@ def main(
     if a.cmd == "repin":
         return cmd_repin(_remote(a), a, w)
     local = Local(Path(a.home), {"kind": "human", "id": a.actor}, judges, a.token_file)
+    code = _dispatch(local, a, w, read, model)
+    if local.via:  # 写是运行中的全栈做的：告诉用的人，事件上的身份是它的那一个人，不一定是 --actor
+        who = f"：事件上的身份是它的那一个人（{'、'.join(sorted(local.via_as))}）" if local.via_as else ""
+        but = f"，不是 --actor 给的 {a.actor}" if local.via_as and a.actor not in local.via_as else ""
+        w(f"[证据] 这次写交给了运行中的全栈（{local.via}）{who}{but}\n")
+    return code
+
+
+def _dispatch(local: Local, a, w, read, model) -> int:
     if a.cmd == "problem":
         return cmd_open(local, a, w)
     if a.cmd == "kaiti":

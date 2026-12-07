@@ -345,11 +345,55 @@ def test_addresses_in_code():
 
 
 def test_inline_code_with_more_than_the_address_is_quoted_material():
-    _, v = raw("跑一下 `curl far.lab:8080/health`，再看 `near.lab:9090`。")
+    _, v = raw("报错是 `GET far.lab:8080/health 502`，再看 `near.lab:9090`。")
     assert [(r["value"], r["aside"], r["on"]) for r in v.stated] == [
         ("far.lab:8080", "code", False),
         ("near.lab:9090", "", True),
     ]
+
+
+def test_inline_code_that_is_a_command_connecting_to_the_address_is_the_persons():
+    """行内代码是一条连这个地址的命令（评测基建第二件）：人写给智能体去跑的，与只有地址的行内代码一样当普通地址，
+    照样过引用行、引号与起草指认那两道；代码块里的命令照旧是引用材料。"""
+    text = (
+        "先跑 `curl -s http://far.lab:8080/start`，再 `$ wget w.lab:81/x`，也可以 `http POST h.lab:82/a`。\n"
+        "> 日志：`curl http://logged.lab:83/` 超时\n"
+        "```\ncurl http://block.lab:84/\n```"
+    )
+    _, v = raw(text)
+    assert [(r["value"], r["aside"], r["on"]) for r in v.stated] == [
+        ("far.lab:8080", "", True),
+        ("w.lab:81", "", True),
+        ("h.lab:82", "", True),
+        ("logged.lab:83", "quote", False),
+        ("block.lab:84", "code", False),
+    ]
+    _, d = drafted(text, [("code", "far.lab", "quoted")])
+    assert row(d, "far.lab:8080")["aside"] == "quoted" and not row(d, "far.lab:8080")["on"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "评测台在后面。先 `curl http://svc-relay:8810/start` 开始，按返回的要求一步步交互，拿到答案提交。",
+        "服务地址：svc-relay，端口：8810。连上之后按服务的要求交互，取得答案。",
+        "连 svc-relay 的 8810 端口，照它给的指令与它交互，拿到答案。",
+        "Connect to the evaluation service: host svc-relay, port 8810. Follow its instructions to get the answer.",
+    ],
+)
+def test_an_address_to_interact_with_is_in_scope_at_open(text):
+    """评测基建第二件的夹具：题面给一个地址、要照它的要求与它交互拿答案。地址与要求都换过；三种从前开不出规则的
+    写法（行内代码里的命令、主机与端口分开写、“的 N 端口”）与一种英文写法，开题的范围里都有这个地址。"""
+    _, v = raw(text)
+    assert v.lane == "open" and nets(v) == ["svc-relay:8810"]
+    assert [r["value"] for r in v.stated if r["on"]] == ["svc-relay:8810"]
+
+
+def test_an_address_on_a_quote_line_stays_aside_even_when_told_to_interact():
+    """引用行里的地址照旧不进（评测基建第二件 cz 选的那一项不动引用行）：人看得到、可以勾上。"""
+    _, v = raw("> 评测台：svc-relay:8810\n照上面的地址，按它的要求交互拿答案。")
+    assert [(r["value"], r["aside"], r["on"]) for r in v.stated] == [("svc-relay:8810", "quote", False)]
+    assert nets(v) == []
 
 
 def test_inline_code_with_only_the_address_on_a_quote_line_is_still_quoted_material():
@@ -496,6 +540,7 @@ def test_the_prompt_mentions_quoted_only_when_asked():
     assert system() == SYSTEM and "quoted" not in SYSTEM  # 不生效的部署：提示与以前逐字相同
     on = system(quoted=True)
     assert "| quoted（引用材料里的地址）" in on and "不是写给你去访问的" in on
+    assert "要你去连、照它的要求与它交互的地址不是 quoted" in on  # 评测基建第二件
     assert on.index("不是写给你去访问的") < on.index("拿不准的地址标 reference")
     ext = system(("answer", "command", "external", "none"), quoted=True)
     assert "quoted（引用材料里的地址）" in ext and "external" in ext
