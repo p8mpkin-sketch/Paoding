@@ -179,7 +179,9 @@ def test_a_hint_reaches_the_session_in_flight_and_a_follow_up_starts_a_new_round
         assert until(sleeping, 120), "会话的第一条命令两分钟内没有开始"
         code, said = run_pd(home, "--pid", pid, "hint", "add", "先看 README")
         assert code == 0, said
-        hid = said.split("已加 ", 1)[1].strip()
+        hid = said.split("已加 ", 1)[1].split("\n", 1)[0]
+        via = f"[证据] 这次写交给了运行中的全栈（{url}）：事件上的身份是它的那一个人（human），不是 --actor 给的 cz"
+        assert said.endswith(via + "\n"), said  # 输出说清楚身份与 --actor 不同
         assert hid in s.graph.state["hints"]  # 运行中的图服务当场就有，不用重启
 
         assert until(lambda: delivered(1), 180), call(url, f"/v1/problems/{pid}/status").get("run")
