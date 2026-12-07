@@ -4,6 +4,8 @@
 
 本文按 main `d193448`（#219 full 镜像登记与摘要已合入）加上三份待合的合并请求写：#218（`pd kaiti --statement-grants`）、#220（求解会话的模型路由）、#221（文件工具只给 Read、Edit；叠在 #225、#226 上，合的次序 #225 → #226 → #221）。哪一条要等哪一份合入，逐处注明；写着 #219 的那几处已经在 main 上。设计在 [17-exec-model.md](./17-exec-model.md)（下称 17），体质一侧的变更在 [tizhi-006](./tizhi-006-run-to-completion.md)（下称 006）。
 
+组装配置样例与切换、回滚的运行手册在 [`scripts/trial/compare.yaml`](../../../scripts/trial/compare.yaml) 与 [`scripts/trial/compare.md`](../../../scripts/trial/compare.md)（2026-12-07 加）。
+
 ## 0. 起跑前逐条看
 
 1. 专用实例：单独的数据目录、单独的口，组装配置照 §1.2 写好，`stall_s` 改成 600（§4.1）。
