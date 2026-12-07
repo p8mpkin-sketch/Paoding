@@ -867,6 +867,9 @@ def export(eng: Engine) -> None:
                     "call_cap": eng.cfg.limits.call_cap,
                     "tail_calls": eng.cfg.limits.tail_calls,
                     "parts_per_file": eng.cfg.limits.parts_per_file,
+                    # 墙钟进引擎的两样照实记（15 第 8.3 节）：回退开关开没开、看门狗的总时限（没设记 None）
+                    "wall_lines": eng.cfg.limits.wall_lines,
+                    "run_limit_s": eng.cfg.limits.run_limit_s,
                 },
                 # 引擎自己数得出的几样。all_answered 只数条数；answered_mechanism 按 cz 2026-11-26 定的判法：
                 # 每问最后的层次（审读为主，引到定义的结论少于 2 条时降一档）都是「答到了做法本身」才算真。
