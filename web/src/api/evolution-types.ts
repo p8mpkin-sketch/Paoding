@@ -81,3 +81,25 @@ export type Evolution = {
   holdout: EvoHoldout[];
   as_of: number;
 };
+
+/** GET /v1/evolution/records/{档号}：试火记录原件（留在跑试火的电脑上，异议 2 甲）的摘要。核过集成记录里记的哈希才有 record。 */
+export type EvoTrialState = "ok" | "no_trial" | "not_configured" | "missing" | "mismatch" | "unreadable";
+export type EvoTrialRecord = {
+  v: 1;
+  dossier: string;
+  state: EvoTrialState;
+  detail?: string;
+  record?: {
+    purpose: string | null;
+    status: string | null;
+    plan_hash: string | null;
+    bench: string | null;
+    questions: { set?: string; digest?: string } | null;
+    judge: { model: string | null; version: string | null };
+    cost: { total_usd_milli: number; [k: string]: unknown } | null;
+    reuse: number;
+    note?: string;
+    arms: { arm: string; model: string | null; version: string | null; digest: string | null; attempts: number; passed: number; cost_usd_milli: number }[];
+    items: { arm: string; q: string; run: number; passed: boolean; cost_usd_milli: number }[];
+  };
+};

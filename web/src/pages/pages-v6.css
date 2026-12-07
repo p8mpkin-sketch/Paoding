@@ -146,6 +146,10 @@
 .ev-mark.bad { border-color: var(--zhu-line); color: var(--zhu-ink); background: var(--zhu-soft); }
 .ev-mark.ok { border-color: var(--qing); color: var(--qing); background: var(--qing-soft); }
 .ev-legend h4 + dl + h4 { margin-top: 12px; }
+.ev-original { margin-top: 6px; }
+.ev-items summary { cursor: pointer; font-size: var(--fs-sm); color: var(--ink-2); margin: 4px 0; }
+.ev-items td.ev-pass { color: var(--qing); }
+.ev-items td.ev-fail { color: var(--ink-3); }
 tr.ev-revert td { color: var(--ink-2); }
 .ev-rev { margin: 4px 0 0; padding-left: 18px; font-size: var(--fs-sm); color: var(--ink-2); }
 .ev-legend { min-width: 0; }

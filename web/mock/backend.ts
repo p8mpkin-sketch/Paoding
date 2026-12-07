@@ -18,7 +18,7 @@ import type { Backoff } from "../src/api/run-types";
 import { activityDemo, demoScript, reviewActivityDemo, staticScripts, type Script } from "./scenario";
 import { kaitiDraft, kaitiExtract, platformRoute } from "./kaiti";
 import { analysesMock } from "./analyses";
-import { evolutionDoc } from "./evolution";
+import { evolutionDoc, trialRecord } from "./evolution";
 
 export const sha256 = (data: string | Uint8Array): string => createHash("sha256").update(data).digest("hex");
 
@@ -1269,6 +1269,12 @@ export function createMock(opts: { autoplayMs?: number } = {}) {
 
     if (path === "/v1/settings" || path === "/v1/settings/log" || path === "/v1/settings/sources" || path.startsWith("/v1/keys") || path === "/v1/models/test") return settingsRoute(req.method, path, req.headers?.authorization ?? "", parse);
     if (path === "/v1/evolution") return req.method === "GET" ? json(200, evolutionDoc(0)) : err(405, "schema_error", "只读");
+    const rec = path.match(/^\/v1\/evolution\/records\/([0-9]{3})$/);
+    if (rec) {
+      if (req.method !== "GET") return err(405, "schema_error", "只读");
+      const out = trialRecord(rec[1]);
+      return out ? json(200, out) : err(404, "unknown_ref", `没有集成记录 ${rec[1]}`);
+    }
     if (path === "/v1/analyses" || path.startsWith("/v1/analyses/") || path === "/v1/fenjue/bang") {
       const auth = req.headers?.authorization ?? "";
       const humanOnly = () => !auth.startsWith("Bearer ") ? { status: 401, body: { ok: false, code: "forbidden_op", detail: "须带人的令牌" } }

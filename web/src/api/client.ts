@@ -14,7 +14,7 @@ import type { KaitiAcceptance, KaitiExtract, KaitiOverrides, KaitiVetted, Platfo
 import { HUMAN_OPS } from "./ops";
 import type { SessionActivity } from "./activity-types";
 import type { RetryView } from "./run-types";
-import type { Evolution } from "./evolution-types";
+import type { EvoTrialRecord, Evolution } from "./evolution-types";
 import type { AnArtifactView, AnDecideBody, AnSubmitted, AnalysesView, AnalysisDetail, BangView } from "./analysis-types";
 import type { KeySlot, KeysView, ModelProbe, ModelProfile, Settings, SettingsDoc, SettingsLogEntry, SettingsSources } from "./settings-types";
 
@@ -170,6 +170,7 @@ export function createApi(cfg: ApiConfig) {
     knChunk: (id: string) => get<KnChunk>(`/v1/knowledge/chunks/${enc(id)}`),
     // ---- 能力配置的演进读数（焚决 04 §7）：只读 ----
     evolution: () => get<Evolution>("/v1/evolution"),
+    evolutionRecord: (no: string) => get<EvoTrialRecord>(`/v1/evolution/records/${encodeURIComponent(no)}`),
     /** 方案分析（界面一期）：组装根读引擎工作区；提交第 1 次确认只认人的令牌，校验不过 400，所见交付变了 409 stale_view。 */
     analyses: () => get<AnalysesView>("/v1/analyses"),
     analysis: (run: string) => get<AnalysisDetail>(`/v1/analyses/${enc(run)}`),
