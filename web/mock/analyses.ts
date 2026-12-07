@@ -1,5 +1,5 @@
 // 假服务里的方案分析：只回放 scripts/analysis_mock.py 用引擎在验收夹具上真跑、再经 analysis_hub 读出的应答
-// （mock/analyses.json），不另写一份引擎。提交第 1、2 次确认时做与 analysis_hub 同口径的几项校验，收下后标“已提交”。
+// （mock/analyses.json），不另写一份引擎。提交三次确认时做与 analysis_hub 同口径的几项校验，收下后标“已提交”。
 import RECORDED from "./analyses.json" with { type: "json" };
 import type { AnDecision, AnSubmitted, AnalysesView, AnalysisDetail, BangView } from "../src/api/analysis-types";
 
@@ -13,7 +13,7 @@ const GATE_ZH: Record<string, string> = { G1: "第 1 次确认", G2: "第 2 次�
 const IDS = (val: string) => (val === "无" ? [] : val.split(/[，,、\s]+/).filter(Boolean));
 const MAX_CHARS = 2000; // 内核的追问上限（graph FOLLOW_UP_MAX），与 analysis_hub 同
 
-/** 与引擎 decision.parse 同形的最小解析：只认第 1、2 次确认的关键字，读不懂的行原样列出。 */
+/** 与引擎 decision.parse 同形的最小解析：认三次确认的关键字，读不懂的行原样列出。 */
 function parseBlock(block: string, want: AnDecision["gate"]): { dec: AnDecision } | { error: [string, string] } {
   const lines = block.split("\n");
   const at = lines.findIndex((l) => HEAD.test(l));
@@ -22,7 +22,7 @@ function parseBlock(block: string, want: AnDecision["gate"]): { dec: AnDecision 
   if (gate !== want) return { error: ["wrong_gate", `决定块写的是${GATE_ZH[gate]}，现在等的是${GATE_ZH[want]}`] };
   const out: AnDecision = { v: 1, gate };
   const bad: string[] = [];
-  const ids = (k: "pick" | "confirm" | "drop", line: string, val: string) => {
+  const ids = (k: "pick" | "confirm" | "drop" | "to_implementation", line: string, val: string) => {
     const xs = IDS(val);
     if (xs.some((x) => !/^C\d+$/.test(x))) bad.push(line); else out[k] = [...((out[k] as string[] | undefined) ?? []), ...xs];
   };
@@ -34,13 +34,18 @@ function parseBlock(block: string, want: AnDecision["gate"]): { dec: AnDecision 
     if (gate === "G1" && k === "选") ids("pick", line, val);
     else if (gate === "G2" && k === "确认") ids("confirm", line, val);
     else if (gate === "G2" && k === "放弃") ids("drop", line, val);
-    else if (gate === "G2" && k === "退回") {
+    else if (gate === "G3" && k === "交实现线") ids("to_implementation", line, val);
+    else if (gate === "G3" && k === "存入资料库") out.library_import = !["无", "没有", "none", "-", "—", "否", "不"].includes(val);
+    else if (gate !== "G1" && k === "退回") {
       if (/^闸点\s*[12]$/.test(val)) out.back = [...(out.back ?? []), val.replace(/\s/g, "")];
       else { const xs = IDS(val); if (xs.some((x) => !/^C\d+$/.test(x))) bad.push(line); else out.back = [...(out.back ?? []), ...xs]; }
-    } else if (gate === "G1" && k === "排除") {
-      const rows = val.split(/[；;]|(?<=[）)])\s*[，,、]\s*/).map((p) => p.trim()).filter(Boolean).map((p) => /^(C\d+)\s*[（(](.+)[）)]$/.exec(p));
-      if (rows.some((r) => !r)) bad.push(line); else out.exclude = [...(out.exclude ?? []), ...rows.map((r) => ({ candidate: r![1], why: r![2].trim() }))];
-    } else if (k === "改") {
+    } else if (k === "排除" || (gate === "G3" && k === "搁置")) {
+      // 排除必须附理由；搁置的理由可以不写（引擎 decision._with_why）
+      const key = k === "排除" ? "exclude" : "hold";
+      const rows = val === "无" ? [] : val.split(/[；;]|(?<=[）)])\s*[，,、]\s*/).map((p) => p.trim()).filter(Boolean).map((p) => /^(C\d+)\s*(?:[（(](.*)[）)])?$/.exec(p));
+      if (rows.some((r) => !r || (key === "exclude" && !r[2]))) bad.push(line);
+      else out[key] = [...(out[key] ?? []), ...rows.map((r) => (r![2] ? { candidate: r![1], why: r![2].trim() } : { candidate: r![1] }))];
+    } else if (gate !== "G3" && k === "改") {
       const m = /^(C\d+(?:\.\w+)+)\s*=\s*(.+)$/.exec(val);
       if (!m) bad.push(line); else out.edit = [...(out.edit ?? []), { pointer: m[1], value: m[2].trim() }];
     } else if (k === "备注") out.note = out.note ? `${out.note}\n${val}` : val;
@@ -90,6 +95,29 @@ function checkG2(d: AnalysisDetail, dec: AnDecision): [string, string] | null {
   return null;
 }
 
+/** 第 3 次确认：与 analysis_hub._check_g3 同口径。 */
+function checkG3(d: AnalysisDetail, dec: AnDecision): [string, string] | null {
+  const confirmed = d.placements.map((p) => p.candidate);
+  const toImpl = dec.to_implementation ?? [];
+  const hold = (dec.hold ?? []).map((r) => r.candidate), excl = (dec.exclude ?? []).map((r) => r.candidate);
+  const back = (dec.back ?? []) as string[];
+  const backC = back.filter((b) => b.startsWith("C")), toGate = back.filter((b) => !b.startsWith("C"));
+  const named = [...toImpl, ...hold, ...excl, ...backC];
+  const unknown = [...new Set(named)].filter((x) => !confirmed.includes(x)).sort();
+  if (unknown.length) return ["unknown_candidate", `没有进到映射的候选 ${unknown.join(", ")}`];
+  if (toGate.some((b) => b !== "闸点2")) return ["bad_back", "第 3 次确认只能整个退回到第 2 次确认"];
+  if (toGate.length) return named.length || dec.library_import ? ["back_alone", "退回第 2 次确认时，这一次不再逐个定、也不存报告"] : null;
+  const twice = [...new Set(named.filter((c, i) => named.indexOf(c) !== i))].sort();
+  if (twice.length) return ["two_ways", `同一个候选只能有一种去向：${twice.join(", ")}`];
+  const undecided = confirmed.filter((c) => !named.includes(c));
+  if (undecided.length) return ["undecided", `还没有决定：${undecided.join(", ")}（交实现线、搁置、排除或重新映射）`];
+  for (const c of toImpl) {
+    const h = d.order?.held.find((x) => x.candidate === c);
+    if (h) return ["held", `${c} 在挂起（${h.note ?? d.words.held[h.why] ?? h.why}），不能直接交实现线`];
+  }
+  return null;
+}
+
 export function analysesMock(now: () => number) {
   const doc = clone(RECORDED) as unknown as { list: AnalysesView; details: Record<string, AnalysisDetail>; artifacts: Record<string, Record<string, unknown>>; bang: BangView };
 
@@ -109,15 +137,14 @@ export function analysesMock(now: () => number) {
     if (typeof add !== "number" || !Number.isInteger(add) || add < 0 || add > 100_000) return err(400, "schema_error", "budget_add_usd_milli 取 0 到 100000 的整数");
     const w = d.waiting;
     if (!w) return err(409, "not_at_gate", `这次分析现在不在等你确认（${d.step}）`);
-    if (w.gate === "G3") return err(409, "not_yet", "第 3 次确认的提交在界面后续一期，这一期只读");
     if ([...body.block.trim()].length > MAX_CHARS) return err(400, "schema_error", `决定块太长：最多 ${MAX_CHARS} 字`);
     if (body.deliver_seq !== w.deliver_seq) return err(409, "stale_view", "你看的不是最新一次交付，请刷新");
     if (w.submitted) return err(409, "already_submitted", "这一次确认已经提交过，等引擎续做");
     const parsed = parseBlock(body.block, w.gate);
     if ("error" in parsed) return err(400, parsed.error[0], parsed.error[1]);
     const dec = parsed.dec;
-    if (w.gate === "G2") {
-      const bad = checkG2(d, dec);
+    if (w.gate !== "G1") {
+      const bad = w.gate === "G2" ? checkG2(d, dec) : checkG3(d, dec);
       if (bad) return err(400, bad[0], bad[1]);
     } else {
       const ids = new Set((d.candidates_doc?.candidates ?? []).map((c) => c.id));

@@ -1,4 +1,4 @@
-// 能力配置 › 方案分析（docs/design/engine-ui §2、§4、§4.1、§4.2）：分析列表、分析详情（四栏 + 右栏）与第 1、2 次确认卡。
+// 能力配置 › 方案分析（docs/design/engine-ui §2、§4、§4.1–§4.3）：分析列表、分析详情（四栏 + 右栏）与三次确认卡。
 // 数据：组装根 scripts/analysis_hub.py 读引擎工作区（GET /v1/analyses…）；提交确认只认人的令牌。
 // 用词照 §6：界面里不出现设计名词；引擎自由文本里混着的内部名词经 plain() 替换（E-U4 之前的过渡）。
 // 决定块由界面按勾选生成（E-U3：只点选，不手写），折叠显示“原文”；关键字是引擎的解析格式，原样保留。
@@ -11,8 +11,9 @@ import { Button, Empty, Mast, SectionHead } from "../kit";
 import {
   ARTIFACT_KIND_WORD, CHECK_WORD, CONFLICT_KIND_WORD, COST_HERE_WORD, COST_KIND_WORD, DECISION_MAX_CHARS, FATE_WORD, FLAG_WORD, FORM_WORD, GAP_WORD, GATE_N, HOLDS_WORD,
   MODE_WORD, OBS_KIND_WORD, OVERLAP_WORD, PART_WORD, REC_WORD, SLOT_WORD, STEP_WORD, STOP_WORD, TIER_WORD, UNIT_WORD, VIA_WORD,
-  budgetAdd, decisionLine, editPointer, editsOf, emptyG2, essenceFields, fmt, g1Block, g1Problems, g2Block, g2FromDecision, g2Problems, kernelName, moduleName, parts, plain,
-  stages, stateOf, stepper, titleOf, type EssenceField, type G1Choice, type G2Choice, type G2Fate, type Tone,
+  G3_FATE_WORD, budgetAdd, decisionLine, editPointer, editsOf, emptyG2, emptyG3, essenceFields, fmt, g1Block, g1Problems, g2Block, g2FromDecision, g2Problems, g3Block,
+  g3FromDecision, g3Next, g3Problems, kernelName, moduleName, parts, plain, stages, stateOf, stepper, titleOf, type EssenceField, type G1Choice, type G2Choice, type G2Fate,
+  type G3Choice, type G3Fate, type Tone,
 } from "../model/analysis";
 import { shortHash, usd } from "../model/text";
 import { pending, recorded, rejected } from "../ui/feedback";
@@ -278,7 +279,7 @@ export function Analysis({ run, tab }: { run: string; tab: AnalysisTab }) {
 function Now({ d, onSubmitted }: { d: AnalysisDetail; onSubmitted: () => void }) {
   if (d.step === "G1" && d.candidates_doc) return <G1 d={d} onSubmitted={onSubmitted} />;
   if (d.step === "G2" && d.essences.length) return <G2 d={d} onSubmitted={onSubmitted} />;
-  if (d.step === "G3") return <G3Preview d={d} />;
+  if (d.step === "G3") return <G3 d={d} onSubmitted={onSubmitted} />;
   if (d.step === "done") return d.dry_run ? <DryRunDone d={d} /> : <HandoffDone d={d} />;
   if (d.step === "failed") return <div className="an-warn"><b>分析失败</b>停在{lastStep(d)}；可重试的单元见“过程”。</div>;
   if (d.step === "paused_budget") return <div className="an-ask"><div className="grow"><b>预算用完，已暂停</b>已完成的部分交给了你，追加预算后接着做时不会重做。追加与缩小范围在二期。</div></div>;
@@ -868,8 +869,8 @@ const Checks = ({ rows }: { rows: AnCheck[] }) => (
   <div className="an-checks">{rows.map((c) => <St key={c.id} tone={c.ok ? (c.advisory ? "" : "ok") : "bad"} title={c.detail ? plain(c.detail) : undefined}>{c.id} {CHECK_WORD[c.id]}</St>)}</div>
 );
 
-/** 一个候选的映射：放进哪个模块槽、替换谁、内核动不动、拿什么量、怎么做、和谁冲突。只读。 */
-function PlacementCard({ p, d }: { p: AnPlacement; d: AnalysisDetail }) {
+/** 一个候选的映射：放进哪个模块槽、替换谁、内核动不动、拿什么量、怎么做、和谁冲突。内容只读；第 3 次确认时右上放去向。 */
+function PlacementCard({ p, d, head, fate, children }: { p: AnPlacement; d: AnalysisDetail; head?: React.ReactNode; fate?: string; children?: React.ReactNode }) {
   const w = d.words;
   const title = d.candidates_doc?.candidates.find((c) => c.id === p.candidate)?.title ?? "";
   const conf = p.conflicts;
@@ -881,8 +882,12 @@ function PlacementCard({ p, d }: { p: AnPlacement; d: AnalysisDetail }) {
   ];
   const bad = [...p.checks.filter((c) => !c.ok && !c.advisory).map((c) => c.id), ...p.problems];
   return (
-    <section className="an-card" data-an-placement={p.candidate}>
-      <h3><span className="k-mono t2">{p.candidate}</span> <P text={title} /></h3>
+    <section className="an-card" data-an-placement={p.candidate} data-fate={fate ?? "none"}>
+      <div className="an-ess-h">
+        <h3><span className="k-mono t2">{p.candidate}</span> <P text={title} /></h3>
+        {head}
+      </div>
+      {children}
       {p.plain_summary && <p className="an-sum"><P text={p.plain_summary} /></p>}
       <div className="an-chips">
         <span className="an-chip">模块槽 · {SLOT_WORD[p.fire.slot] ?? p.fire.slot}</span>
@@ -951,14 +956,146 @@ function OrderList({ d }: { d: AnalysisDetail }) {
   );
 }
 
-function G3Preview({ d }: { d: AnalysisDetail }) {
+/** 第 3 次确认（engine-ui §4.3）：集成顺序在上；每个进到映射的候选一页，顶部切换；每页四选一（交实现线、搁置、排除、重新映射），
+ * 挂起的不能交实现线；可以把这次的报告存进资料库，也可以整个退回第 2 次确认。底部决定栏照选择生成原文，提交前把还差什么写出来。 */
+function G3({ d, onSubmitted }: { d: AnalysisDetail; onSubmitted: () => void }) {
+  const { api, cfg } = useServices();
+  const ids = d.placements.map((p) => p.candidate);
+  const done = d.submitted[0] ?? null;
+  const held = useMemo(() => Object.fromEntries((d.order?.held ?? []).map((h) => [h.candidate, plain(h.note ?? d.words.held[h.why] ?? h.why)])), [d.order, d.words]);
+  const title = (id: string) => d.candidates_doc?.candidates.find((c) => c.id === id)?.title ?? "";
+  const [cur, setCur] = useState<string>(ids[0]);
+  const [ch, setCh] = useState<G3Choice>(emptyG3);
+  const [add, setAdd] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [fail, setFail] = useState<string | null>(null);
+  const view = done ? g3FromDecision(done.decision) : ch;
+  const block = g3Block(ids, ch);
+  const problems = g3Problems(ids, ch, held);
+  const count = (f: G3Fate) => ids.filter((id) => ch.fate[id] === f).length;
+  const redo = !ch.toG2 && count("back") > 0;
+  const addMilli = redo ? budgetAdd(add) : 0;
+  if (addMilli === null) problems.push("追加预算写成美元，最多 100");
+  const size = [...block].length;
+  if (size > DECISION_MAX_CHARS) problems.push(`原文 ${size} 字，超过 ${DECISION_MAX_CHARS} 字：把理由与备注写短`);
+  const p = d.placements.find((x) => x.candidate === cur) ?? d.placements[0];
+  const locked = !!done || ch.toG2;
+  const next = g3Next(view, d.order?.order ?? []);
+  const sum = ch.toG2
+    ? "第 3 次确认 · 整个退回第 2 次确认"
+    : `第 3 次确认 · ${(["impl", "hold", "exclude", "back"] as G3Fate[]).filter((f) => count(f)).map((f) => `${G3_FATE_WORD[f]} ${count(f)} 个`).join("，") || "还没有决定"}${ch.library ? "；报告存入资料库" : ""}`;
+
+  const submit = useCallback(async () => {
+    setBusy(true);
+    setFail(null);
+    const t = pending("提交第 3 次确认");
+    try {
+      await api.analysisDecide(d.run, { block, deliver_seq: d.waiting!.deliver_seq, budget_add_usd_milli: addMilli ?? 0 });
+      recorded(t, "第 3 次确认已提交", null, ch.toG2 ? "分析会回到第 2 次确认，重新确认核心机制" : redo ? "分析会重新映射，做完再交一次第 3 次确认" : "分析会按这段原文生成交接");
+      onSubmitted();
+    } catch (err) {
+      setFail(errText(err));
+      rejected(t, "没有提交", errText(err));
+    } finally {
+      setBusy(false);
+    }
+  }, [api, block, d.run, d.waiting, addMilli, ch.toG2, redo, onSubmitted]);
+
+  if (!p) return <Empty title="第 3 次确认">没有读到映射；可在“文件”里看这一次的产物。</Empty>;
+  const fate = view.toG2 ? undefined : view.fate[p.candidate];
+  const setFate = (cid: string, f: G3Fate) => setCh((c) => ({
+    ...c,
+    fate: { ...c.fate, [cid]: f },
+    // 挂起的候选选“搁置”时，理由先填上挂起的原因，可以改
+    why: f === "hold" && held[cid] && !(c.why[cid] ?? "").trim() ? { ...c.why, [cid]: held[cid] } : c.why,
+  }));
+  const WHY: Record<Exclude<G3Fate, "impl">, [string, string]> = {
+    hold: ["搁置理由（必填，写进候选方案的历史）", "例：等 C1 定论后再看"],
+    exclude: ["排除理由（必填，候选方案里记为已排除）", "例：与 C2 重复"],
+    back: ["重新映射的理由（必填，记进这次确认的备注）", "例：替换对象写错了"],
+  };
+
   return (
     <div className="an-g2" data-an-gate="G3">
-      <div className="an-ask"><div className="grow"><b>第 3 次确认：映射与集成顺序</b>逐个决定交实现线、搁置或排除的卡在后续一期；这里先只读，每个候选一节。</div></div>
-      {d.needs.map((n) => <div key={n} className="an-warn"><P text={n} /></div>)}
       <Decided d={d} />
+      {d.needs.map((n) => <div key={n} className="an-warn" data-an-need><P text={n} /></div>)}
       <OrderList d={d} />
-      {d.placements.map((p) => <PlacementCard key={p.candidate} p={p} d={d} />)}
+      {ids.length > 1 && (
+        <div className="an-g2-tabs" role="tablist" aria-label="进到映射的候选">
+          {d.placements.map((x) => {
+            const f = view.toG2 ? undefined : view.fate[x.candidate];
+            return (
+              <button key={x.candidate} type="button" role="tab" aria-selected={x.candidate === p.candidate} data-an-g3-tab={x.candidate} data-fate={f ?? "none"} onClick={() => setCur(x.candidate)}>
+                <span className="k-mono t2">{x.candidate}</span>
+                <span className="an-g2-tt"><P text={title(x.candidate)} /></span>
+                <St tone={f === "impl" ? "ok" : f ? "off" : held[x.candidate] ? "bad" : "need"}>{f ? G3_FATE_WORD[f] : held[x.candidate] ? "挂起" : "待定"}</St>
+              </button>
+            );
+          })}
+        </div>
+      )}
+      <PlacementCard key={p.candidate} p={p} d={d} fate={fate}
+        head={(
+          <fieldset className="an-fate" data-an-fate={p.candidate} disabled={locked}>
+            <legend className="sr-only">{p.candidate} 怎么处理</legend>
+            {(["impl", "hold", "exclude", "back"] as G3Fate[]).map((f) => (
+              <label key={f} className={fate === f ? "on" : undefined} title={f === "impl" && held[p.candidate] ? "挂起的不能直接交实现线" : undefined}>
+                <input type="radio" name={`an-fate-${p.candidate}`} checked={fate === f} disabled={f === "impl" && !!held[p.candidate]} onChange={() => setFate(p.candidate, f)} data-field={`an-fate-${f}`} />{G3_FATE_WORD[f]}
+              </label>
+            ))}
+          </fieldset>
+        )}>
+        {held[p.candidate] && <div className="an-warn" data-an-held><b>挂起</b><P text={held[p.candidate]} />。不能直接交实现线：可以搁置、排除或重新映射。</div>}
+        {fate && fate !== "impl" && !locked && (
+          <div className="an-cand-x" data-an-why={p.candidate}>
+            <label>{WHY[fate][0]}
+              <input value={view.why[p.candidate] ?? ""} onChange={(x) => setCh((c) => ({ ...c, why: { ...c.why, [p.candidate]: x.target.value } }))} placeholder={WHY[fate][1]} data-field="an-why" maxLength={120} />
+            </label>
+          </div>
+        )}
+        {fate && fate !== "impl" && done && view.why[p.candidate] ? <p className="t2" data-an-why-done>{G3_FATE_WORD[fate]}理由：<P text={view.why[p.candidate]} /></p> : null}
+      </PlacementCard>
+
+      {done ? (
+        <>
+          <Submitted s={done} />
+          {next.length > 0 && (
+            <section className="an-card" data-an-next>
+              <h3>接下来</h3>
+              <ol className="an-impl">
+                {next.map((x) => <li key={x.candidate}><span><span className="k-mono t2">{x.candidate}</span> <P text={title(x.candidate)} /> <St tone={x.fate === "impl" ? "ok" : "off"}>{G3_FATE_WORD[x.fate]}</St></span><span className="t2"><P text={x.state} /></span></li>)}
+              </ol>
+              {view.library && <p className="t2">报告存进资料库：交接完成后由界面以你的身份导入，只作参考，不作依据。</p>}
+              <p className="an-note">交实现线的一次只交一个，前一个定论后再做下一个；候选方案的变化由导入命令写入、随 PR 审，这里不直接改。</p>
+            </section>
+          )}
+        </>
+      ) : (
+        <div className="an-decide" data-an-decide>
+          <div className="an-decide-main">
+            <div className="an-decide-row">
+              <b data-an-g3-sum>{sum}</b>
+              {redo && <label className="t2 an-add">追加预算 $<input value={add} onChange={(x) => setAdd(x.target.value)} inputMode="decimal" placeholder="0" aria-label="追加预算（美元）" data-field="an-add" /></label>}
+              <input className="an-noteinput" value={ch.note} onChange={(x) => setCh((c) => ({ ...c, note: x.target.value }))} placeholder="备注（可选），会一起记下" aria-label="备注" data-field="an-note" maxLength={300} />
+            </div>
+            <div className="an-decide-row">
+              <label className="t2 an-check"><input type="checkbox" checked={ch.library && !ch.toG2} disabled={ch.toG2} onChange={(x) => setCh((c) => ({ ...c, library: x.target.checked }))} data-field="an-library" />把这次的分析报告以你的身份存进资料库（只作参考，不作依据）</label>
+            </div>
+            <div className="an-decide-row">
+              <label className="t2 an-check"><input type="checkbox" checked={ch.toG2} onChange={(x) => setCh((c) => ({ ...c, toG2: x.target.checked }))} data-field="an-to-g2" />整个退回第 2 次确认（重新确认核心机制，这一次不逐个定）</label>
+              {ch.toG2 && <input className="an-noteinput" value={ch.toG2Why} onChange={(x) => setCh((c) => ({ ...c, toG2Why: x.target.value }))} placeholder="退回理由（必填）" aria-label="退回第 2 次确认的理由" data-field="an-to-g2-why" maxLength={120} />}
+            </div>
+            {redo && <p className="t3" data-an-back-note>有重新映射的：映射重做完会再交一次第 3 次确认，这一次其它候选的决定不保留，到时再逐个定。</p>}
+            <details className="an-raw"><summary>记进检查点的原文（分析按这段执行）· {size} / {DECISION_MAX_CHARS} 字</summary><pre data-an-block><Plain text={block} /></pre></details>
+            {problems.length > 0 && <p className="an-miss" data-an-problems>还差：{problems.join("；")}</p>}
+            {fail && <p className="error" data-an-fail>没有提交：<Plain text={fail} /></p>}
+          </div>
+          <div className="an-decide-acts">
+            <Button tone="ink" disabled={busy || problems.length > 0 || !cfg.token} onClick={submit} data-action="an-submit" title={!cfg.token ? "只读：还没有配置人的令牌" : undefined}>{ch.toG2 ? "退回第 2 次确认" : redo ? "重新映射" : "确认，生成交接"}</Button>
+            <span className="t3">{cfg.token ? "提交后不能撤回" : "只读：还没有配置人的令牌"}</span>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

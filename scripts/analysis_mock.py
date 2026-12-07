@@ -2,8 +2,9 @@
 
     uv run python scripts/analysis_mock.py
 
-六次运行，每种停法一次：丁（代码形态，三个候选、GPL、来源含疑似指令）停在第 1 次确认；甲走到第 2 次确认（一个候选），
-丁也有一次走到第 2 次确认（三个候选，界面逐个切换）；丙走到第 3 次确认；乙三次确认都过、交接完成；丁的预评估一口气走完。
+七次运行，每种停法一次：丁（代码形态，三个候选、GPL、来源含疑似指令）停在第 1 次确认；甲走到第 2 次确认（一个候选），
+丁也有一次走到第 2 次确认、一次走到第 3 次确认（三个候选，界面逐个切换）；丙走到第 3 次确认（一个候选）；
+乙三次确认都过、交接完成；丁的预评估一口气走完。
 模型输出是仓库里录好的回放，所以每次生成的内容逐字节相同：时间戳统一改成固定值；读原文时的定界随机数
 （`dan.new_nonce`）在这里换成按次序数出来的，不然每生成一次，观察记录的摘要与产物的 sha256 都会变。
 """
@@ -37,15 +38,16 @@ RUNS = [
     ("gamma", 3, "2026-11-21T09:12:00Z"),
     ("beta", 4, "2026-11-21T08:31:00Z"),
     ("delta", 0, "2026-11-20T17:05:00Z"),
+    ("delta", 3, "2026-11-21T09:55:00Z"),  # 排在最后：定界随机数按次序数，加在前面会让其余几次的摘要都变
 ]
 
 
-AT_G2 = {"delta": ".g2"}  # 丁停在第 2 次确认的那一次
+AT = {("delta", 2): ".g2", ("delta", 3): ".g3"}  # 丁停在第 2、3 次确认的那两次
 
 
 def _run(root: Path, fx: str, upto: int) -> str:
     suffix, mode = (".dry", "dry_run") if upto == 0 else ("", "formal")
-    name = f"p_fixture_{fx}_code{suffix}" + (AT_G2.get(fx, "") if upto == 2 else "")
+    name = f"p_fixture_{fx}_code{suffix}" + AT.get((fx, upto), "")
     eng = cases.engine(fx, "code", root / name, Recorded.load(cases.recording(fx, "code", suffix)), suffix)
     eng.start(cases.intake(fx, "code", mode))
     if upto >= 2:

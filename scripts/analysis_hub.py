@@ -8,7 +8,7 @@
     GET  /v1/analyses/{run}                   详情：run.json、立项单、待你确认的交付（产物、人读报告、需要你做的）、
                                               观察库、产物清单、已提交还没被引擎取走的确认
     GET  /v1/analyses/{run}/artifacts/{sha}   一份产物（只认 run.json 里登记过的 sha256）
-    POST /v1/analyses/{run}/decision          人的令牌：{block, deliver_seq, budget_add_usd_milli?}，收第 1、2 次确认
+    POST /v1/analyses/{run}/decision          人的令牌：{block, deliver_seq, budget_add_usd_milli?}，收三次确认
     GET  /v1/fenjue/bang                      候选方案（异火榜），只读
 
 决定块的格式归引擎（paoding_fenjue.engine.decision）：这里用同一个解析器与 Schema 校验，校验过了才收，
@@ -52,7 +52,7 @@ MAX_BLOCK = 8_000  # 决定块原文的上限（字节）；第 1 次确认的�
 # 引擎接进内核以后，决定块经 follow_up 交给分析实例：内核的追问上限（字数）也就是决定块的上限，这里提前拦
 MAX_BLOCK_CHARS = FOLLOW_UP_MAX
 GATE_ZH = {"G1": "第 1 次确认", "G2": "第 2 次确认", "G3": "第 3 次确认"}
-OPEN_GATES = ("G1", "G2")  # 界面能提交的确认；第 3 次在后续一期
+OPEN_GATES = ("G1", "G2", "G3")  # 界面能提交的确认
 MAX_BUDGET_ADD = 100_000  # 一次追加预算的上限（千分之一美元，即 100 美元）
 
 # 产物分三类（界面“文件”栏）：你给的材料、执行输出（确定性的勘察与快照）、分析写的（模型参与，只能当说明）
@@ -397,7 +397,7 @@ class AnalysisHub:
             return {"v": 1, "entries": [], "source": None}
         return {**doc, "source": self.bang_path.name}
 
-    # ------------------------------------------------------------ 第 1、2 次确认
+    # ------------------------------------------------------------ 三次确认
 
     def _decide(self, q: dict[str, str], body: dict[str, Any] | None) -> dict[str, Any]:
         """校验过才收：块解析得了、闸点对、没有读不懂的行、Schema 合、编号都在候选里、所见的交付没变、没重复提交。"""
@@ -424,7 +424,7 @@ class AnalysisHub:
             if gate is None or step != gate["gate"]:
                 raise MountError(409, "not_at_gate", f"这次分析现在不在等你确认（{step}）")
             if gate["gate"] not in OPEN_GATES:
-                raise MountError(409, "not_yet", "第 3 次确认的提交在界面后续一期，这一期只读")
+                raise MountError(409, "not_yet", f"{GATE_ZH.get(gate['gate'], gate['gate'])}的提交界面还不收")
             if body["deliver_seq"] != gate["deliver_seq"]:
                 raise MountError(409, "stale_view", "你看的不是最新一次交付，请刷新")
             if self._pending(run, state):
@@ -465,6 +465,8 @@ class AnalysisHub:
             raise MountError(400, "bad_decision", "；".join(errs[:3]))
         if gate == "G2":
             return self._check_g2(dec, ws, state)
+        if gate == "G3":
+            return self._check_g3(dec, ws, state)
         doc = self._art(ws, state, "candidates.json") or {}
         ids = {c["id"] for c in doc.get("candidates", [])}
         picked = dec.get("pick", [])
@@ -533,6 +535,43 @@ class AnalysisHub:
             after = [x for x in schema.errors(ess, "essence") if x not in before]
             if after:
                 raise MountError(400, "bad_edit", f"{cid} 改完以后形状不对：{'；'.join(after[:3])}")
+        return dec
+
+    def _check_g3(self, dec: dict[str, Any], ws: Path, state: dict[str, Any]) -> dict[str, Any]:
+        """第 3 次确认：与 Engine._apply_g3 同口径，并把引擎会退回重交的情形提前拦下。
+
+        每个进到映射的候选恰好一种去向：交实现线、搁置、排除、重新映射；或者整个退回第 2 次确认。
+        引擎把任何「退回：闸点N」都当作回到第 2 次确认，所以这里只收「闸点2」，免得写 1 以为回到了第 1 次。
+        挂起的（集成顺序里 held）不能直接交实现线。"""
+        eng = _read_json(ws / "engine.json") or {}
+        confirmed = list(eng.get("confirmed", []))
+        to_impl = list(dec.get("to_implementation", []))
+        hold = [r["candidate"] for r in dec.get("hold", [])]
+        excl = [r["candidate"] for r in dec.get("exclude", [])]
+        back = [b for b in dec.get("back", []) if b.startswith("C")]
+        to_gate = [b for b in dec.get("back", []) if not b.startswith("C")]
+        named = [*to_impl, *hold, *excl, *back]
+        unknown = sorted(set(named) - set(confirmed))
+        if unknown:
+            raise MountError(400, "unknown_candidate", f"没有进到映射的候选 {', '.join(unknown)}")
+        if any(b != "闸点2" for b in to_gate):
+            raise MountError(400, "bad_back", "第 3 次确认只能整个退回到第 2 次确认")
+        if to_gate:
+            if named or dec.get("library_import"):
+                raise MountError(400, "back_alone", "退回第 2 次确认时，这一次不再逐个定、也不存报告")
+            return dec
+        twice = sorted({c for c in named if named.count(c) > 1})
+        if twice:
+            raise MountError(400, "two_ways", f"同一个候选只能有一种去向：{', '.join(twice)}")
+        undecided = [c for c in confirmed if c not in named]
+        if undecided:
+            raise MountError(400, "undecided", f"还没有决定：{', '.join(undecided)}（交实现线、搁置、排除或重新映射）")
+        order = self._art(ws, state, "order.json") or {}
+        held = {h["candidate"]: h for h in order.get("held", [])}
+        for c in to_impl:
+            if c in held:
+                why = held[c].get("note") or WORDS["held"].get(held[c]["why"], held[c]["why"])
+                raise MountError(400, "held", f"{c} 在挂起（{why}），不能直接交实现线")
         return dec
 
 
