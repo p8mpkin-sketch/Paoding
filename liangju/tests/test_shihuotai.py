@@ -13,17 +13,19 @@ import pytest
 from lj_rig import ARMS, CANARY, QDOC, attempt
 from test_tici import ANSWER, DELIVERED, FACTS
 
-from liangju import huizong, pici, shihuotai, tici
+from liangju import huizong, jiage, pici, shihuotai, tici
 from liangju.common import Refused, read_json, sha, write_json
 
 MODEL = "deepseek-flash"  # 要在价表里：试火台按仓库里的那张价表折算
+OVER = (10_000, 100)  # 这样一次调用按价表折 4 毫美元：超出 1 毫美元的每题次上限（引擎一侧最多多一次调用的输出）
 ENGINE_ARMS = {n: {**a, "model": MODEL} for n, a in ARMS.items()}
 
 
 class FakeInstance:
     """假的分析实例：收材料、开题，过一会儿交付；事件、预算视图、回答都照实例的样子给，导出写在数据目录下。
 
-    `model(pid)` 定这道题的调用读回哪个模型；`deliver(pid)` 说这道题交不交付；`cost` 是每道题的花费。
+    `model(pid)` 定这道题的调用读回哪个模型；`deliver(pid)` 说这道题交不交付；`cost` 是预算视图里记的花费；
+    `tokens` 是那一次调用的（输入，输出），试火台按价表折算的花费由它定（缺省折 1 毫美元，`OVER` 折 4 毫美元）。
 
     每道题开出来就有一个在途的会话（一条租约）：交付时释放；有人关题时照 `on_close` 办：`ok` 收下关题、过
     `linger` 秒会话停下（租约释放）；`stuck` 收下关题但会话一直不停；`refuse` 拒掉关题（四顾清单非空的题就是
@@ -38,12 +40,14 @@ class FakeInstance:
         model=lambda pid: MODEL,
         deliver=lambda pid: True,
         cost=7,
+        tokens=(1000, 100),
         on_close="ok",
         linger=0.0,
         wall_close=True,
         wall_cap=14_400,
     ):
         self.home, self.delay, self.model, self.deliver, self.cost = home, delay, model, deliver, cost
+        self.tokens = tokens
         self.on_close, self.linger, self.wall_close, self.wall_cap = on_close, linger, wall_close, wall_cap
         self.closed: dict[str, dict] = {}  # pid → {at, reason, idem, actor, ts}
         self.refusals = 0
@@ -148,7 +152,8 @@ class FakeInstance:
         o = self.opened[pid]
         if what == "budget":
             return {"spent": {"usd_milli": self.cost}, "cap": o["body"]["budget"]}
-        cost = {"model": self.model(pid), "tokens_in": 1000, "tokens_cached": 0, "tokens_out": 100}
+        tin, tout = self.tokens(pid) if callable(self.tokens) else self.tokens
+        cost = {"model": self.model(pid), "tokens_in": tin, "tokens_cached": 0, "tokens_out": tout}
         opened = {"gongfa": {"jie": 2, "digest": "gg"}, "budget": o["body"]["budget"]}
         evs = [
             {"seq": 1, "kind": "open_problem", "ts": o["ts"], "body": opened},
@@ -423,11 +428,11 @@ def test_a_batch_whose_last_stop_ended_waiting_for_people_is_not_held_back(tmp_p
     """中止时去停的题被拒、随后交付等人：接着跑不被挡，也不再去停它一遍。"""
     monkeypatch.setattr(shihuotai, "STOP_SETTLE_S", 0.1)
     slow = shihuotai.pid_of("B", shihuotai.Job("B2", "q1", 1))
-    fake = inst(on_close="refuse", wall_close=False)
+    fake = inst(tokens=OVER, on_close="refuse", wall_close=False)
     fake.deliver = lambda pid: pid != slow or fake.refusals > 0
     bdir, qfile, cfg = register(tmp_path, n=1, parallel=2)
     with pytest.raises(Refused, match="总上限"):
-        shihuotai.run(args(bdir, qfile, cfg, instance=fake.spec, total_usd="0.002", watchdog_s="30"))
+        shihuotai.run(args(bdir, qfile, cfg, instance=fake.spec, usd="0.001", total_usd="0.002", watchdog_s="30"))
     (row,) = [r for r in read_json(bdir / "stops.json") if r["pid"] == slow]
     assert (row["why"], row["result"], row["ended"]) == ("total-cap", "stopped", "delivered_waiting")
     refused = fake.refusals
@@ -460,10 +465,10 @@ def test_a_resumed_batch_first_rechecks_the_runs_that_could_not_be_stopped(tmp_p
     仍停不住就不开新的题次，说清是哪道、在哪个实例上；停住了才接着跑。"""
     monkeypatch.setattr(shihuotai, "STOP_WAIT_S", 0.2)
     slow = shihuotai.pid_of("B", shihuotai.Job("B2", "q1", 1))
-    fake = inst(deliver=lambda pid: pid != slow, on_close="refuse")
+    fake = inst(tokens=OVER, deliver=lambda pid: pid != slow, on_close="refuse")
     bdir, qfile, cfg = register(tmp_path, n=1, parallel=2)
     with pytest.raises(Refused, match="总上限"):
-        shihuotai.run(args(bdir, qfile, cfg, instance=fake.spec, total_usd="0.002", watchdog_s="30"))
+        shihuotai.run(args(bdir, qfile, cfg, instance=fake.spec, usd="0.001", total_usd="0.002", watchdog_s="30"))
     (row,) = [r for r in read_json(bdir / "stops.json") if r["pid"] == slow]
     assert (row["why"], row["result"], row["failure"]) == ("total-cap", "failed", "refused")
     assert f"实例的墙钟最晚在 {row['wall_at']} 关它" in row["detail"]
@@ -496,19 +501,28 @@ def test_stopping_a_run_that_is_already_closed_and_idle_does_nothing(tmp_path, i
 def test_runs_in_flight_when_the_trial_is_aborted_are_stopped_too(tmp_path, inst):
     """总上限中止时还在跑的题次同样两步停掉；它们不出题次记录，接着跑时另开一道新题。"""
     slow = shihuotai.pid_of("B", shihuotai.Job("B2", "q1", 1))
-    fake = inst(deliver=lambda pid: pid != slow)
+    fake = inst(deliver=lambda pid: pid != slow, tokens=OVER)
     bdir, qfile, cfg = register(tmp_path, n=1, parallel=2)
-    with pytest.raises(Refused, match="总上限"):
-        shihuotai.run(args(bdir, qfile, cfg, instance=fake.spec, total_usd="0.002", watchdog_s="30"))
+    with pytest.raises(Refused, match="到了总上限 2"):
+        shihuotai.run(args(bdir, qfile, cfg, instance=fake.spec, usd="0.001", total_usd="0.002", watchdog_s="30"))
     assert fake.closed[slow]["reason"] == "shihuotai:total-cap"
     rows = [r for r in read_json(bdir / "stops.json") if r["pid"] == slow]
     assert [(r["key"], r["why"], r["result"]) for r in rows] == [("B2/q1/1", "total-cap", "stopped")]
     assert ("B2", 1) not in {(a.arm, a.rep) for a in tici.load_all(bdir)}  # 中止时在途的不出题次记录
+    # 它花掉的钱照样进账：每题次折 4 毫美元，一笔收下、一笔中止时停掉
+    entries = read_json(bdir / "ledger.json")["entries"]
+    assert [(e["key"], e["kind"], e["cost_usd_milli"], e["floor"]) for e in entries] == [
+        ("B/q1/1", "kept", 4, False),
+        ("B2/q1/1", "halted", 4, False),
+    ]
     # 原因消除之后原样再跑：被停掉的那道题已经关了，这个题次另开一道（题号带 -s1）
     fake.deliver = lambda pid: True
     assert shihuotai.run(args(bdir, qfile, cfg, instance=fake.spec, watchdog_s="30")) == 0
     assert slow + "-s1" in fake.opened and len(tici.load_all(bdir)) == 4
     assert next(r for r in read_json(bdir / "runs.json") if r["key"] == "B2/q1/1")["pid"] == slow + "-s1"
+    entries = read_json(bdir / "ledger.json")["entries"]  # 接着跑：上一回的两笔还在，新跑的三个各记一笔
+    assert [e["kind"] for e in entries] == ["kept", "halted", "kept", "kept", "kept"]
+    assert sum(e["cost_usd_milli"] for e in entries) == 20
 
 
 def test_an_interrupt_by_hand_stops_what_is_running_before_leaving(tmp_path, inst, monkeypatch):
@@ -548,6 +562,11 @@ def test_a_run_that_reads_back_another_model_is_voided_and_rerun_once(tmp_path, 
     row = next(r for r in read_json(bdir / "runs.json") if r["key"] == "B/q1/1")
     assert row["pid"] == first + "-r2" and row["voided"] == [{"pid": first, "models_seen": ["deepseek-v4-pro"]}]
     assert {a.models_seen[0] for a in tici.load_all(bdir)} == {MODEL}
+    # 作废的那一次花掉的钱照样进试火的账（1000×1.32 + 100×3.96 百万分之一美元 → 2 毫美元）
+    led = read_json(bdir / "ledger.json")
+    (voided,) = [e for e in led["entries"] if e["kind"] == "voided"]
+    assert (voided["key"], voided["pid"], voided["cost_usd_milli"]) == ("B/q1/1", first, 2)
+    assert sum(e["kind"] == "kept" for e in led["entries"]) == 4 and led["total_usd_milli"] is None
 
 
 def test_an_arm_whose_model_is_wrong_every_time_stops_the_whole_trial(tmp_path, inst):
@@ -566,16 +585,48 @@ def test_an_arm_whose_model_is_wrong_every_time_stops_the_whole_trial(tmp_path, 
 
 
 def test_reaching_the_total_cap_stops_new_runs_and_leaves_the_trial_unjudged(tmp_path, inst):
+    """带计划的批次：每题次折 1 毫美元、上限 1、总上限 2：开第三个之前账上放不下（已花 2 加这一个的上限 1），
+    一道新题都不开。计划的总上限连一个题次的上限都放不下的，开跑之前就拒。"""
     fake = inst(cost=7)
-    caps = {"per_question_usd_milli": 500, "total_usd_milli": 2}
+    tight = {"per_question_usd_milli": 3, "total_usd_milli": 2}
+    bdir, qfile, cfg = register(tmp_path, name="t", caps=tight, plan_hash="p" * 64, watchdog_s=30.0)
+    with pytest.raises(Refused, match="计划的总上限 2 毫美元连一个题次的上限 3 毫美元都放不下"):
+        shihuotai.preflight(args(bdir, qfile, cfg, instance=fake.spec))
+    caps = {"per_question_usd_milli": 1, "total_usd_milli": 2}
     bdir, qfile, cfg = register(tmp_path, caps=caps, plan_hash="p" * 64, watchdog_s=30.0, parallel=1)
-    with pytest.raises(Refused, match="总上限"):
+    with pytest.raises(Refused, match="账上放不下下一个题次：已花 2、在途的预留 0、这一个的上限 1"):
         shihuotai.run(args(bdir, qfile, cfg, instance=fake.spec))
-    assert len(fake.opened) < 12 and read_json(bdir / "batch.json")["end"] is None
-    assert next(iter(fake.opened.values()))["body"]["budget"]["usd_milli"] == 500  # 每题上限用计划里的
+    assert len(fake.opened) == 2 and read_json(bdir / "batch.json")["end"] is None
+    assert next(iter(fake.opened.values()))["body"]["budget"]["usd_milli"] == 1  # 每题上限用计划里的
     for extra in ({"usd": "5"}, {"watchdog_s": "9"}, {"total_usd": "9"}):  # 计划里有的不另给
         with pytest.raises(Refused, match="不另给"):
             shihuotai.preflight(args(bdir, qfile, cfg, instance=fake.spec, **extra))
+
+
+def test_a_run_that_does_not_fit_waits_for_the_runs_in_flight_instead_of_stopping_them(tmp_path, inst):
+    """带计划的批次，每题次上限 2、总上限 5、两路并行、每题次折 1 毫美元：账上放不下时有在途的就等它们记了账
+    再试，不去停它们；没有在途的仍放不下才中止。花费合计不超过总上限，中止时一道在途的题都没有要停。"""
+    fake = inst(delay=0.2)
+    caps = {"per_question_usd_milli": 2, "total_usd_milli": 5}
+    bdir, qfile, cfg = register(tmp_path, n=2, parallel=2, caps=caps, plan_hash="p" * 64, watchdog_s=30.0)
+    with pytest.raises(Refused, match="账上放不下下一个题次：已花 4、在途的预留 0、这一个的上限 2"):
+        shihuotai.run(args(bdir, qfile, cfg, instance=fake.spec))
+    led = read_json(bdir / "ledger.json")
+    assert led["total_usd_milli"] == 5 and [e["kind"] for e in led["entries"]] == ["kept"] * 4
+    assert len(fake.opened) == 4 and fake.closed == {} and not (bdir / "stops.json").exists()
+
+
+def test_a_batch_from_before_the_ledger_resumes_with_what_it_had_kept(tmp_path, inst):
+    """K2b-2 之前跑了一半的批次没有 `ledger.json`：接着跑时账从 `runs.json` 里收下的题次起。"""
+    fake = inst()
+    bdir, qfile, cfg = register(tmp_path, n=1, parallel=1)
+    runner = shihuotai.Runner(shihuotai.preflight(args(bdir, qfile, cfg, instance=fake.spec)), jiage.load())
+    runner.run([shihuotai.Job("B", "q1", 1)], 1)
+    (bdir / "ledger.json").unlink()
+    again = shihuotai.Runner(shihuotai.preflight(args(bdir, qfile, cfg, instance=fake.spec)), jiage.load())
+    assert again.spent == 1 and again.ledger.entries[0]["kind"] == "kept"
+    assert shihuotai.run(args(bdir, qfile, cfg, instance=fake.spec)) == 0
+    assert [e["kind"] for e in read_json(bdir / "ledger.json")["entries"]] == ["kept"] * 4
 
 
 def test_a_planless_batch_can_be_given_a_total_too(tmp_path, inst):
@@ -585,10 +636,12 @@ def test_a_planless_batch_can_be_given_a_total_too(tmp_path, inst):
     assert shihuotai.preflight(args(bdir, qfile, cfg, instance=fake.spec)).total_cap is None  # 不给就没有总额
     with pytest.raises(Refused, match="正数"):
         shihuotai.preflight(args(bdir, qfile, cfg, instance=fake.spec, total_usd="0"))
+    # 没有计划的批次每题次的上限是占位的（缺省 20 美元）：不按它预留，总额照旧是「花到了就不再开新的题次」
     with pytest.raises(Refused, match="到了总上限 2"):
         shihuotai.run(args(bdir, qfile, cfg, instance=fake.spec, total_usd="0.002"))
-    assert 0 < len(fake.opened) < 12 and read_json(bdir / "batch.json")["end"] is None
+    assert len(fake.opened) == 2 and read_json(bdir / "batch.json")["end"] is None
     assert "总上限" in read_json(bdir / "aborted.json")["why"]
+    assert [e["kind"] for e in read_json(bdir / "ledger.json")["entries"]] == ["kept", "kept"]  # 账照记
 
 
 # ---------------------------------------------------------------- 跑之前核对
@@ -864,6 +917,25 @@ def test_the_trial_record_is_rebuilt_from_what_is_on_disk(tmp_path):
     write_json(bdir / "aborted.json", {"why": "总上限"})
     assert shihuotai.build_record(bdir, tmp_path / "q.json", plan)["status"] == "aborted"
     (bdir / "aborted.json").unlink()
+    # 有试火的账：另报这一批实际花掉的（复用来的 B2 不在账上）；记录里各题次的花费要就是账上的那一笔
+    led = [
+        {"key": "B/q1/1", "arm": "B", "pid": "x0", "kind": "voided", "cost_usd_milli": 9, "floor": False},
+        {"key": "B/q1/1", "arm": "B", "pid": "x1", "kind": "kept", "cost_usd_milli": 50, "floor": False},
+        {"key": "B/q1/2", "arm": "B", "pid": "x2", "kind": "kept", "cost_usd_milli": 70, "floor": False},
+    ]
+    write_json(bdir / "ledger.json", {"v": 1, "total_usd_milli": 1000, "entries": led})
+    booked = shihuotai.build_record(bdir, tmp_path / "q.json", plan)["cost"]
+    assert booked["total_usd_milli"] == 220 and booked["ledger"] == {
+        "spent_usd_milli": 129,
+        "kept_usd_milli": 120,
+        "voided_usd_milli": 9,
+        "halted_usd_milli": 0,
+        "floor": 0,
+    }
+    write_json(bdir / "ledger.json", {"v": 1, "total_usd_milli": 1000, "entries": [{**led[2], "cost_usd_milli": 71}]})
+    with pytest.raises(Refused, match="两处对不上"):
+        shihuotai.build_record(bdir, tmp_path / "q.json", plan)
+    (bdir / "ledger.json").unlink()
     write_json(bdir / "batch.json", {**head, "end": None})
     with pytest.raises(Refused, match="还没有记结束"):
         shihuotai.build_record(bdir, tmp_path / "q.json", plan)

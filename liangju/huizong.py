@@ -3,7 +3,8 @@
     python -m liangju.huizong --batch <批次目录> --questions questions.json
 
 读：`batch.json`（批次头）、`attempts/`（题次记录）、`index.json` 与 `verdicts/`（盲判）、`findings.jsonl`、
-`selfcheck.json`、`rejudge.json`、`judge_failures.json`、`stops.json`。写：`summary.json` 与 `summary.md`。
+`selfcheck.json`、`rejudge.json`、`judge_failures.json`、`stops.json`、`ledger.json`（试火的账）。写：`summary.json`
+与 `summary.md`。
 
 汇总里只有计数、比例、代号与摘要。题面、子问、仓库名、文件路径、引用内容、回答原文、发现记录里的那句自由文字与
 证据指针、失败的原始输出，都不出现（第 13.9 节；`tests/test_huizong.py` 用哨兵字符串查这一条）。
@@ -11,6 +12,12 @@
 过线（第 5.3 节）三条都成立才算过：答到（每个子问都判为答到）、属实（抽到的结论没有一条被否定或找不到依据）、
 在预算内完成（正常结束，且折算后的花费不超过每题上限）。每题上限取批次头里计划的那个数；没有计划时取这次运行
 自己的上限。
+
+花费从账里取数（K2b-2，现行设计 3.2 节机制三、10.2 节第 2 步）。试火台跑的批次有一本试火的账（`ledger.json`）：
+这一批花掉的每一笔都在上面，连同作废重跑的与中止时停掉的；汇总的「试火的账」一节照它打印。过线第三条用的那个
+数就是账上收下这个题次的那一笔：题次记录里的花费与账上的不同就拒绝出汇总，不挑一个用。复用来的题次花在来源
+批次，不在这一批的账上，照题次记录。我们自己的臂另有引擎内的预算账（K2b-1，导出的 `ql.json`），它管的是
+「调用之前就拒」；它的读数只报告、不进门：量具不拿被量的那一方自己记的数判它过不过线。
 """
 
 from __future__ import annotations
@@ -100,8 +107,81 @@ class Row:
         self.a, self.v, self.judged = a, verdict, judged
         self.answered = bool(verdict and verdict["answered"])
         self.true = bool(verdict and verdict["true"])
+        self.cap = cap
         self.within = a.status == "finished" and (cap is None or a.cost_usd_milli <= cap)
         self.passed = self.answered and self.true and self.within
+
+
+LEDGER_KINDS = {  # 试火的账上一笔是哪一种
+    "kept": "收下的题次",
+    "voided": "读回的模型不符、作废重跑的那一次",
+    "halted": "试火中止时停掉的在途题次",
+}
+
+
+def trial_ledger(batch_dir: Path) -> dict[str, Any] | None:
+    """试火的账（试火台写的 `ledger.json`）。不是试火台跑的批次、或 K2b-2 之前跑的批次没有，回 None。"""
+    f = batch_dir / "ledger.json"
+    return read_json(f) if f.exists() else None
+
+
+def check_booked(ledger: dict[str, Any] | None, attempts: list[tici.Attempt]) -> None:
+    """过线第三条从账里取数：每个题次记录的花费，要就是试火的账上收下它的那一笔。对不上就拒绝，不挑一个用。"""
+    if ledger is None:
+        return
+    booked = {str(e["key"]): int(e["cost_usd_milli"]) for e in ledger["entries"] if e["kind"] == "kept"}
+    for a in attempts:
+        key = f"{a.arm}/{a.question}/{a.rep}"
+        if key in booked and booked[key] != a.cost_usd_milli:
+            raise Refused(
+                f"题次 {key} 的花费，题次记录里是 {a.cost_usd_milli}、试火的账上是 {booked[key]} 毫美元：两处对不上，"
+                "过线第三条取不了数。先查清是哪一处被改过"
+            )
+
+
+def ledger_view(ledger: dict[str, Any] | None, attempts: list[tici.Attempt]) -> dict[str, Any] | str:
+    """汇总里「试火的账」一节：总上限、这一批花掉的（按三种分开）、开过几次、几笔只是下限。"""
+    if ledger is None:
+        return "这一批没有试火的账（不是试火台跑的，或是 K2b-2 之前跑的）：花费只有各题次记录里的数"
+    spent: Counter[str] = Counter()
+    times: Counter[str] = Counter()
+    for e in ledger["entries"]:
+        spent[e["kind"]] += int(e["cost_usd_milli"])
+        times[e["kind"]] += 1
+    booked = {str(e["key"]) for e in ledger["entries"] if e["kind"] == "kept"}
+    carried = sum(f"{a.arm}/{a.question}/{a.rep}" not in booked for a in attempts)
+    total = ledger.get("total_usd_milli")
+    return {
+        "总上限（毫美元）": total if total is not None else "没有设",
+        "这一批花掉的（毫美元，折算：一律高峰价）": {"合计": sum(spent.values())}
+        | {zh: spent[k] for k, zh in LEDGER_KINDS.items()},
+        "记了几笔": {zh: times[k] for k, zh in LEDGER_KINDS.items()},
+        "只是下限的笔数（停失败，或者没读到花费）": sum(bool(e.get("floor")) for e in ledger["entries"]),
+        "超过了总上限": total is not None and sum(spent.values()) > total,
+        "不在这一批账上的题次数（复用来的，花在来源批次）": carried,
+    }
+
+
+def _engine_ledger(rows: list[Row]) -> dict[str, Any] | str:
+    """我们自己的臂：引擎内的预算账（K2b-1）的读数。只报告、不进门。"""
+    got = [(r, r.a.own.get("ledger")) for r in rows]
+    have = [(r, g) for r, g in got if isinstance(g, dict)]
+    if not have:
+        return "导出里没有（按题读之外的运行，或 K2b-1 之前的引擎）"
+    gaps = [g["spent"] - r.a.cost_usd_milli for r, g in have if isinstance(g.get("spent"), int)]
+    return {
+        "有这本账的题次数": len(have),
+        "账开着的题次数": sum(g["on"] is True for _, g in have),
+        "回退到三条线的题次数（analysis.budget_lines）": sum(g["on"] is not True for _, g in have),
+        "账说停、进了收尾的题次数": sum(int(g.get("refused") or 0) > 0 for _, g in have),
+        "估低了的调用次数（输入按字节估的上界被超过；应当是 0）": sum(
+            int(g.get("under_estimated") or 0) for _, g in have
+        ),
+        "账的上限与判过线用的每题上限不同的题次数": sum(g.get("cap") != r.cap for r, g in have if r.cap is not None),
+        "账上已花减折算花费（毫美元，每题次的中位数；账不打缓存的折扣，多半是正数）": statistics.median(gaps)
+        if gaps
+        else None,
+    }
 
 
 def _engine_marked_negated(rows: list[Row]) -> str:
@@ -292,6 +372,7 @@ def _arm(name: str, reg: dict[str, Any], rows: list[Row]) -> dict[str, Any]:
             "各项检验的首次通过率": "导出里没有",
             "引擎标为已核对而被盲判抽样否定（否定数/抽到数）": _engine_marked_negated(rows),
             "每个子问引用落在定义体内的条数分布（条数: 子问数）": {str(k): defs[k] for k in sorted(defs)},
+            "引擎自己的预算账（K2b-1）": _engine_ledger(rows),
         }
     return out
 
@@ -413,6 +494,8 @@ def build(batch_dir: Path, questions_path: Path) -> dict[str, Any]:
         raise Refused("这个批次里没有题次记录")
     index = {(i["arm"], i["question"], i["rep"]): i["blind"] for i in read_json(batch_dir / "index.json")}
     plan_cap = (batch.get("caps") or {}).get("per_question_usd_milli")
+    ledger = trial_ledger(batch_dir)
+    check_booked(ledger, attempts)
     arms: dict[str, list[Row]] = {}
     for a in attempts:
         if a.arm not in batch["arms"]:
@@ -496,6 +579,7 @@ def build(batch_dir: Path, questions_path: Path) -> dict[str, Any]:
         },
         "每条臂一组": [_arm(name, batch["arms"][name], rows) for name, rows in sorted(arms.items())],
         "成对比较": pairs,
+        "试火的账": ledger_view(ledger, attempts),
         "按轴分层（过线题次/题次）": _axes(questions, arms),
         "发现与类别": {
             "发现记录数": {zh: sum(r["verdict"] == k for r in found) for k, zh in ADVERSE_ZH.items()}

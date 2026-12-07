@@ -113,6 +113,28 @@ def test_from_export_reads_usage_cost_time_and_own_fields(tmp_path):
     assert len(a.own["engine_items"]) == 4 and a.own["checks_first_pass"] is None
 
 
+def test_the_engine_ledger_is_read_as_numbers_only(tmp_path):
+    """引擎内的预算账（`ql.json` 的 `ledger`，K2b-1）进题次记录的 `own`：只取开没开、上限、已花，被拒与估低了的
+    只数次数，逐条记着的调用键不进来。导出里没有这一栏写 None。题次的花费仍是计量事件按价表折算的数。"""
+    ws = export(tmp_path)
+    a = tici.from_export(ws, events(), BUDGET, DELIVERED, arm="B", question="q1", rep=1, prices=PRICES)
+    assert a.own["ledger"] is None
+    ql = json.loads((ws / "ql.json").read_text(encoding="utf-8"))
+    ql["ledger"] = {
+        "on": True,
+        "cap": 1000,
+        "spent": 14,
+        "by_step": {"S3": {"cap": 450, "spent": 9}},
+        "refused": [{"purpose": "S5", "need": 3, "room": 1}],
+        "under_estimated": [{"key": "SENTINEL_KEY", "estimate": [1, 1], "actual": [2, 2]}] * 2,
+        "unlabeled": 0,
+    }
+    write_json(ws / "ql.json", ql)
+    a = tici.from_export(ws, events(), BUDGET, DELIVERED, arm="B", question="q1", rep=1, prices=PRICES)
+    assert a.own["ledger"] == {"on": True, "cap": 1000, "spent": 14, "refused": 1, "under_estimated": 2}
+    assert "SENTINEL_KEY" not in json.dumps(a.own) and a.cost_usd_milli == tici.cost_of(PRICES, events()) == 13
+
+
 def test_blind_text_from_the_engine_arm_is_the_answer_alone(tmp_path):
     """交给盲判的文本只有回答本身：结论的原文与出处。引擎自己的过程产物一样都不进。"""
     a = tici.from_export(export(tmp_path), events(), BUDGET, DELIVERED, arm="B", question="q1", rep=1, prices=PRICES)
