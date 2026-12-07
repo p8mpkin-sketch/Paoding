@@ -326,3 +326,86 @@ export function g2FromDecision(dec: AnDecision): G2Choice {
   for (const e of dec.edit ?? []) c.edit[e.pointer] = e.value;
   return { ...c, note: dec.note ?? "" };
 }
+
+// ------------------------------------------------------------ 第 3 次确认的决定块（界面二期 U3）
+
+/** 每个进到映射的候选一种去向（engine-ui §4.3；重新映射是引擎 `_apply_g3` 认的“退回：Cn”）。 */
+export type G3Fate = "impl" | "hold" | "exclude" | "back";
+export const G3_FATE_WORD: Record<G3Fate, string> = { impl: "交实现线", hold: "搁置", exclude: "排除", back: "重新映射" };
+export type G3Choice = {
+  fate: Record<string, G3Fate>;
+  /** 理由（交实现线以外都必填）：搁置、排除的写进各自那一行的括号；重新映射的并进备注（“退回”一行只认编号）。 */
+  why: Record<string, string>;
+  /** 把这次的分析报告以你的身份存进资料库（只作参考，不作依据；EN12）。 */
+  library: boolean;
+  /** 整个退回第 2 次确认（重新确认核心机制）；这时不再逐个定，也不存报告。 */
+  toG2: boolean;
+  toG2Why: string;
+  note: string;
+};
+export const emptyG3 = (): G3Choice => ({ fate: {}, why: {}, library: false, toG2: false, toG2Why: "", note: "" });
+
+/** 照引擎 decision.render 的顺序生成：交实现线、搁置、排除、存入资料库、退回、备注（一行）。候选按映射的顺序。 */
+export function g3Block(ids: string[], c: G3Choice): string {
+  const lines = ["【决定 v1】闸点 3"];
+  if (c.toG2) {
+    lines.push("退回：闸点2");
+    const note = [`退回第 2 次确认：${clean(c.toG2Why) || "未写理由"}`, cleanLine(c.note)].filter(Boolean).join("；");
+    lines.push(`备注：${note}`);
+    return lines.join("\n");
+  }
+  const of = (f: G3Fate) => ids.filter((id) => c.fate[id] === f);
+  const list = (xs: string[]) => (xs.length ? xs.join("，") : "无");
+  const withWhy = (xs: string[]) => (xs.length ? xs.map((id) => `${id}（${clean(c.why[id] ?? "") || "未写理由"}）`).join("，") : "无");
+  lines.push(`交实现线：${list(of("impl"))}`);
+  lines.push(`搁置：${withWhy(of("hold"))}`);
+  lines.push(`排除：${withWhy(of("exclude"))}`);
+  lines.push(`存入资料库：${c.library ? "报告" : "无"}`);
+  lines.push(`退回：${list(of("back"))}`);
+  const note = [...of("back").map((id) => `重新映射 ${id}：${clean(c.why[id] ?? "") || "未写理由"}`), cleanLine(c.note)].filter(Boolean);
+  if (note.length) lines.push(`备注：${note.join("；")}`);
+  return lines.join("\n");
+}
+
+/** 提交前还差什么。held：集成顺序里挂起的候选与原因（不能直接交实现线）。 */
+export function g3Problems(ids: string[], c: G3Choice, held: Record<string, string> = {}): string[] {
+  if (c.toG2) return clean(c.toG2Why) ? [] : ["退回第 2 次确认的理由没写"];
+  const out: string[] = [];
+  for (const id of ids) {
+    const f = c.fate[id];
+    if (!f) out.push(`${id} 还没有决定`);
+    else if (f === "impl" && held[id]) out.push(`${id} 在挂起（${held[id]}），不能直接交实现线：请搁置、排除或重新映射`);
+    else if (f !== "impl" && !clean(c.why[id] ?? "")) out.push(`${id} 的${G3_FATE_WORD[f]}理由没写`);
+  }
+  return out;
+}
+
+/** 已提交的第 3 次确认 → 卡片上照原样显示。重新映射的理由在备注里，不再拆回各个候选。 */
+export function g3FromDecision(dec: AnDecision): G3Choice {
+  const c = emptyG3();
+  const back = (dec.back ?? []).map((x) => (typeof x === "string" ? x : x.candidate));
+  if (back.some((x) => !x.startsWith("C"))) return { ...c, toG2: true, note: dec.note ?? "" };
+  for (const id of dec.to_implementation ?? []) c.fate[id] = "impl";
+  for (const r of dec.hold ?? []) { c.fate[r.candidate] = "hold"; c.why[r.candidate] = r.why ?? ""; }
+  for (const r of dec.exclude ?? []) { c.fate[r.candidate] = "exclude"; c.why[r.candidate] = r.why ?? ""; }
+  for (const id of back) c.fate[id] = "back";
+  return { ...c, library: !!dec.library_import, note: dec.note ?? "" };
+}
+
+/** 提交以后接下来怎样（engine-ui §4.3）：交实现线的按集成顺序排队，一次只交一个，前一个定论后再做下一个；
+ * 搁置的若在集成顺序里等着交实现线的那个，交接时记为挂起、等它定论后做映射复核（与引擎交接同口径）；排除的进候选方案“已排除”。 */
+export function g3Next(c: G3Choice, order: { candidate: string; position: number; waits_for?: string[] }[]): { candidate: string; fate: G3Fate; state: string }[] {
+  if (c.toG2) return [];
+  const row = (id: string) => order.find((o) => o.candidate === id);
+  const pos = (id: string) => row(id)?.position ?? Number.MAX_SAFE_INTEGER;
+  const of = (f: G3Fate) => Object.keys(c.fate).filter((id) => c.fate[id] === f).sort((a, b) => pos(a) - pos(b) || a.localeCompare(b));
+  const impl = of("impl");
+  return [
+    ...impl.map((id, i) => ({ candidate: id, fate: "impl" as const, state: i === 0 ? "等实现线导入" : "排队：等前一个定论" })),
+    ...of("hold").map((id) => {
+      const waits = (row(id)?.waits_for ?? []).filter((w) => impl.includes(w) || w.startsWith("炼档"));
+      return { candidate: id, fate: "hold" as const, state: waits.length ? `挂起：等 ${waits.join("、")} 定论后再看映射` : "搁置：候选方案里的状态不变" };
+    }),
+    ...of("exclude").map((id) => ({ candidate: id, fate: "exclude" as const, state: "候选方案里记为已排除" })),
+  ];
+}

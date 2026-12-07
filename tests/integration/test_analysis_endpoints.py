@@ -1,4 +1,4 @@
-"""方案分析界面的后端（scripts/analysis_hub.py）：读引擎工作区的端点与第 1、2 次确认的提交。不需要 Docker。
+"""方案分析界面的后端（scripts/analysis_hub.py）：读引擎工作区的端点与三次确认的提交。不需要 Docker。
 
 工作区由引擎最小版本在验收夹具上真跑出来（录好的模型输出回放），所以端点读到的就是引擎真实写下的文件；
 提交的决定块再交给同一个引擎续做，证明界面生成、端点收下的原文引擎读得懂。
@@ -174,7 +174,7 @@ def later(tmp_path):
     s.http.close()
 
 
-def test_gate_3_is_read_only_and_shows_the_placements(later):
+def test_gate_3_shows_the_placements(later):
     from paoding_fenjue.engine import run as engine_run
 
     s, url, out = later
@@ -200,9 +200,9 @@ def test_gate_3_is_read_only_and_shows_the_placements(later):
     assert ids["order.json"] == "a_42" and ids["report:G3"].startswith("local:")
     (eng.ws / "registered.json").unlink()
     status, e = _err(
-        url, f"/v1/analyses/{run}/decision", {"block": cases.g3_block(["C1"], "gamma"), "deliver_seq": 5}, s.human_token
+        url, f"/v1/analyses/{run}/decision", {"block": "【决定 v1】闸点 2\n确认：C1", "deliver_seq": 5}, s.human_token
     )
-    assert (status, e["code"]) == (409, "not_yet")
+    assert (status, e["code"]) == (400, "wrong_gate") and "第 3 次确认" in e["detail"]
     assert eng.state == json.loads((eng.ws / "run.json").read_text(encoding="utf-8"))  # 端点不改工作区
 
 
@@ -415,3 +415,108 @@ def test_ui_gate_2_block_is_what_the_engine_renders():
     assert decision.render(decision.parse(ui)) == ui
     to_g1 = "【决定 v1】闸点 2\n退回：闸点1\n备注：退回第 1 次确认：候选要重挑"
     assert decision.render(decision.parse(to_g1)) == to_g1
+
+
+# ------------------------------------------------------------ 第 3 次确认（界面二期 U3）
+
+
+@pytest.fixture
+def at_g3(tmp_path):
+    """丁（三个候选，C3 等 C2 定论）走到第 3 次确认。"""
+    root = tmp_path / "analyses"
+    eng, _ = _to(root, "delta", 3)
+    s = Stack(StackConfig.load(tmp_path / "home", port=0, executor="none", analyses_dir=root))
+    url = s.http.serve()
+    yield s, url, eng
+    s.http.close()
+
+
+def _g3(*lines: str) -> str:
+    return "\n".join(["【决定 v1】闸点 3", *lines])
+
+
+def test_gate_3_decision_is_checked_like_the_engine(at_g3):
+    s, url, eng = at_g3
+    d = call(url, f"/v1/analyses/{G2}")
+    assert d["step"] == "G3" and d["waiting"] == {"gate": "G3", "deliver_seq": 5, "submitted": False}
+    assert [p["candidate"] for p in d["placements"]] == ["C1", "C2", "C3"]
+    path = f"/v1/analyses/{G2}/decision"
+    bad = [
+        (_g3("交实现线：C1，C2，C9"), "unknown_candidate"),
+        (_g3("退回：闸点1"), "bad_back"),  # 引擎把任何闸点都当回到第 2 次确认：只收写对的
+        (_g3("交实现线：C1", "退回：闸点2"), "back_alone"),
+        (_g3("存入资料库：报告", "退回：闸点2"), "back_alone"),
+        (_g3("交实现线：C1，C2，C3", "搁置：C3（等 C2）"), "two_ways"),
+        (_g3("交实现线：C1，C2"), "undecided"),
+        (_g3("交实现线：C1，C2", "排除：C3"), "unparsed"),  # 排除必须附理由
+        ("【决定 v1】闸点 2\n确认：C1", "wrong_gate"),
+    ]
+    for block, code in bad:
+        status, e = _err(url, path, {"block": block, "deliver_seq": 5}, s.human_token)
+        assert (status, e["code"]) == (400, code), (block[:40], e)
+    # 挂起的不能直接交实现线（集成顺序里 held 的那一个）
+    sha = eng.state["artifacts"]["order.json"]
+    p = eng.ws / "artifacts" / f"{sha}.json"
+    order = json.loads(p.read_text(encoding="utf-8"))
+    p.write_text(
+        json.dumps({**order, "held": [{"candidate": "C3", "why": "exclusive_pending"}]}, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    status, e = _err(url, path, {"block": _g3("交实现线：C1，C2，C3"), "deliver_seq": 5}, s.human_token)
+    assert (status, e["code"]) == (400, "held") and "二选一待你定" in e["detail"]
+    p.write_text(json.dumps(order, ensure_ascii=False), encoding="utf-8")
+    assert eng.state == json.loads((eng.ws / "run.json").read_text(encoding="utf-8"))  # 端点不改工作区
+
+
+def test_gate_3_ui_block_reaches_the_handoff(at_g3):
+    """界面生成的原文（交实现线、搁置带理由、排除、存入资料库、退回、备注一行）端点收下，引擎读得懂，交接完成。"""
+    s, url, eng = at_g3
+    block = _g3(
+        "交实现线：C1，C2", "搁置：C3（等 C2 定论后再看）", "排除：无", "存入资料库：无", "退回：无", "备注：先做 C1"
+    )
+    row = call(url, f"/v1/analyses/{G2}/decision", {"block": block, "deliver_seq": 5}, s.human_token)["submitted"]
+    assert row["decision"]["to_implementation"] == ["C1", "C2"]
+    assert row["decision"]["hold"] == [{"candidate": "C3", "why": "等 C2 定论后再看"}]
+    assert eng.follow_up(row["block"]).gate is None
+    d = call(url, f"/v1/analyses/{G2}")
+    assert d["step"] == "done" and [i["candidate"] for i in d["handoff"]["items"]] == ["C1", "C2"]
+    assert d["g3"]["hold"] == {"C3": "等 C2 定论后再看"} and d["gates"][2]["decision"]["note"] == "先做 C1"
+
+
+def test_gate_3_back_to_gate_2_and_library_import(at_g3):
+    s, url, eng = at_g3
+    path = f"/v1/analyses/{G2}/decision"
+    row = call(
+        url, path, {"block": _g3("退回：闸点2", "备注：退回第 2 次确认：C2 要再改"), "deliver_seq": 5}, s.human_token
+    )["submitted"]
+    assert eng.follow_up(row["block"]).gate == "G2"
+    assert call(url, f"/v1/analyses/{G2}")["step"] == "G2"
+
+
+def test_gate_3_library_import_is_parsed(at_g3):
+    s, url, _ = at_g3
+    block = _g3("交实现线：C1", "搁置：C2（再看看）", "排除：C3（与 C2 重复）", "存入资料库：报告", "退回：无")
+    row = call(url, f"/v1/analyses/{G2}/decision", {"block": block, "deliver_seq": 5}, s.human_token)["submitted"]
+    assert row["decision"]["library_import"] is True and row["decision"]["exclude"] == [
+        {"candidate": "C3", "why": "与 C2 重复"}
+    ]
+
+
+def test_ui_gate_3_block_is_what_the_engine_renders():
+    """界面 g3Block（web/src/model/analysis.ts）与引擎 decision.render 逐字节相同。
+
+    web/tests/analysis.test.tsx 钉了同一段。"""
+    from paoding_fenjue.engine import decision
+
+    ui = (
+        "【决定 v1】闸点 3\n交实现线：C1\n搁置：C2（等 C1 定论后再看）\n排除：C3（与 C2 重复）\n"
+        "存入资料库：报告\n退回：无\n备注：先做 C1"
+    )
+    assert decision.render(decision.parse(ui)) == ui
+    redo = (
+        "【决定 v1】闸点 3\n交实现线：C1\n搁置：无\n排除：无\n存入资料库：无\n退回：C2\n"
+        "备注：重新映射 C2：替换对象写错了"
+    )
+    assert decision.render(decision.parse(redo)) == redo
+    to_g2 = "【决定 v1】闸点 3\n退回：闸点2\n备注：退回第 2 次确认：C2 要再改"
+    assert decision.render(decision.parse(to_g2)) == to_g2
