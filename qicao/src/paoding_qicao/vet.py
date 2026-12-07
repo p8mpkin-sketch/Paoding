@@ -31,6 +31,14 @@ from .stated import BadPick, candidates
 
 # 题面里写明的地址默认不进授权范围的原因（stated.Stated.aside）
 _ASIDE = {"quoted": "起草认作引用材料里的", "quote": "引号或引用行里的", "code": "代码里的"}
+# 起草给错、已丢掉的可降级项（体质修炼 008）：说明落在哪一栏、怎么称呼它
+_DROPPED = {
+    "deliverable": ("deliverable", "交付物"),
+    "deadline": ("budget.wall_s", "时长"),
+    "spend": ("budget.usd_milli", "金额"),
+    "tier_guess": ("budget", "难度档位"),
+    "materials": ("materials", "材料"),
+}
 ANSWER_SLOT = "$answer"  # 提交前由调用方换成保密库的 VaultRef
 
 
@@ -154,6 +162,12 @@ def vet(
                 + ("执行时要访问外部地址会按需申请" if settings.grants_runtime else "这次不开任何出站")
             ),
         )
+
+    # 可降级的项起草给错了（体质修炼 008）：只丢那一项，照实说一句；其余照草案走，不退回按原话开题
+    gone = {name for name, _ in d.dropped}
+    for name, why in d.dropped:
+        where, label = _DROPPED[name]
+        note("draft_field_dropped", where, f"起草给的{label}不能用（{why}），这一项按缺省处理")
 
     # ---------- 目标 ----------
     goal_text = "".join(ext.span(s).value for s in d.goal_sentence)  # type: ignore[union-attr]
@@ -463,7 +477,14 @@ def vet(
         else:
             wall = val
     for sp_kind, chosen, label in (("money", d.spend, "金额"), ("duration", d.deadline, "时长")):
-        if chosen is None and ext.of(sp_kind) and not raw and not (external is not None and sp_kind == "duration"):
+        field_of = "spend" if sp_kind == "money" else "deadline"
+        if (
+            chosen is None
+            and ext.of(sp_kind)
+            and not raw
+            and field_of not in gone
+            and not (external is not None and sp_kind == "duration")
+        ):
             note(f"unclaimed_{sp_kind}", "budget", f"原文里有{label}，起草没有指认它；用的是默认值")
     if tier_src == "model":
         note("model_tier", "budget", f"档位 {tier} 是起草模型猜的")
