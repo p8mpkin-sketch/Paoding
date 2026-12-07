@@ -51,17 +51,31 @@ def stack(home):  # noqa: F811
     s.close()
 
 
+AS_IT = "：事件上的身份是它的那一个人（human）"
+NOT_ME = AS_IT + "，不是 --actor 给的 cz"
+
+
+def via(stack, who=""):
+    return f"[证据] 这次写交给了运行中的全栈（{stack.url}）{who}\n"
+
+
 def test_with_a_running_stack_every_write_goes_through_it_and_it_sees_them_at_once(home, stack):  # noqa: F811
     code, out = pd(home, "problem", "open", str(home / "p.yaml"))
     assert code == 0 and out.startswith("[证据] 已开题 p1\n") and "reversibility = r0" in out  # 画像读自写完补读的状态
+    # 输出末尾说清楚：写交给了全栈，事件上的身份是它的那一个人，不是 --actor 给的
+    assert out.endswith(via(stack, NOT_ME))
     assert "p1" in stack.svc.state["problems"]  # 运行中的图服务当场就有，不用重启
     code, out = pd(home, "--pid", "p1", "hint", "add", "先看配置文件")
-    assert code == 0 and out == "[证据] 已加 h_4\n"
+    assert code == 0 and out == "[证据] 已加 h_4\n" + via(stack, NOT_ME)
+    code, out = pd(home, "--actor", "human", "--pid", "p1", "hint", "add", "再看日志")
+    assert code == 0 and out == "[证据] 已加 h_5\n" + via(stack, AS_IT)
     assert stack.svc.state["hints"]["h_4"]["text"] == "先看配置文件"
     assert pd(home, "profile", "p1", "--override", "info=partial", "--reason", "材料不全")[0] == 0
     assert stack.svc.state["problems"]["p1"]["profile"]["info"] == "partial"
     assert pd(home, "--pid", "p1", "hint", "close", "h_4")[0] == 0
     assert stack.svc.state["hints"]["h_4"].get("closed")
+    code, out = pd(home, "status", "p1")  # 只读：不写，不说
+    assert code == 0 and "交给了运行中的全栈" not in out
     # 写都经它：事件的身份是它的令牌的那个人，链头与日志一致
     evs = stack.svc.events("p1")
     assert {e["actor"]["id"] for e in evs if e["actor"]["kind"] == "human"} == {"human"}
@@ -72,10 +86,12 @@ def test_a_rejection_from_the_stack_reads_the_same_as_a_local_one(home, stack): 
     assert pd(home, "problem", "open", str(home / "p.yaml"))[0] == 0
     code, out = pd(home, "--pid", "p1", "hint", "close", "h_99")
     assert code == 1 and out.startswith("[证据] 被拒：") and "h_99" not in stack.svc.state["hints"]
+    assert out.endswith(via(stack))  # 被拒没有事件，就不说身份
 
 
 def test_without_a_running_stack_pd_writes_locally_and_first_reads_what_others_wrote(home):  # noqa: F811
-    assert pd(home, "problem", "open", str(home / "p.yaml"))[0] == 0
+    code, out = pd(home, "problem", "open", str(home / "p.yaml"))
+    assert code == 0 and "交给了运行中的全栈" not in out  # 本机写，身份就是 --actor，不多说
     stale = Local(home / "data", {"kind": "human", "id": "cz"})  # 先打开、先回放
     assert pd(home, "--pid", "p1", "hint", "add", "甲")[0] == 0  # 别的 pd 在它之后写了一条
     out = stale.submit("p1", "k-close", [{"op": "hint", "body": {"close": "h_4"}}])
