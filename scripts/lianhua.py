@@ -46,6 +46,7 @@ from paoding_fenjue.engine import handoff as ho
 from paoding_fenjue.shapes import gongfa_digest
 
 ROOT = Path(__file__).resolve().parents[1]
+REPO = ROOT  # 仓库本身（测试里 ROOT 会换成临时目录，这一个不换）：试火记录的原件不许放在它里面
 DOSSIERS = ROOT / "docs" / "design" / "fenjue" / "dossiers"
 PKG = ROOT / "fenjue" / "src" / "paoding_fenjue"
 GONGFA = PKG / "gongfa.json"
@@ -245,28 +246,52 @@ def cmd_ruwei(a: argparse.Namespace) -> None:
 
 
 def _record(path: str | None) -> dict[str, Any] | None:
-    """试火记录：试火台写出的那个文件。炼档里记它的哈希；定阶时原件存一份到炼档目录下的 `records/<档号>.json`。"""
+    """试火记录：试火台写出的那个文件。炼档里记它的哈希（`trial_record.hash`），原件不进仓库（见 `_local`）。"""
     return json.loads(Path(path).read_text(encoding="utf-8")) if path else None
 
 
-def records() -> dict[str, dict[str, Any]]:
-    """存下来的试火记录原件：档号 → 记录。"""
-    return {p.stem: json.loads(p.read_text(encoding="utf-8")) for p in sorted((DOSSIERS / "records").glob("*.json"))}
+def _local(path: str | None) -> Path | None:
+    """放试火记录原件的目录（异议 2，cz 2026-12-07 取甲）：在跑试火的那台电脑上，不在仓库里。原件里有逐臂的模型
+    名与版本、逐题次的过线结论，是读数；仓库只存它的哈希（炼档的 `trial_record.hash`）。"""
+    if not path:
+        return None
+    where = Path(path).expanduser().resolve()
+    for inside in (REPO, DOSSIERS.resolve()):
+        if where == inside or inside in where.parents:
+            raise lh.StepError(f"试火记录的原件不进仓库：{where} 在 {inside} 里面，换一个本机目录")
+    return where
 
 
-def cmd_history(a: argparse.Namespace) -> None:
-    """品阶史的核对，两半一起：前一半看炼档里记下的，后一半拿存下来的记录原件重算。"""
+def records(where: Path) -> dict[str, dict[str, Any]]:
+    """本机目录里存着的试火记录原件：档号 → 记录。"""
+    return {p.stem: json.loads(p.read_text(encoding="utf-8")) for p in sorted(where.glob("*.json"))}
+
+
+def all_dossiers() -> dict[str, dict[str, Any]]:
     ds = {}
     for p in sorted(DOSSIERS.glob("[0-9]*-*.json")):
         d = json.loads(p.read_text(encoding="utf-8"))
         ds[str(d["dossier"])] = d
-    g = gongfa_raw()
-    errors = lh.check_history(g, ds) + lh.recheck_history(g, ds, records())
+    return ds
+
+
+def cmd_history(a: argparse.Namespace) -> None:
+    """品阶史的核对。前一半看炼档里记下的（CI 也跑这一半）；给了 `--records`（本机放原件的目录）再跑后一半：
+    要试火的炼档拿原件把结局重算一遍。原件不进仓库，后一半只在存原件的那台电脑上跑。"""
+    ds, g = all_dossiers(), gongfa_raw()
+    where = _local(a.records)
+    errors = lh.check_history(g, ds)
+    if where is not None:
+        errors += lh.recheck_history(g, ds, records(where))
     for e in errors:
         print(e)
     if errors:
         raise SystemExit(1)
-    print(f"品阶史 {len(g.get('history') or [])} 行都对得上")
+    n = len(g.get("history") or [])
+    if where is None:
+        print(f"品阶史 {n} 行都对得上（前一半）。后一半拿原件重算结局：在存原件的电脑上加 --records <目录> 再跑")
+    else:
+        print(f"品阶史 {n} 行都对得上（两半；原件取自 {where}）")
 
 
 def cmd_plan(a: argparse.Namespace) -> None:
@@ -377,12 +402,25 @@ def cmd_ronghuo(a: argparse.Namespace) -> None:
 
 
 def cmd_jue(a: argparse.Namespace) -> None:
-    _canaries(load(a.no), _record(a.record), a.canaries)
-    d, g = lh.jue(load(a.no), gongfa_raw(), a.by, a.date or _today(), a.outcome, a.condition, record=_record(a.record))
+    record, where = _record(a.record), _local(a.records)
+    if record is not None and lh.needs_plan(load(a.no)) and where is None:
+        raise lh.StepError(
+            "要试火计划的炼档定阶要给 --records <本机目录>：试火记录的原件存在那里、不进仓库，"
+            "定阶之前拿那里的原件把品阶史重算一遍"
+        )
+    _canaries(load(a.no), record, a.canaries)
+    d, g = lh.jue(load(a.no), gongfa_raw(), a.by, a.date or _today(), a.outcome, a.condition, record=record)
+    if record is not None and where is not None and lh.needs_plan(d):
+        # 定阶之前在本机把品阶史两半都跑一遍（连同这一份）：对不上就不定阶，什么都不写
+        ds, kept = {**all_dossiers(), str(d["dossier"]): d}, {**records(where), str(d["dossier"]): record}
+        errors = lh.check_history(g, ds) + lh.recheck_history(g, ds, kept)
+        if errors:
+            raise lh.StepError("定阶之前拿本机的原件把品阶史重算了一遍，对不上：" + "；".join(errors))
+        # 原件先存进本机目录再写炼档：存不下就什么都不改。以后重算后一半拿它
+        where.mkdir(parents=True, exist_ok=True)
+        _write_json(where / f"{d['dossier']}.json", record)
+        print(f"试火记录的原件存在 {where / (str(d['dossier']) + '.json')}（不进仓库；炼档里记着它的哈希）")
     save(d)
-    if a.record and lh.needs_plan(d):  # 原件存一份：品阶史核对的后一半拿它重算
-        (DOSSIERS / "records").mkdir(parents=True, exist_ok=True)
-        _write_json(DOSSIERS / "records" / f"{d['dossier']}.json", _record(a.record))
     if g != gongfa_raw():
         dg = archive(g)  # 先存档再生效：新开的题记下的摘要，存档里一定有
         _write_json(GONGFA, g)
@@ -620,8 +658,10 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--date")
     p.add_argument("--record", help="试火记录（JSON）：定阶之前核它的哈希并重算结局")
     p.add_argument("--canaries", help="放三只金丝雀结果的目录：定阶之前再核一次")
+    p.add_argument("--records", help="本机放试火记录原件的目录（不在仓库里）：要试火计划的炼档必给")
     p.set_defaults(fn=cmd_jue)
-    p = sub.add_parser("history", help="品阶史的核对：每一行指向一份裁决，要试火的炼档拿记录原件重算结局")
+    p = sub.add_parser("history", help="品阶史的核对：每一行指向一份裁决；给了 --records 再拿原件重算结局")
+    p.add_argument("--records", help="本机放试火记录原件的目录（不在仓库里）：给了才跑后一半")
     p.set_defaults(fn=cmd_history)
     p = sub.add_parser("canary", help="拿一只经试火台跑出来的金丝雀判一次（现行设计 9.3）")
     p.add_argument("--name", required=True, choices=list(lh.BENCH_CANARIES))

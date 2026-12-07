@@ -314,8 +314,10 @@ python -m liangju.shihuotai record --batch $B --questions questions.json --plan 
 - **试火台的版本。** 记录里的 `bench` 是出读数的那几个文件（`BENCH_FILES`）的内容摘要。金丝雀是对着某一版判对
   的，这几个文件一改，版本就变，三只都要重跑。
 
-品阶史核对的后一半（拿记录的原件重算结局）在 `lianhua.recheck_history`：定阶时记录的原件存一份到炼档目录下的
-`records/<档号>.json`，`scripts/lianhua.py history` 与 CI 拿它重算。
+品阶史核对的后一半（拿记录的原件重算结局）在 `lianhua.recheck_history`。原件是读数，不进仓库（cz 2026-12-07）：
+定阶时 `scripts/lianhua.py jue … --records <本机目录>` 把原件存进跑试火的那台电脑上的目录（在仓库里的目录拒收），
+定阶之前先拿那里的原件把品阶史两半重算一遍；平时 `scripts/lianhua.py history --records <本机目录>`。仓库只存原件的
+哈希（炼档的 `trial_record.hash`），CI 只跑前一半，并核仓库里没有原件。
 
 **现在还没有的**：三只金丝雀的命令齐了（下一小节），但还没有拿真模型跑过。
 

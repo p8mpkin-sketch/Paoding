@@ -140,8 +140,10 @@ def test_grade_history_matches_the_verdicts():
     """品阶史里带档号的每一阶，都是那份档裁决的品阶；只追加（test_fenjue 另核 0..jie 连续）。"""
     ds = dossiers()
     assert lh.check_history(gongfa(), ds) == []  # 每一行都指向一份裁决；过了试火划线的指向带试火记录的炼档
-    kept = {p.stem: load(p) for p in sorted((DOSSIERS / "records").glob("*.json"))}  # 试火记录的原件
-    assert lh.recheck_history(gongfa(), ds, kept) == []  # 后一半：要试火的炼档拿原件重算，结局与裁决对得上
+    # 后一半（拿试火记录的原件重算结局）不在 CI：原件留在跑试火的那台电脑上，不进仓库（异议 2，cz 2026-12-07
+    # 取甲），由 cz 定阶时在本机跑（`scripts/lianhua.py jue/history --records <本机目录>`）。CI 只核炼档里记着原件
+    # 的哈希、计划哈希前后对得上（check_history 已核），并且仓库里没有原件
+    assert not (DOSSIERS / "records").exists(), "试火记录的原件不进仓库：留在本机，仓库只存哈希"
     for h in gongfa()["history"]:
         if "dossier" in h:
             d = ds.get(h["dossier"])
