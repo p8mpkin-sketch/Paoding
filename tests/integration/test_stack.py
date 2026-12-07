@@ -133,6 +133,11 @@ def test_full_stack_solves_a_problem_end_to_end(tmp_path):
         assert all(c["ok"] for c in hz["components"].values()), hz
         final = wait_terminal(url, PID, 120)
         assert watcher.closed.wait(10)
+        # 关题时在途的会话还要交回用量、释放租约（判官可能先于会话收尾一步关题）：都交回了再取日志与预算，
+        # 否则取到的日志里少那一条释放。真没交回的，下面“没有悬着的租约”那一句照样报
+        deadline = time.monotonic() + 30
+        while [l for l in stack.graph.state["leases"].values() if l["active"]] and time.monotonic() < deadline:
+            time.sleep(0.2)
         evs = call(url, f"/v1/problems/{PID}/events?after=0&limit=5000")["events"]
         budget = call(url, f"/v1/problems/{PID}/budget")
         g = stack.graph
