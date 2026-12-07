@@ -495,6 +495,13 @@ class ToolHost:
                 "detail": f"{target} 在授权范围里，但执行层这会儿接不上这个出站目标：{ready['unsupported']}。"
                 "再调用一次 request_access 会重新试着接上；还是接不上，就换不需要它的做法，交付时写明缺这个地址。",
             }
+        elif target.rpartition(":")[0] in ready.get("absent", ()):  # 体质修炼 009：范围里有它，这一刻却不在跑
+            return {
+                **out,
+                "status": "unavailable",
+                "detail": f"{target} 在授权范围里，但它这会儿不是这台机器上在跑的服务（可能被重建换了名字，或者停了）。"
+                "它起来之后再调用一次 request_access 就会接上；地址换了的话，用新地址申请。",
+            }
         return out
 
     def _shut(self, target: str, risk: str) -> dict[str, Any] | None:

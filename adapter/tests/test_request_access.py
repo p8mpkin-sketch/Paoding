@@ -212,6 +212,19 @@ def test_a_hand_written_r2_rule_on_a_shift_model_task_is_reported_as_unavailable
     assert r["status"] == "granted" and "detail" not in r
 
 
+def test_a_granted_target_that_is_not_running_now_is_reported_as_unavailable(tmp_path):
+    """体质修炼 009：执行层对齐时报这个目标这一刻不是在跑的本机容器（absent）。回话不说已批准，说它现在不在、
+    起来之后再申请一次就接上、地址换了用新地址；别的目标不在不影响这一个。"""
+    g, host = open_lane_host(tmp_path, "r1")
+    host.access = lambda: {"added": [], "removed": [], "absent": ["relay.lab"]}
+    r = host.call("request_access", {"target": "relay.lab:8810", "why": "连评测台"})
+    assert (r["status"], r["risk"]) == ("unavailable", "r1") and "已批准" not in r["detail"]
+    assert "不是这台机器上在跑的服务" in r["detail"] and "用新地址申请" in r["detail"]
+    host.access = lambda: {"added": [], "removed": [], "absent": ["old.lab"]}
+    r = host.call("request_access", {"target": "relay.lab:8810", "why": "连评测台"})
+    assert r["status"] == "granted" and "detail" not in r
+
+
 def test_what_a_session_without_an_intent_may_reach():
     """不服务于 Intent 的会话的（风险上限，标 r2 的编不编）。做完模型的题上批了就开（体质修炼 006-9）：
     求解与复核会话编入授权范围里没撤销的全部规则；班次模型的题、bootstrap 会话照旧。"""

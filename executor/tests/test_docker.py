@@ -443,6 +443,52 @@ def test_hot_change_and_revoke(ex, tmp_path, duo):
     assert sid not in left and duo in left
 
 
+def test_a_target_that_is_not_running_does_not_stop_the_sandbox(ex, tmp_path, duo):
+    """体质修炼 009（2026-12-08 评测台）：平台每次开启实例都换一个新容器名，范围里留下的旧名字已经不在。
+    起沙箱时不在的目标先不接、不起闸门、记进 absent，在的照常通；它起来之后，下一次对齐就接上。"""
+    gone = f"pdt-{uuid.uuid4().hex[:6]}-gone"  # 从来没有这个容器
+    later = f"pdt-{uuid.uuid4().hex[:6]}-later"
+    scope = [WS_RULE, _net(duo, 8080), _net(gone, 1337), _net(later, 8080)]
+    spec = compile_spec("ab", scope, ENV, "r0", False, str(tmp_path))
+    sid = ex.launch(spec, "l_1")
+    info = ex._live[sid]
+    assert info["absent"] == sorted([gone, later]) and info["targets"] == [duo] and list(info["gate_of"]) == [duo]
+    assert ex.exec(sid, GET.format(h=duo, p=8080), "p1", "a").output.strip() == "200"
+    assert ex.exec(sid, PROBE.format(h=later, p=8080), "p1", "b").exit_code != 0
+    # 范围没变，还不在的照旧不在：对齐不抛，照实说哪些不在
+    assert ex.reconcile(sid, spec) == {"added": [], "removed": [], "absent": sorted([gone, later])}
+    subprocess.run(
+        ["docker", "run", "-d", "--name", later, IMAGE, "python", "-c", TWO_PORTS], check=True, capture_output=True
+    )
+    try:
+        assert ex.reconcile(sid, spec) == {"added": [later], "removed": [], "absent": [gone]}
+        assert ex.exec(sid, GET.format(h=later, p=8080), "p1", "c").output.strip() == "200"
+        assert ex.exec(sid, PROBE.format(h=later, p=8081), "p1", "d").exit_code == 7  # 照旧只开写明的口
+        assert ex.exec(sid, GET.format(h=duo, p=8080), "p1", "e").output.strip() == "200"
+        # 撤掉不在的那一条：没有闸门可拆，也不去摘网
+        kept = [WS_RULE, _net(duo, 8080), {**_net(gone, 1337), "revoked": 5}, _net(later, 8080)]
+        out = ex.reconcile(sid, compile_spec("ab", kept, ENV, "r0", False, str(tmp_path)))
+        assert out == {"added": [], "removed": [gone]} and ex._live[sid]["absent"] == []
+    finally:
+        subprocess.run(["docker", "rm", "-f", later], capture_output=True)
+
+
+def test_a_grant_for_a_target_that_is_gone_does_not_block_the_one_that_is_there(ex, tmp_path, duo):
+    """会话中途一次对齐里既有新批的在跑的目标，又有已经被删的旧目标：在的照常接上，不在的照实报，不抛。"""
+    old = f"pdt-{uuid.uuid4().hex[:6]}-old"
+    subprocess.run(["docker", "run", "-d", "--name", old, IMAGE, "sleep", "60"], check=True, capture_output=True)
+    sid = ex.launch(compile_spec("ag", [WS_RULE, _net(old, 1337)], ENV, "r0", False, str(tmp_path)), "l_1")
+    assert ex._live[sid]["absent"] == []
+    subprocess.run(["docker", "rm", "-f", old], capture_output=True)  # 平台把实例重建成了新名字
+    spec = compile_spec("ag", [WS_RULE, _net(old, 1337), _net(duo, 8081)], ENV, "r0", False, str(tmp_path))
+    assert ex.reconcile(sid, spec) == {"added": [duo], "removed": []}  # 旧的接过、规则没变：不动它
+    assert ex.exec(sid, GET.format(h=duo, p=8081), "p1", "a").output.strip() == "200"
+    # 下一个会话：旧名字在范围里却已不在，沙箱照样起得来
+    nxt = ex.launch(spec, "l_2")
+    assert ex._live[nxt]["absent"] == [old]
+    assert ex.exec(nxt, GET.format(h=duo, p=8081), "p1", "b").output.strip() == "200"
+
+
 HOLD = (
     "import socket,time,os\n"
     "s=socket.create_connection(('{h}',{p}),timeout=3)\n"

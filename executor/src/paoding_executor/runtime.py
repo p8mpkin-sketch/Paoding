@@ -38,7 +38,7 @@ from typing import Any
 from paoding_graph.contract import BlobPort, GraphPort
 
 from .capture import Capture, pump
-from .compile import ExecSpec, ScopeError, split_address
+from .compile import ExecSpec, split_address
 
 ECHO_LIMIT = 8 * 1024  # 回显上限 8 KB，超过只回头尾（§3.4.2）
 MAX_CAPTURE = 256 * 1024 * 1024  # 单个 Blob 上限；超过保留头尾并置 truncated（§3.2.2）
@@ -251,10 +251,14 @@ class DockerExecutor:
         self._network(net, labels)
         if hosts:
             self._network(up, labels)
-        for host in hosts:
-            if _docker("inspect", "--type", "container", host, check=False).returncode != 0:
-                raise ScopeError(f"M0 只支持本机题目容器作为出站目标：{host!r} 不是容器")
-            _docker("network", "connect", "--alias", host, up, host)  # 目标只接上游网络，沙箱够不着
+        # 体质修炼 009：范围里这一刻不在跑的目标（题目实例被重建换了名、上一个会话批的主机已经没了、不是本机容器的
+        # 名字）先不接、不起闸门，记进 absent，之后每次对齐再试。以前一个不在就整个沙箱起不来，会话连败、题停下等人
+        present = {h: rules for h, rules in hosts.items() if _attach(host=h, up=up)}
+        absent = sorted(set(hosts) - set(present))
+        if absent:
+            LOG.warning(
+                "沙箱 %s：授权范围里这些出站目标现在不是在跑的本机容器，先不接，之后对齐时再试：%s", sid, absent
+            )
         lim = spec.limits
         args = [
             "run",
@@ -289,14 +293,15 @@ class DockerExecutor:
             args += ["--tmpfs", "/workspace"]
         # 墙钟上限：容器自己到点退出，不靠外面记得来杀（limits.wall_s，§3.6.2）
         _docker(*args, spec.image, "sleep", str(int(lim.wall_s)))
-        gate_of = self._start_gates(sid, net, up, hosts, labels, lease_id, lim.wall_s)
+        gate_of = self._start_gates(sid, net, up, present, labels, lease_id, lim.wall_s)
         with self._book:
             self._doomed.pop(sid, None)  # 重建成功：不再待确认
             self._live[sid] = {
                 "spec": spec,
                 "net": net,
                 "up": up if hosts else None,
-                "targets": sorted(hosts),
+                "targets": sorted(present),
+                "absent": absent,
                 "gate_of": gate_of,
                 "gates": [gate_of[h] for h in sorted(gate_of)],
                 "lease": lease_id,
@@ -343,32 +348,52 @@ class DockerExecutor:
     def _reconcile(self, sid: str, spec: ExecSpec) -> dict[str, list[str]]:
         info = self._info(sid)
         old, new = _by_host(info["spec"]), _by_host(spec)
+        was_absent = set(info.get("absent", ()))
         drop = sorted(h for h in old if old[h] != new.get(h))
-        add = sorted(h for h in new if new[h] != old.get(h))
+        # 上次不在的目标每次对齐都再试（体质修炼 009）：它起来了就接上
+        add = sorted(h for h in new if new[h] != old.get(h) or h in was_absent)
         gate_of: dict[str, str] = dict(info["gate_of"])
         for host in drop:
-            _docker("rm", "-f", "-v", gate_of.pop(host), check=False)
-            if host not in new and info["up"]:
+            gate = gate_of.pop(host, None)  # 不在的目标没有闸门
+            if gate is not None:
+                _docker("rm", "-f", "-v", gate, check=False)
+            if host not in new and info["up"] and host not in was_absent:
                 _docker("network", "disconnect", "-f", info["up"], host, check=False)
+        absent: list[str] = []
         if add:
             up = info["up"] or f"{sid}-up-net"
             if info["up"] is None:
                 self._network(up, info["labels"])
                 info["up"] = up
             for host in add:
-                if host in old:
+                if host in old and host not in was_absent:
                     continue  # 目标已接在上游网络上
-                if _docker("inspect", "--type", "container", host, check=False).returncode != 0:
-                    raise ScopeError(f"M0 只支持本机题目容器作为出站目标：{host!r} 不是容器")
-                _docker("network", "connect", "--alias", host, up, host)
+                if not _attach(host=host, up=up):
+                    absent.append(host)
             left = None if info["deadline"] is None else max(1, int(info["deadline"] - time.monotonic()))
             gate_of.update(
                 self._start_gates(
-                    sid, info["net"], up, {h: new[h] for h in add}, info["labels"], info["lease"], left, fresh=True
+                    sid,
+                    info["net"],
+                    up,
+                    {h: new[h] for h in add if h not in absent},
+                    info["labels"],
+                    info["lease"],
+                    left,
+                    fresh=True,
                 )
             )
-        info.update(spec=spec, gate_of=gate_of, gates=[gate_of[h] for h in sorted(gate_of)], targets=sorted(new))
-        return {"added": add, "removed": [h for h in drop if h not in new]}
+        if absent:
+            LOG.warning("沙箱 %s：这些出站目标现在不是在跑的本机容器，先不接，下次对齐再试：%s", sid, absent)
+        info.update(
+            spec=spec,
+            gate_of=gate_of,
+            gates=[gate_of[h] for h in sorted(gate_of)],
+            targets=sorted(h for h in new if h not in absent),
+            absent=absent,
+        )
+        out = {"added": [h for h in add if h not in absent], "removed": [h for h in drop if h not in new]}
+        return {**out, "absent": absent} if absent else out
 
     def _start_gates(
         self,
@@ -802,6 +827,22 @@ def _teardown(sid: str) -> bool:
 def _running(name: str) -> bool:
     p = _docker("inspect", "--type", "container", "--format", "{{.State.Running}}", name, check=False)
     return p.returncode == 0 and p.stdout.decode().strip() == "true"
+
+
+def _attach(*, host: str, up: str) -> bool:
+    """把一个出站目标（本机容器）接到沙箱的上游网络上，别名就是它的名字；沙箱只够得着闸门，够不着它。
+    它这一刻不是在跑的本机容器（没有这个容器、停着、或者接的时候恰好被删了），返回 False，不抛。
+    别的失败（容器服务出错）照常抛出。体质修炼 009。"""
+    if not _running(host):
+        return False
+    p = _docker("network", "connect", "--alias", host, up, host, check=False)
+    if p.returncode == 0:
+        return True
+    if not _running(host):  # 接的时候被删了或停了：当它不在
+        return False
+    if b"already exists" in p.stderr:  # 已经接在这张网络上（重建沙箱时同名网络还在）
+        return True
+    raise subprocess.CalledProcessError(p.returncode, p.args, p.stdout, p.stderr)
 
 
 def _owned(name: str) -> str | None:

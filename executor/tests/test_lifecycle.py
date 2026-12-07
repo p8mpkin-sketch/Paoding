@@ -14,7 +14,7 @@ import pytest
 from test_docker import ENV, IMAGE, PROBE, FakeGraph, MemBlobs, _docker_ok
 
 from paoding_executor.compile import Limits, compile_spec
-from paoding_executor.contract import DockerExecutor, EnvManager, SandboxGone, ScopeError, sweep_orphans
+from paoding_executor.contract import DockerExecutor, EnvManager, SandboxGone, sweep_orphans
 from paoding_executor.runtime import LABEL, OWNER
 
 pytestmark = pytest.mark.skipif(not _docker_ok(), reason="需要 Docker 与本地镜像 python:3.12-slim")
@@ -79,8 +79,10 @@ def test_failed_launch_leaves_nothing_behind(ex, tmp_path):
         False,
         str(tmp_path),
     )
-    with pytest.raises(ScopeError):
-        ex.launch(spec, "l_1")
+    # 体质修炼 009：范围里的目标这一刻不在，不再让沙箱起不来（以前抛 ScopeError）；它记进 absent，拆掉也不留东西
+    sid = ex.launch(spec, "l_1")
+    assert ex._live[sid]["absent"] == ["no-such-container"] and ex._live[sid]["gate_of"] == {}
+    ex.destroy(sid)
     bad_image = compile_spec(
         "bad2", [], {"base": "no-such-image:none", "baseline_ref": "x"}, "r0", False, str(tmp_path)
     )
