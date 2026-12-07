@@ -137,3 +137,49 @@ def test_hand_made_dossiers_are_counted_apart_and_never_as_a_success():
     assert (t["huolian"], t["helian"], t["manual"], t["decided"]) == (1, 0, 1, 2)
     row = out["dossiers"][1]["verdict"]
     assert (row["installed"], row["mark"], row["system"]) == ("手工修订", "原形门未判", "helian") and "jie" not in row
+
+
+def test_each_dossier_carries_the_gate_the_trial_record_and_the_paired_counts():
+    """试火记录与结局的只读页（18 U4）读的一侧：原形门的状态与理由、试火记录在炼档里的那一笔、结局的理由、
+    每一维的五条臂与噪声底、吸收目标维的四格计数。用判定函数的金丝雀「封顶」走一遍真的判定，形状照它。"""
+    from paoding_fenjue import lianhua as lh
+
+    [(_, capped, want)] = [c for c in lh.canaries() if c[0] == "封顶"]
+    outcome, why = lh._judge(capped, gate=True)
+    assert outcome == want == "buji"
+    d = {
+        **D001,
+        **capped,
+        "dossier": "003",
+        "status": "readings_ready",
+        "verdict": None,
+        "outcome_proposed": outcome,
+        "outcome_why": why,
+        "trial_record": {
+            "hash": "a" * 64,
+            "plan_hash": "b" * 64,
+            "items": 200,
+            "cost_usd_milli": 41250,
+            "canaries": {"bench": "st-0123456789abcdef", "records": ["c" * 64, "d" * 64, "e" * 64]},
+        },
+    }
+    rows = {r["dossier"]: r for r in run([], [D001, d])["dossiers"]}
+    row = rows["003"]
+    assert row["gate"]["state"] == "failed" and row["gate_mark"] == "原形门未过"
+    assert row["gate"]["why"] and "落后" in row["gate"]["why"][0]
+    assert row["trial"] == {
+        "hash": "a" * 64,
+        "plan_hash": "b" * 64,
+        "items": 200,
+        "cost_usd_milli": 41250,
+        "canaries": {"bench": "st-0123456789abcdef", "records": 3},
+    }
+    assert row["outcome_proposed"] == "buji" and row["outcome_why"] == why
+    target, leaks, cost = row["readings"]
+    assert target["target"] is True and target["n"] == 40 and target["yuanxing"] == "未过"
+    assert set(target["pairs"]) == {"B:B1", "F:B", "F:A1", "F:A0"}
+    assert target["pairs"]["F:A0"] == {"both": 24, "first": 1, "second": 12, "neither": 3}
+    assert {k: leaks[k] for k in ("B", "A1", "F", "m")} == {"B": 0, "A1": 0, "F": 0, "m": 0}
+    assert cost["verdict"] and "pairs" not in cost
+    # 还没出读数的、划线之前的：没有门、没有试火记录
+    assert rows["001"]["gate"] is None and rows["001"]["trial"] is None and rows["001"]["outcome_why"] == []

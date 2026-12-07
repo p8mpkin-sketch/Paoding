@@ -3,10 +3,11 @@
 // 数据：GET /v1/evolution（组装根按每道题开题时记下的功法版本分组、分臂，FJ6）。只读：读数不驱动任何按钮的默认值，
 // 回滚与评审是人的决定，这一页不给按钮。
 import { Fragment, useEffect, useState } from "react";
-import type { EvoDossier, EvoHoldout, EvoOutcome, EvoStats, EvoStatus, Evolution as EvolutionDoc } from "../api/evolution-types";
+import type { EvoCells, EvoDossier, EvoGateState, EvoHoldout, EvoOutcome, EvoPair, EvoReading, EvoStats, EvoStatus, Evolution as EvolutionDoc } from "../api/evolution-types";
 import { useServices } from "../app/context";
 import { Mast } from "../kit";
-import { usd } from "../model/text";
+import { plain } from "../model/analysis";
+import { shortHash, usd } from "../model/text";
 import { HBars, Tile } from "../ui/Charts";
 import { Plain } from "../ui/registers";
 import { CapTabs, useAnalyses, waitingOf } from "./Analyses";
@@ -36,13 +37,30 @@ const STATUS: Record<EvoStatus, { word: string; step: number; tone: "wait" | "ok
   reverted: { word: "已回滚", step: 6, tone: "off" },
 };
 const KIND_WORD: Record<string, string> = { 新生: "新增", 异火: "外部方案优势", 本火: "基线保障", 共有: "通用指标" };
+/** 原方案对照（03 §3.1、现行设计 4.4）：两个记号公开显示，过了的不挂。 */
+const GATE_WORD: Record<EvoGateState, { word: string; tone: string; note: string }> = {
+  passed: { word: "已过", tone: "ok", note: "同等条件下，融合方案在目标指标上不比被集成的原方案差" },
+  unjudged: { word: "未判", tone: "wait", note: "还没有一次在同等条件下判出来的结果（原方案还跑不了、样本不够、条件不对等等）；结论最高“全面提升”，条件具备后补判" },
+  failed: { word: "未过", tone: "bad", note: "判了，输了：融合方案比原方案落后超过噪声底；只有之后的一次通过能摘掉" },
+};
+const MARK_NOTE: Record<string, string> = { 原形门未判: GATE_WORD.unjudged.note, 原形门未过: GATE_WORD.failed.note };
+/** 成对比较的两边（03 §3.1）。 */
+const PAIR_WORD: Record<EvoPair, string> = { "F:A0": "融合方案 对 原方案", "F:B": "融合方案 对 基线", "F:A1": "融合方案 对 外部方案移植", "B:B1": "基线 对 基线复跑" };
+const PAIR_ORDER: EvoPair[] = ["F:B", "F:A1", "F:A0", "B:B1"];
+/** 读数表的各条臂；只列这份记录里有数的那几条。 */
+const ARM_COLS: [keyof EvoReading, string][] = [["B", "基线"], ["B1", "基线复跑"], ["A1", "外部方案移植"], ["F", "融合方案"], ["A0", "原方案"]];
 const FEW = 10; // 每臂已结束的任务少于这个数时只提示“样本少”，不下结论（界面提示，不是告警门槛）
 
 const pct = (x: number | null) => (x === null ? "—" : `${Math.round(x * 100)}%`);
 const mins = (s: number | null) => (s === null ? "—" : s < 60 ? `${s} 秒` : `${(s / 60).toFixed(1).replace(/\.0$/, "")} 分`);
 const money = (m: number | null) => (m === null ? "—" : usd(m));
 const short = (d: string | null) => (d ? `${d.slice(0, 5)}…${d.slice(-4)}` : "—");
-const num = (x: number | undefined) => (x === undefined ? "—" : String(x));
+const num = (x: number | string | undefined) => (x === undefined ? "—" : String(x));
+
+/** 记号：原方案对照未判 / 未过（界面用词：原形门 → 原方案对照）。 */
+export function Mark({ mark }: { mark: string }) {
+  return <span className={`ev-mark ${mark.endsWith("未过") ? "bad" : "wait"}`} data-ev-mark={mark} title={MARK_NOTE[mark]}>{plain(mark)}</span>;
+}
 
 function useEvolution(): { doc: EvolutionDoc | null; error: string | null } {
   const { api } = useServices();
@@ -91,6 +109,8 @@ function DossierRow({ d }: { d: EvoDossier }) {
         <td data-ev-outcome={v?.outcome ?? d.outcome_proposed ?? ""}>
           {v ? OUTCOME_WORD[v.outcome] : d.outcome_proposed ? `${OUTCOME_WORD[d.outcome_proposed]}（提议）` : "还没有读数"}
           {v?.jie !== undefined && d.status === "adopted" ? <span className="t2"> · 记为 v{v.jie}</span> : null}
+          {v?.installed ? <span className="t2"> · {v.installed}</span> : null}
+          {d.gate_mark ? <> <Mark mark={d.gate_mark} /></> : null}
         </td>
         <td className="t2">{v ? `${v.by} · ${v.date}` : "—"}</td>
         <td className="r k-mono">{d.kernel_lines_changed === null ? "—" : `${d.kernel_lines_changed} 行`}</td>
@@ -98,23 +118,101 @@ function DossierRow({ d }: { d: EvoDossier }) {
       {open && (
         <tr className="ev-more" data-ev-more={d.dossier}>
           <td />
-          <td colSpan={6}>
-            {d.readings.length > 0 ? (
-              <table className="mini" aria-label={`集成记录 ${d.dossier} 的对照读数`}>
-                <thead><tr><th>指标</th><th>类别</th><th className="r">基线</th><th className="r">外部方案移植</th><th className="r">融合方案</th><th className="r">门槛</th><th>判</th></tr></thead>
-                <tbody>
-                  {d.readings.map((r) => (
-                    <tr key={r.dim}><td><Plain text={r.dim} /></td><td>{KIND_WORD[r.kind] ?? r.kind}</td><td className="r k-mono">{num(r.B)}</td><td className="r k-mono">{num(r.A1)}</td><td className="r k-mono">{num(r.F)}</td><td className="r k-mono">{num(r.gate)}</td><td>{r.verdict ?? "—"}</td></tr>
-                  ))}
-                </tbody>
-              </table>
-            ) : <p className="t2">还没有登记读数。</p>}
-            {v?.conditions?.length ? <p className="t2">附加条件：{v.conditions.join("；")}</p> : null}
-            {d.reverts.map((r, i) => <p key={i} className="t2">回滚{r.date ? `（${r.date}${r.by ? ` · ${r.by}` : ""}）` : ""}：<Plain text={r.why ?? ""} />{r.back_to ? <> → <span className="k-mono">{r.back_to}</span></> : null}</p>)}
-          </td>
+          <td colSpan={6}><DossierMore d={d} /></td>
         </tr>
       )}
     </Fragment>
+  );
+}
+
+/** 一份集成记录的结局与依据（18 U4）：结论与理由、原方案对照、试火记录、各维读数与成对比较。只读。 */
+function DossierMore({ d }: { d: EvoDossier }) {
+  const v = d.verdict;
+  const cols = ARM_COLS.filter(([k]) => d.readings.some((r) => r[k] !== undefined));
+  const hasM = d.readings.some((r) => r.m !== undefined);
+  const hasY = d.readings.some((r) => r.yuanxing !== undefined);
+  const paired = d.readings.filter((r) => r.pairs && Object.keys(r.pairs).length);
+  const why = d.outcome_why ?? [];
+  const t = d.trial;
+  return (
+    <div className="ev-more-body">
+      {(v || d.outcome_proposed) && (
+        <section data-ev-verdict>
+          <h4>结论</h4>
+          {v ? (
+            <p>
+              <b>{OUTCOME_WORD[v.outcome]}</b><span className="t2"> · 评审 {v.by} · {v.date}</span>
+              {v.system && v.system !== v.outcome ? <span className="t2"> · 系统判出的是“{OUTCOME_WORD[v.system]}”，评审只能等于或低于它</span> : null}
+            </p>
+          ) : <p><b>{OUTCOME_WORD[d.outcome_proposed!]}</b><span className="t2">（系统提议，等你评审）</span></p>}
+          {v?.installed ? <p className="t2" data-ev-installed>装入方式：{v.installed}，不加版本号、不计入成功的集成{v.mark ? <>；<Mark mark={v.mark} /></> : null}</p> : null}
+          {why.length > 0 && (
+            <ul className="ev-why" data-ev-why aria-label="系统判定的理由">{why.map((w, i) => <li key={i}><Plain text={plain(w)} /></li>)}</ul>
+          )}
+        </section>
+      )}
+      {d.gate && (
+        <section data-ev-gate={d.gate.state}>
+          <h4>原方案对照 <span className={`ev-mark ${GATE_WORD[d.gate.state].tone}`}>{GATE_WORD[d.gate.state].word}</span></h4>
+          <p className="t2">{GATE_WORD[d.gate.state].note}。</p>
+          {d.gate.why.length > 0 && <ul className="ev-why">{d.gate.why.map((w, i) => <li key={i}><Plain text={plain(w)} /></li>)}</ul>}
+        </section>
+      )}
+      {t && (
+        <section data-ev-trial>
+          <h4>试火记录</h4>
+          <p>
+            读数出自试火记录 <span className="k-mono" title={t.hash}>{t.hash ? shortHash(t.hash) : "—"}</span>
+            <span className="t2">（计划 <span className="k-mono" title={t.plan_hash}>{t.plan_hash ? shortHash(t.plan_hash) : "—"}</span>
+              {t.items !== undefined ? `，${t.items} 个题次` : ""}{t.cost_usd_milli !== undefined ? `，花费 ${usd(t.cost_usd_milli)}` : ""}）</span>。一份计划只判一次。
+          </p>
+          {t.canaries && <p className="t2" data-ev-canaries>出结论之前，三只金丝雀对着这一版试火台（<span className="k-mono">{t.canaries.bench ?? "—"}</span>）都判对了：{t.canaries.records} 份金丝雀记录。</p>}
+          <p className="t2">原件留在跑试火的那台电脑上（逐臂的模型与版本、逐题次的结论），仓库里只存它的哈希。</p>
+        </section>
+      )}
+      <section>
+        <h4>各维读数</h4>
+        {d.readings.length > 0 ? (
+          <div className="rd-tbl">
+            <table className="mini" aria-label={`集成记录 ${d.dossier} 的对照读数`}>
+              <thead><tr><th>指标</th><th>类别</th>{cols.map(([k, w]) => <th key={k} className="r">{w}</th>)}<th className="r">门槛</th>{hasM && <th className="r">噪声底</th>}<th>判</th>{hasY && <th>对原方案</th>}</tr></thead>
+              <tbody>
+                {d.readings.map((r) => (
+                  <tr key={r.dim} data-ev-reading={r.dim}>
+                    <td><Plain text={plain(r.dim)} />{r.target ? <span className="t3">（吸收目标，按成对比较）</span> : null}</td>
+                    <td>{KIND_WORD[r.kind] ?? r.kind}</td>
+                    {cols.map(([k]) => <td key={k} className="r k-mono">{r.target ? "—" : num(r[k] as number | string | undefined)}</td>)}
+                    <td className="r k-mono">{num(r.gate)}</td>
+                    {hasM && <td className="r k-mono">{num(r.m)}</td>}
+                    <td>{r.verdict ? plain(r.verdict) : "—"}</td>
+                    {hasY && <td>{r.yuanxing ?? "—"}</td>}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : <p className="t2">还没有登记读数。</p>}
+      </section>
+      {paired.map((r) => (
+        <section key={r.dim} data-ev-pairs={r.dim}>
+          <h4>成对比较：<Plain text={plain(r.dim)} /> <span className="t2">同一项任务两边各跑一次{r.n ? `；预登记样本 ${r.n} 题次` : ""}{r.m !== undefined ? `；噪声底 ${r.m}` : ""}</span></h4>
+          <div className="rd-tbl">
+            <table className="mini" aria-label={`${plain(r.dim)} 的成对比较`}>
+              <thead><tr><th>两边</th><th className="r">都过</th><th className="r">只有前者过</th><th className="r">只有后者过</th><th className="r">都没过</th><th className="r">前者多过</th></tr></thead>
+              <tbody>
+                {PAIR_ORDER.filter((k) => r.pairs![k]).map((k) => {
+                  const c = r.pairs![k] as EvoCells;
+                  const net = c.first - c.second;
+                  return <tr key={k} data-ev-pair={k}><td>{PAIR_WORD[k]}</td><td className="r k-mono">{c.both}</td><td className="r k-mono">{c.first}</td><td className="r k-mono">{c.second}</td><td className="r k-mono">{c.neither}</td><td className="r k-mono">{net > 0 ? `+${net}` : net < 0 ? `−${-net}` : "0"}</td></tr>;
+                })}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      ))}
+      {v?.conditions?.length ? <p className="t2">附加条件：{v.conditions.join("；")}</p> : null}
+      {d.reverts.map((r, i) => <p key={i} className="t2">回滚{r.date ? `（${r.date}${r.by ? ` · ${r.by}` : ""}）` : ""}：<Plain text={r.why ?? ""} />{r.back_to ? <> → <span className="k-mono">{r.back_to}</span></> : null}</p>)}
+    </div>
   );
 }
 
@@ -194,9 +292,9 @@ export function Evolution() {
                 return (
                   <tr key={i} data-ev-jie={h.jie} className={h.reverts ? "ev-revert" : undefined}>
                     <td className="k-mono">v{h.jie}</td>
-                    <td><Plain text={h.change} />{h.reverts ? <span className="t2"> · 回滚集成记录 {h.reverts}</span> : h.replaces ? <span className="t2"> · 替换 <span className="k-mono">{h.replaces}</span></span> : null}</td>
+                    <td><Plain text={plain(h.change)} />{h.reverts ? <span className="t2"> · 回滚集成记录 {h.reverts}</span> : h.replaces ? <span className="t2"> · 替换 <span className="k-mono">{h.replaces}</span></span> : null}{h.mark ? <> <Mark mark={h.mark} /></> : null}</td>
                     <td className="k-mono">{h.dossier ?? h.reverts ?? "—"}</td>
-                    <td>{h.reverts ? "回滚" : d?.verdict ? OUTCOME_WORD[d.verdict.outcome] : h.jie === 1 ? "等价（零差核对）" : "—"}</td>
+                    <td>{h.reverts ? "回滚" : d?.verdict ? `${OUTCOME_WORD[d.verdict.outcome]}${h.manual ? "（手工修订，不加版本号）" : ""}` : h.jie === 1 ? "等价（零差核对）" : "—"}</td>
                     <td className="r k-mono">{d?.kernel_lines_changed !== undefined && d.kernel_lines_changed !== null ? `${d.kernel_lines_changed} 行` : h.jie === 1 ? "0 行" : "—"}</td>
                     <td className="r k-mono">{tasksAt(h.jie)}</td>
                   </tr>
@@ -208,7 +306,7 @@ export function Evolution() {
         {doc.revisions.length > 0 && (
           <>
             <p className="t2">模块修订（不改版本号）：</p>
-            <ul className="ev-rev" data-ev-revisions>{doc.revisions.map((r) => <li key={r.fire}><span className="k-mono">{r.fire}</span>{r.from ? <> ← <span className="k-mono">{r.from}</span></> : " 新增"}：<Plain text={r.change} /></li>)}</ul>
+            <ul className="ev-rev" data-ev-revisions>{doc.revisions.map((r) => <li key={r.fire}><span className="k-mono">{r.fire}</span>{r.from ? <> ← <span className="k-mono">{r.from}</span></> : " 新增"}：<Plain text={plain(r.change)} /></li>)}</ul>
           </>
         )}
       </section>
@@ -216,14 +314,16 @@ export function Evolution() {
       <div className="rd-grid">
         <HBars title="集成记录的结论" data="ev-outcomes" note={`已评审 ${t.decided} 份`} empty="还没有评审过的集成记录。"
           rows={t.decided === 0 ? [] : (Object.keys(OUTCOME_WORD) as EvoOutcome[]).map((k) => ({ key: k, label: OUTCOME_WORD[k], value: t[k], text: `${t[k]} 份`, title: OUTCOME_NOTE[k] }))} />
-        <section className="ev-legend" aria-label="四种结论">
-          <h4>四种结论</h4>
+        <section className="ev-legend" aria-label="五种结论与两个记号">
+          <h4>五种结论</h4>
           <dl>{(Object.keys(OUTCOME_WORD) as EvoOutcome[]).map((k) => <Fragment key={k}><dt>{OUTCOME_WORD[k]}</dt><dd>{OUTCOME_NOTE[k]}</dd></Fragment>)}</dl>
+          <h4>两个记号</h4>
+          <dl data-ev-marks>{(["unjudged", "failed"] as const).map((k) => <Fragment key={k}><dt><span className={`ev-mark ${GATE_WORD[k].tone}`}>原方案对照{GATE_WORD[k].word}</span></dt><dd>{GATE_WORD[k].note}</dd></Fragment>)}</dl>
         </section>
       </div>
 
       <section className="rd-sec">
-        <h3>集成记录 <span className="t2">{STEPS.join(" → ")}；点方案名看对照读数</span></h3>
+        <h3>集成记录 <span className="t2">{STEPS.join(" → ")}；点方案名看结论、原方案对照、试火记录与读数</span></h3>
         {doc.dossiers.length === 0 ? <p className="muted">还没有集成记录。</p> : (
           <div className="rd-tbl">
             <table className="mini wide" data-ev-dossiers>
