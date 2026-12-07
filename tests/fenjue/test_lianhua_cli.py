@@ -281,19 +281,27 @@ def test_the_commands_carry_the_trial_plan_and_record(cli, tmp_path):
         d["trial_record"]["canaries"]["bench"] == record["bench"] and len(d["trial_record"]["canaries"]["records"]) == 3
     )
     assert d["outcome_proposed"] == "helian" and d["yuanxing_gate"]["state"] == "unjudged"  # 没有原形臂：最高合炼
-    assert mod.main(["jue", no, "--by", "cz", "--outcome", "helian"]) == 2  # 没给记录
-    assert mod.main(["jue", no, "--by", "cz", "--outcome", "huolian", *rec, *canaries]) == 2
-    assert mod.main(["jue", no, "--by", "cz", "--outcome", "helian", *rec]) == 2  # 定阶之前再核一次金丝雀
-    run(mod, "jue", no, "--by", "cz", "--outcome", "helian", *rec, *canaries, "--date", "2026-11-28")
+    local = tmp_path / "local-records"  # cz 本机放原件的目录（不在仓库里）
+    keep = ["--records", str(local)]
+    assert mod.main(["jue", no, "--by", "cz", "--outcome", "helian", *keep]) == 2  # 没给记录
+    assert mod.main(["jue", no, "--by", "cz", "--outcome", "huolian", *rec, *canaries, *keep]) == 2
+    assert mod.main(["jue", no, "--by", "cz", "--outcome", "helian", *rec, *keep]) == 2  # 定阶之前再核一次金丝雀
+    assert mod.main(["jue", no, "--by", "cz", "--outcome", "helian", *rec, *canaries]) == 2  # 没说原件放哪
+    for inside in (dossiers / "records", ROOT / "tmp-records"):  # 原件不许放进仓库
+        argv = ["jue", no, "--by", "cz", "--outcome", "helian", *rec, *canaries, "--records", str(inside)]
+        assert mod.main(argv) == 2
+    assert json.loads((dossiers / f"{no}-result-first.json").read_text(encoding="utf-8"))["status"] != "adopted"
+    run(mod, "jue", no, "--by", "cz", "--outcome", "helian", *rec, *canaries, *keep, "--date", "2026-11-28")
     d = json.loads((dossiers / f"{no}-result-first.json").read_text(encoding="utf-8"))
     md = (dossiers / f"{no}-result-first.md").read_text(encoding="utf-8")
     assert d["status"] == "adopted" and d["verdict"]["system"] == "helian" and md == lh.render(d)
     assert "试火计划（登记之后不能改" in md and "读数出自试火记录" in md and "| 系统判出的结局 | 合炼 |" in md
-    # 品阶史核对的后一半：定阶时原件存了一份，拿它把结局重算一遍
-    kept = dossiers / "records" / f"{no}.json"
-    assert json.loads(kept.read_text(encoding="utf-8")) == record
+    # 品阶史核对的后一半：定阶时原件存在本机目录里（不进仓库），拿它把结局重算一遍
+    kept = local / f"{no}.json"
+    assert json.loads(kept.read_text(encoding="utf-8")) == record and not (dossiers / "records").exists()
     g = json.loads((pkg / "gongfa.json").read_text(encoding="utf-8"))
-    assert g["history"][-1]["dossier"] == no and mod.main(["history"]) == 0
+    assert g["history"][-1]["dossier"] == no and mod.main(["history", *keep]) == 0
+    assert mod.main(["history"]) == 0  # 不给原件只跑前一半（CI 跑的就是这一半）
     assert lh.recheck_history(g, {no: d}, {no: record}) == []
     assert "没有试火记录的原件" in lh.recheck_history(g, {no: d}, {})[0]
     other = {**record, "items": [{**it, "passed": it["arm"] != "F"} for it in record["items"]]}
@@ -306,8 +314,9 @@ def test_the_commands_carry_the_trial_plan_and_record(cli, tmp_path):
     assert lh.check_history(g, ds) == [] and lh.check_history(g, {**ds, no: forged}) == []  # 这一种前一半看不出来
     assert lh.recheck_history(g, ds, {no: record}) == [] and lh.recheck_history(g, {**ds, no: forged}, {no: other})
     kept.unlink()
-    with pytest.raises(SystemExit):  # 原件没了：核对不过
-        mod.main(["history"])
+    with pytest.raises(SystemExit):  # 原件没了：后一半核对不过
+        mod.main(["history", *keep])
+    assert mod.main(["history"]) == 0  # 前一半只看炼档里记下的（哈希还在）
 
 
 def test_the_archive_only_grows(cli):
