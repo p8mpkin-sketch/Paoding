@@ -189,3 +189,15 @@ def test_the_brief_carries_the_limit_and_the_switch_into_the_engine():
     assert kernel._limits({}) == qled.Limits()
     got = kernel._limits({"run_limit_s": 5400, "wall_lines": True})
     assert got.run_limit_s == 5400.0 and got.wall_lines is True
+
+
+def test_ql_json_records_the_switch_and_the_limit(tmp_path):
+    """引擎把回退开关与总时限照实写进 ql.json 的 limits：真栈上的冒烟（配置 → 简报 → 引擎）就核这一栏。
+    缺省记开关关、没有总时限；给了就记给的。"""
+    cases_ = (("off", {}, (False, None)), ("on", {"wall_lines": True, "run_limit_s": 86400.0}, (True, 86400.0)))
+    for name, kw, want in cases_:
+        eng, it, _ = scripted(tmp_path / name, Clock(0.0), **kw)
+        d = eng.start(it)
+        assert d.stop is None  # 停住的钟：两条线与总时限都不到
+        lim = json.loads((eng.ws / "ql.json").read_text(encoding="utf-8"))["limits"]
+        assert (lim["wall_lines"], lim["run_limit_s"]) == want
