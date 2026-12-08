@@ -23,6 +23,7 @@ from paoding_qicao.contract import (
     Settings,
     batch,
     extract,
+    override,
     parse_draft,
     placeholder_priors,
     render_card,
@@ -496,6 +497,8 @@ def svc(settings=ON, drafter=None):
 def test_service_returns_the_table_in_utf16_and_the_batch_in_code_points():
     text = "😀 去 a.lab:1 看看。日志：“连 b.lab:2 超时”。"
     out = svc().draft_view({"text": text})
+    assert out["lane"] == "open" and out["ops"] is None and out["needs_ack"] == "defaults"  # 起草不可用（012-2）
+    out = svc().draft_view({"text": text, "raw": True, "overrides": {"ack_defaults": True}})
     assert out["lane"] == "open" and out["ops"] is not None
     u16 = out["text"].encode("utf-16-le")
     assert [(r["value"], r["on"]) for r in out["stated"]] == [("a.lab:1", True), ("b.lab:2", False)]
@@ -512,19 +515,25 @@ def test_service_returns_the_table_in_utf16_and_the_batch_in_code_points():
 
 def test_service_takes_picks_and_refuses_bad_ones():
     text = "去 a.lab:1 看看。日志：“连 b.lab:2 超时”。"
-    out = svc().draft_view({"text": text, "raw": True, "stated": {"a.lab:1": False, "b.lab:2": True}})
+    picks = {"a.lab:1": False, "b.lab:2": True}
+    out = svc().draft_view({"text": text, "raw": True, "stated": picks, "overrides": {"ack_defaults": True}})
     scope = out["ops"][-1]["body"]["scope"]
     assert [r["pattern"] for r in scope] == ["b.lab:2", ""] and scope[0]["from"]["picked"] is True
     for bad in ({"c.lab:3": True}, {"": True}, {"a.lab:1": "yes"}, ["a.lab:1"], {"a.lab:1": 1}, {"x" * 301: True}):
         with pytest.raises(BadRequest):
             svc().draft_view({"text": text, "stated": bad})
     off = dataclasses.replace(ON, statement_grants=False)
-    plain = svc(off).draft_view({"text": text, "stated": {"a.lab:1": True}})  # 不生效：勾选不作数
+    plain = svc(off).draft_view(  # 不生效：勾选不作数
+        {"text": text, "raw": True, "stated": {"a.lab:1": True}, "overrides": {"ack_defaults": True}}
+    )
     assert "stated" not in plain and plain["ops"][-1]["body"]["scope"] == [WS]
 
 
 def test_the_batch_is_what_the_table_says():
     e, v = raw(TEXT)
+    with pytest.raises(ValueError, match="按缺省开"):  # 起草不可用：人勾之前不给批次（012-2）
+        batch(v, lambda b: hashlib.sha256(b).hexdigest(), None)
+    v = override(v, {"ack_defaults": True}, ON)
     ops = batch(v, lambda b: hashlib.sha256(b).hexdigest(), None)
     body = ops[-1]["body"]
     assert body["origin"]["draft"]["lane"] == "open"

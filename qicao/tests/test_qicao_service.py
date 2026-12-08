@@ -229,8 +229,11 @@ def test_without_a_drafter_an_open_task_still_gets_a_batch():
 
     text = "对比三个框架的状态持久化方式，崩溃后能恢复到哪一步。"
     out = svc(model_drafter(M())).draft_view({"text": text})
-    assert out["lane"] == "open" and out["draft"] is None and out["ops"]
+    # 体质修炼 012-2：起草不可用时人勾“按缺省开”之前不给批次（第三轮预检脚本照缺省开过一次）
+    assert out["lane"] == "open" and out["draft"] is None and out["ops"] is None and out["needs_ack"] == "defaults"
     assert [n["code"] for n in out["notes"]] == ["draft_unavailable"] and "连不上" in out["notes"][0]["text"]
+    out = svc(model_drafter(M())).draft_view({"text": text, "overrides": {"ack_defaults": True}})
+    assert out["needs_ack"] is None and out["ops"]
     opened = next(o for o in out["ops"] if o["op"] == "open_problem")["body"]
     assert opened["goal"]["accept"] == "open" and opened["goal"]["statement"] == text
     assert svc(model_drafter(M())).draft_view({"text": text, "strict": True})["lane"] == "refuse"
@@ -246,6 +249,7 @@ def test_without_a_drafter_an_open_task_still_gets_a_batch():
     again = svc(model_drafter(Count())).draft_view(
         {"text": text, "raw": True, "nonce": out["nonce"], "overrides": {"usd_milli": 1234}}
     )
+    assert again["ops"] is None  # 改了预算也还要勾
     assert Count.n == 0 and again["lane"] == "open" and again["input"]["budget"]["usd_milli"] == 1234
     assert again["input"]["goal"] == out["input"]["goal"] and again["input"]["title"] == out["input"]["title"]
     for bad in ({"raw": "yes"}, {"raw": True, "draft": out["draft"] or {}}):

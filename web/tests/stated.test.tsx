@@ -65,6 +65,9 @@ describe("新建页：开题后直接可以访问", () => {
     expect(container.querySelector("[data-kaiti-stated]")).toBeNull();
     expect(container.querySelector(".kt-facts")!.textContent).toContain("默认不联网");
     fireEvent.keyDown(box(container), { key: "Enter" });
+    // 这段原文录的是起草不可用：要勾“按缺省开”才创建（体质修炼 012-2）
+    fireEvent.click(await waitFor(() => { const el = container.querySelector<HTMLInputElement>('[data-action="ack-defaults"]'); expect(el).not.toBeNull(); return el!; }));
+    fireEvent.click(await waitFor(() => { const b = container.querySelector<HTMLButtonElement>('[data-action="open-problem"]'); expect(b?.disabled).toBe(false); return b!; }));
     await waitFor(() => expect(window.location.pathname).toBe(`/p/${KAITI.drafts.raw.out.pid}`));
     expect(drafts(r).every((b) => !("stated" in b))).toBe(true);
   });

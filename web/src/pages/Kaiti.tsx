@@ -391,7 +391,7 @@ export function Kaiti({ home = false }: { home?: boolean } = {}) {
 
   async function openIt(given: KaitiVetted | null = null) {
     const cur = given ?? v;
-    if (!cur || cur.lane === "refuse" || cur.needs_ack === "command" || (busy && !given)) return;
+    if (!cur || cur.lane === "refuse" || cur.needs_ack || (busy && !given)) return;
     setBusy("open"); setErr(null);
     const body = JSON.stringify([cur.ops, cur.blobs.map((b) => b.hash)]);
     if (idem.current.body !== body) idem.current = { key: newIdemKey(), body };
@@ -460,6 +460,7 @@ export function Kaiti({ home = false }: { home?: boolean } = {}) {
 
   const refused = v?.lane === "refuse";
   const acked = !!v?.derivation.some((r) => r.field === "goal.check.ack");
+  const ackedDefaults = !!v?.derivation.some((r) => r.field === "draft.ack");
   const notes = v?.notes ?? [];
   const noCriterion = notes.some((n) => n.code === "no_criterion" || n.code === "answer_missing");
 
@@ -583,6 +584,14 @@ export function Kaiti({ home = false }: { home?: boolean } = {}) {
                           判定器会在洁净容器里<b>重放</b>这条命令，按退出码判定，创建后不能改。如果它是向外部平台提交，它就不是检查：重放会再提交一次，或者因为出不去网被判失败。外部平台说了算的任务，请先<Link to={{ page: "settings" }}>登记这个平台</Link>，再<Link to={{ page: "platform" }}>从平台导入</Link>。
                         </dd></div>
                       )}
+                      {g === "目标与题面" && (v.needs_ack === "defaults" || ackedDefaults) && (
+                        <div className="kt-row kt-warn" data-field="defaults-ack"><dt /><dd>
+                          <label><input type="checkbox" checked={ackedDefaults} disabled={busy !== null} data-action="ack-defaults"
+                            onChange={(e) => { const { ack_defaults: _drop, ...rest } = ov; void revet(e.target.checked ? { ...rest, ack_defaults: true } : rest); }} />
+                            {" "}按缺省开：任务名与目标取原话，没写明的预算与时限用缺省值</label>
+                          {!ackedDefaults && <span className="t2">起草没能用上（模型连不上或给的结果不能用）：勾选之后才能创建，也可以稍后重试</span>}
+                        </dd></div>
+                      )}
                       {g === "判据" && (v.needs_ack === "command" || acked) && (
                         <div className="kt-row kt-warn" data-field="command-ack"><dt /><dd>
                           <label><input type="checkbox" checked={acked} disabled={busy !== null} data-action="ack-command"
@@ -624,7 +633,7 @@ export function Kaiti({ home = false }: { home?: boolean } = {}) {
           </div>
 
           <footer className="wizard-foot">
-            <button type="button" className={btnClass("ink")} data-action="open-problem" disabled={busy !== null || !writable || v.needs_ack === "command"} onClick={() => void openIt()}>
+            <button type="button" className={btnClass("ink")} data-action="open-problem" disabled={busy !== null || !writable || !!v.needs_ack} onClick={() => void openIt()}>
               {busy === "open" ? (v.external ? "领题并创建中…" : "创建中…") : v.external ? "领题并创建任务" : "创建任务"} <Kbd>⌘↵</Kbd>
             </button>
             <button type="button" className={btnClass("line")} data-action="to-advanced" disabled={busy !== null} onClick={() => void advanced()}>在高级模式里改</button>
