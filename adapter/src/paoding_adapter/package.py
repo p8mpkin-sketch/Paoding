@@ -120,6 +120,9 @@ def problem_brief(state: State, pid: str, statement: str, judges_cfg: dict[str, 
     )
 
 
+PLAN_WORDS = {"todo": "没开始", "doing": "在做", "done": "已完成", "stuck": "卡住"}
+
+
 def open_brief(state: State, pid: str, statement: str) -> str:
     """开放道的题目简报（open-lane §3.2、§4）：原话、材料编号、必做自检项、授权范围。没有判据与判官。"""
     p = state["problems"][pid]
@@ -138,6 +141,14 @@ def open_brief(state: State, pid: str, statement: str) -> str:
         lines.append("必做自检项（交付前逐条做，结果如实写进 self_check，item 填编号）：")
         lines += [f"- {c['id']}：{c['text']}" for c in checks]
     lines.append(f"授权范围：{_j(p['scope'])}")
+    rows = p.get("plan") or []
+    if rows:
+        # 计划（体质修炼 010，17 §9.2）：前面的会话列的那一份，接着它做；只在列过计划的做完模型的题上有
+        lines.append("当前的计划（前面的会话列的；接着它做，用 plan 更新）：")
+        lines += [
+            f"- 第 {x['id']} 项 [{PLAN_WORDS[x['state']]}] {x['title']}" + (f"：{x['note']}" if x["note"] else "")
+            for x in rows
+        ]
     ups = p.get("follow_ups") or []
     if ups:
         # 追问（地图 Q31）：人看过上一轮交付之后写的话。最新那条就是这一轮要回答的；上一轮的工作区与笔记已接力过来

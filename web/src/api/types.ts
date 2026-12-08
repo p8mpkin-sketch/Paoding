@@ -289,6 +289,8 @@ export type StatusView = Envelope & {
     idle_close_at?: number | null;
     /** 做完模型的求助（体质修炼 006-5）；有过求助才给 */
     asks?: Ask[];
+    /** 做完模型的计划（体质修炼 010）；列过计划才给 */
+    plan?: PlanItem[];
   };
   facts: FactNode[];
   intents: IntentNode[];
@@ -345,6 +347,22 @@ export type Ask = {
   answered: { hint: string; seq: number } | null;
 };
 export type GroundBrief = { id: ArtifactId; class: ArtifactClass };
+/** 计划的一项（体质修炼 010，17 §9.2）。会话写的，不是证据，不进等级、不影响终态；历次更新在账里，按 as_of 回放看得到每一项什么时候改成了什么。 */
+export type PlanItem = {
+  /** 第几项，从 1 起按次序；不删，不做了的项标 done 或 stuck */
+  id: number;
+  title: Tagged;
+  /** 没开始、在做、已完成、卡住 */
+  state: "todo" | "doing" | "done" | "stuck";
+  /** 一句话：做到哪了，或卡在哪；可以是空的 */
+  note: Tagged;
+  refs: GroundBrief[];
+  /** 这一项最后一次更新的那条 plan 事件 */
+  seq: number;
+  ts: number;
+  /** 写这次更新的求解租约 */
+  lease: string;
+};
 /** 开放道的一次交付（open-lane §3.4）。内核只校验依据真实存在、类别可采信，不校验结论对不对；supported=false 即这条主张没有任何留档支撑。 */
 export type Delivery = {
   id: string;

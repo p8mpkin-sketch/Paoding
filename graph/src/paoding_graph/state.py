@@ -240,6 +240,8 @@ class Problem(TypedDict):
     exec_model: NotRequired[str]  # continuous：做到做完为止；开题时由设置抄入。没有即班次模型（旧行为）
     asks: NotRequired[list[Body]]  # 求助（ask）：{id, seq, ts, lease, question, tried, needs, wait, answered?}
     limits: NotRequired[list[Body]]  # 到界限的标记（哮天犬的 budget_mark）：{seq, ts, axis}；墙钟到点只在这里看得到
+    # 体质修炼 010（焚决 19 YH3，17 §9.2）：做完模型的计划，当前的那一份；历次更新在账里（plan 事件）
+    plan: NotRequired[list[Body]]  # [{id, title, state, note, refs, seq, ts, lease}]，id 从 1 起按次序
 
 
 class Producer(TypedDict):

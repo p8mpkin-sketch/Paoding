@@ -562,6 +562,7 @@ define(
                         "halted": obj({"seq": INT}),
                         "idle_close_at": null(INT),
                         "asks": doc(arr(ref("Ask")), "做完模型的求助（体质修炼 006-5）；有过求助才给"),
+                        "plan": doc(arr(ref("PlanItem")), "做完模型的计划（体质修炼 010）；列过计划才给"),
                     },
                 ),
                 "facts": arr(ref("FactNode")),
@@ -630,6 +631,23 @@ define(
     ),
 )
 define("GroundBrief", obj({"id": ref("ArtifactId"), "class": ref("ArtifactClass")}))
+define(
+    "PlanItem",
+    obj(
+        {
+            "id": doc(INT, "第几项，从 1 起按次序；不删，不做了的项标 done 或 stuck"),
+            "title": ref("Tagged"),
+            "state": doc(lit("todo", "doing", "done", "stuck"), "没开始、在做、已完成、卡住"),
+            "note": doc(ref("Tagged"), "一句话：做到哪了，或卡在哪；可以是空的"),
+            "refs": arr(ref("GroundBrief")),
+            "seq": doc(INT, "这一项最后一次更新的那条 plan 事件"),
+            "ts": INT,
+            "lease": doc(STR, "写这次更新的求解租约"),
+        },
+        doc="计划的一项（体质修炼 010，17 §9.2）。会话写的，不是证据，不进等级、不影响终态；"
+        "历次更新在账里，按 as_of 回放看得到每一项什么时候改成了什么。",
+    ),
+)
 define(
     "Delivery",
     obj(

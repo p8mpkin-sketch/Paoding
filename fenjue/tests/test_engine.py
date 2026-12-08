@@ -498,7 +498,7 @@ def test_reader_output_out_of_schema_is_reread(tmp_path):
 
 def test_overlaps_and_edit_paths():
     assert cuiyi.overlaps(["h1.single-context", "h1.relay", "h1.staged"]) == [
-        {"fire": "h1.solo@4", "dims": ["h1.relay", "h1.single-context"]}
+        {"fire": "h1.solo@6", "dims": ["h1.relay", "h1.single-context"]}
     ]
     ess = copy.deepcopy(_essence())
     assert cuiyi.pointer("C1.essence.premises.0.why") == ["premises", "0", "why"]

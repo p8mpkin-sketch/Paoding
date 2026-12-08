@@ -162,6 +162,9 @@ def world():
     solve10 = {"kind": "adapter", "id": "ad1", "session": lid10, "role": "solve"}
     q10 = k.submit(solve10, "p10", "ask", {"question": "账号是哪个？", "tried": ["试了默认的"], "needs": ["账号"]})
     assert q10.startswith("q_") and k.submit(HUMAN, "p11", "halt", {}) == "ok"
+    # 体质修炼 010：p10 的求解会话列过一版计划，样本里再加一项、改第 1 项
+    run10 = k.art("p10", "exec", b"p10 output")
+    assert k.submit(solve10, "p10", "plan", {"items": [{"title": "找到账号", "state": "doing"}]}) == "ok"
     assert all(isinstance(x, str) and "_" in x for x in (f, plain, gated, lid, hint, req, a_judge, st_in))
     exec_meta = {
         "sandbox_id": "s",
@@ -383,6 +386,17 @@ def world():
             "p10",
             "ask",
             {"question": "要哪一版？", "tried": ["两版都试了"], "needs": ["一个决定"], "wait": True},
+        ),
+        (
+            solve10,
+            "p10",
+            "plan",
+            {
+                "items": [
+                    {"id": 1, "state": "done", "note": "账号是 reader", "refs": [run10]},
+                    {"title": "用它读报表", "state": "todo"},
+                ]
+            },
         ),
         (HUMAN, "p10", "hint", {"text": "用 admin", "answers": [q10]}),
         (WATCHDOG, "p10", "budget_mark", {"mark": 100, "axis": "wall_s"}),  # 要等墙钟用完，同 expire_lease
