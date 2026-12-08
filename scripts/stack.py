@@ -712,6 +712,7 @@ class Stack:
             self.launcher = local_launcher
         # 运行流水（19 YH12）：工具调用、会话起止、司南的决定、哮天犬的动作，只记元数据，一题一份
         self.telemetry = Telemetry(home / "telemetry")
+        self.proxy.telemetry = self.telemetry  # 每次模型请求一条 turn（19 YH12 ②）
         # 运行告警（19 YH12 ③）：哮天犬每一轮之后跑一次规则；重启后流水里已有的告警认作报过
         self.alerts = Alerts(self.telemetry, lambda: self.graph.state, cfg.alerts)
         self.alerts.seed(sorted(pid for pid, p in self.graph.state["problems"].items() if not p.get("closed")))

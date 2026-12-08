@@ -46,6 +46,7 @@ from paoding_graph.contract import GraphPort, GraphReader
 
 from .keyring import KeyRing
 from .openai_compat import StreamTranslator, count_tokens, error_body, from_openai_response, to_openai_request
+from .telemetry import Telemetry
 
 LOG = logging.getLogger("adapter")
 # 系统没配好 CA 时（macOS 上 python.org 与 uv 装的 Python 常见）依次试的证书包
@@ -156,6 +157,7 @@ class ProxyConfig:
 class EndpointProxy:
     def __init__(self, cfg: ProxyConfig, prices: PriceTable, graph: GraphPort, reader: GraphReader | None = None):
         self.cfg, self.prices, self.graph = cfg, prices, graph
+        self.telemetry: Telemetry | None = None  # 运行流水（19 YH12 ②）：组装根给；不给即不记
         if cfg.keyring is None:
             cfg.keyring = KeyRing({cfg.key_slot: ""})
             if cfg.api_key:
@@ -244,6 +246,11 @@ class EndpointProxy:
             t.requests += 1
             return 200, "ok", t, t.requests
 
+    def turn(self, t: Task, **fields: Any) -> None:
+        """一次模型请求进运行流水（19 YH12 ②）。只有状态、耗时、用量与花费，不记请求与响应的内容。"""
+        if self.telemetry is not None:
+            self.telemetry.emit(t.pid, "turn", lease=t.lease_id, **fields)
+
     def charge(self, t: Task, n: int, model: str, usage: dict[str, Any], estimated: bool = False) -> int:
         """n 取自 admit，做幂等键：同一请求重复上报只记一次。usage 是 normalize_usage 之后的形状。"""
         usd = self.prices.usd_milli(model, usage)
@@ -319,6 +326,8 @@ class EndpointProxy:
                 status, why, task, n = proxy.admit(self._token())
                 if status != 200:
                     LOG.warning("代理：%s %s → %d %s", self.command, self.path, status, why)
+                    if task is not None:  # 预算挡下的：记在那道题上（令牌不认得的没有题可记）
+                        proxy.turn(task, status=status, why=why, ms=_ms(t0))
                     # 预算三道 429 与令牌 401 都是定论，重试也不会变：叫 CLI 别退避重试（SDK 认 x-should-retry），
                     # 当场结束，会话按“花完”或“令牌作废”收场，而不是在退避里空等
                     return self._reject(status, why, final=True)
@@ -327,6 +336,7 @@ class EndpointProxy:
                 key = proxy.keyring.get(slot)
                 if key is None:
                     LOG.warning("代理：%s %s → 503 key_not_set（槽 %s）", self.command, self.path, slot)
+                    proxy.turn(task, n=n, status=503, why="key_not_set", ms=_ms(t0))
                     return self._reject(503, "key_not_set")
                 up = urllib.parse.urlsplit(task.upstream or proxy.cfg.upstream)
                 openai = task.format == "openai"
@@ -380,7 +390,9 @@ class EndpointProxy:
                         e,
                         proxy.tls_source,
                     )
+                    proxy.turn(task, n=n, status=502, why=f"upstream_error:{type(e).__name__}", ms=_ms(t0))
                     return self._reject(502, f"upstream_error:{type(e).__name__}: {e}")
+                first_ms = _ms(t0)
                 LOG.info(
                     "代理：%s %s → 上游 %s://%s%s %d（%s，首字节 %.1f 秒）%s",
                     self.command,
@@ -447,10 +459,12 @@ class EndpointProxy:
                                 )
                         except (ValueError, AttributeError):
                             send(error_body(502, b"upstream returned a body that is not Chat Completions JSON"))
+                    used: dict[str, Any] = {}
                     try:
-                        self._meter(task, n, body, resp, ctype, meter)
+                        used = self._meter(task, n, body, resp, ctype, meter)
                     except Exception:  # noqa: BLE001  计量出错不能吞掉响应收尾，否则客户端一直等最后一块
                         LOG.exception("计量：%s 第 %d 个请求入账失败", task.lease_id, n)
+                    proxy.turn(task, n=n, status=resp.status, first_ms=first_ms, ms=_ms(t0), **used)
                 if not client_gone:
                     try:
                         self.wfile.write(b"0\r\n\r\n")
@@ -464,8 +478,10 @@ class EndpointProxy:
                         meter.buf[:300].decode("utf-8", "replace"),
                     )
 
-            def _meter(self, task: Task, n: int, body: bytes | None, resp: Any, ctype: str, meter: _Meter) -> None:
-                """取用量、入账、记日志。上游没给用量时按字节估算。"""
+            def _meter(
+                self, task: Task, n: int, body: bytes | None, resp: Any, ctype: str, meter: _Meter
+            ) -> dict[str, Any]:
+                """取用量、入账、记日志。上游没给用量时按字节估算。返回运行流水那一条的用量几栏（没有用量即空）。"""
                 model, raw = meter.result()
                 model = model or _req_model(body)
                 usage, estimated = normalize_usage(raw), False
@@ -485,17 +501,27 @@ class EndpointProxy:
                         resp.getheader("content-encoding", "") or "-",
                         usage,
                     )
-                if usage:  # 先入账再收尾：客户端见到响应结束时 cost 事件已落盘
-                    usd = proxy.charge(task, n, model, usage, estimated)
-                    LOG.info(
-                        "计量：%s 第 %d 个请求 model=%s 上游 usage=%s → %d 毫美元%s",
-                        task.lease_id,
-                        n,
-                        model or "?",
-                        json.dumps(raw, sort_keys=True),
-                        usd,
-                        "（估算）" if estimated else "",
-                    )
+                if not usage:
+                    return {"model": model or None}
+                usd = proxy.charge(task, n, model, usage, estimated)  # 先入账再收尾：客户端见到响应结束时 cost 已落盘
+                LOG.info(
+                    "计量：%s 第 %d 个请求 model=%s 上游 usage=%s → %d 毫美元%s",
+                    task.lease_id,
+                    n,
+                    model or "?",
+                    json.dumps(raw, sort_keys=True),
+                    usd,
+                    "（估算）" if estimated else "",
+                )
+                return {
+                    "model": model or None,
+                    "in": usage.get("input_tokens"),
+                    "out": usage.get("output_tokens"),
+                    "cache_read": usage.get("cache_read_input_tokens"),
+                    "cache_write": usage.get("cache_creation_input_tokens"),
+                    "usd_milli": usd,
+                    **({"why": "estimated"} if estimated else {}),
+                }
 
         self.server = ThreadingHTTPServer((host, port), Handler)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
@@ -536,6 +562,10 @@ def ledger_diff(proxy: EndpointProxy, state: dict[str, Any]) -> list[dict[str, A
     if proxy.global_spent != total:
         diffs.append({"task_id": "*", "proxy": proxy.global_spent, "graph": total})
     return diffs
+
+
+def _ms(t0: float) -> int:
+    return int((time.monotonic() - t0) * 1000)
 
 
 def normalize_usage(raw: dict[str, Any]) -> dict[str, int]:

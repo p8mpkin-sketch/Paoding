@@ -33,6 +33,11 @@ ROWS = [
     {"n": 4, "ts": 0, "kind": "tool", "lease": "l_2", "tool": "deliver", "ok": False, "code": "not_final", "ms": 2},
     {"n": 5, "ts": 0, "kind": "alert", "alert": "waiting_human", "level": "warn", "key": "q_9", "why": "q_9"},
 ]
+TURNS = [
+    {"n": 9, "ts": 0, "kind": "turn", "lease": "l_2", "status": 200},
+    {"n": 10, "ts": 0, "kind": "turn", "lease": "l_2", "status": 502, "why": "upstream_error:TimeoutError"},
+    {"n": 11, "ts": 0, "kind": "net", "lease": "l_2", "target": "bench-a:1337", "exit": 0, "ms": 9},
+]
 END = [
     {
         "n": 6,
@@ -84,3 +89,9 @@ def test_a_log_that_cannot_be_read_is_said_and_exits_1():
     r = FakeRemote([(404, {"code": "unknown_ref", "detail": "没有题 nope"})])
     assert watch.cmd_watch(r, a, out.write) == 1
     assert "读不到 nope 的运行流水：unknown_ref：没有题 nope" in out.getvalue()
+
+
+def test_model_calls_and_targets_show_in_the_summary():
+    s = watch.summarize(TURNS)
+    line = watch.summary_line(s, 1)
+    assert "模型 2 次（出错 upstream_error:TimeoutError×1）" in line and "出站 bench-a:1337×1" in line

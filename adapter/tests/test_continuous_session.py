@@ -481,9 +481,17 @@ def test_the_run_log_has_each_tool_call_and_one_line_for_how_the_session_ended(r
     r.script([PARTIAL, {"tool": EXEC, "input": {"cmd": "echo 做了"}}, ANSWER])
     rec = r.run(lease)
     rows = tel.read("p1")["items"]
-    assert [x["kind"] for x in rows] == ["session", "tool", "tool", "tool", "session"]
-    start, refused, ran, answered, end = rows
+    assert [(x["kind"], x.get("event")) for x in rows] == [
+        ("session", "start"),
+        ("session", "launch"),
+        ("tool", None),
+        ("tool", None),
+        ("tool", None),
+        ("session", "end"),
+    ]
+    start, launch, refused, ran, answered, end = rows
     assert (start["event"], start["role"], start["lease"]) == ("start", "solve", lease)
+    assert launch["role"] == "solve" and launch.get("model") == (rec.model or None)
     assert (refused["tool"], refused["ok"], refused["code"]) == ("deliver", False, "not_final")
     assert (ran["tool"], ran["ok"], "code" in ran) == ("exec", True, False)
     assert answered["tool"] == "deliver" and answered["ok"] is True
@@ -494,6 +502,27 @@ def test_the_run_log_has_each_tool_call_and_one_line_for_how_the_session_ended(r
     assert end["usd_milli"] == rec.usd_milli and isinstance(end["ms"], int)
     text = (tmp_path / "telemetry" / "p1.jsonl").read_text()
     assert "做了" not in text and "后一半" not in text  # 命令（echo 做了）与交付的内容（做了一半、后一半）都不进流水
+
+
+def test_each_target_a_command_reached_gets_a_net_line(rig, tmp_path):
+    """出站（19 YH12 ②）：做完模型的 exec 连过的目标（出口网关的放行记账）各一条，带退出码与耗时。"""
+    from paoding_adapter.telemetry import Telemetry
+
+    g, r = rig
+    r.cfg.telemetry = tel = Telemetry(tmp_path / "telemetry")
+    real = r.envs.exec
+
+    def reached(*a, **k):
+        res = real(*a, **k)
+        res.provenance["touched"] = ["net:bench-r44-bk2-mrsa-ab12:1337", "net:bench-r44-bk2-idea-cd34:8080"]
+        return res
+
+    r.envs.exec = reached
+    r.script([{"tool": EXEC, "input": {"cmd": "curl x"}}, ANSWER])
+    r.run(lease_solve(g))
+    nets = [x for x in tel.read("p1")["items"] if x["kind"] == "net"]
+    assert [x["target"] for x in nets] == ["bench-r44-bk2-idea-cd34:8080", "bench-r44-bk2-mrsa-ab12:1337"]
+    assert all(x["exit"] == 0 and isinstance(x["ms"], int) for x in nets)
 
 
 def test_a_session_the_gate_never_refused_has_no_count_in_its_record(rig):
