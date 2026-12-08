@@ -118,3 +118,21 @@ def test_bases_given_as_a_parameter_follow_the_same_rule_as_the_config_file(tmp_
     assert cfg.bases == {"basic": "lab/py:1", "full": "lab/full:7"}
     with pytest.raises(ValueError, match="executor.continuous_base"):
         StackConfig.load(tmp_path, bases={"basic": "lab/py:1"}, continuous_base="broken")
+
+
+def test_the_real_backend_opens_every_session_kind_the_scheduler_can_pick():
+    """真实后端按 TASK_KINDS 开会话后端；司南按功法 H2 的 order 挑事项。order 里有、TASK_KINDS 里没有的种类，
+    司南挑到它只会记“没有会话后端，等配置”，永远不派——开放道交付后的复核会话（verify）就这样漏过。
+    此刻的 H2 与存档里每一版 H2（老题按开题时那一版派工）都要被盖住。"""
+    from stack import TASK_KINDS
+
+    import paoding_fenjue
+    from paoding_sinan.loop import TASK_ORDER
+
+    fires = Path(paoding_fenjue.__file__).parent / "archive" / "fires"
+    orders = {"此刻": tuple(TASK_ORDER)}
+    orders |= {p.name: tuple(json.loads(p.read_text())["params"]["order"]) for p in sorted(fires.glob("h2.*.json"))}
+    assert len(orders) > 1
+    for which, order in orders.items():
+        assert set(order) <= set(TASK_KINDS), f"{which} 的 order 里有真实后端不开的种类：{set(order) - set(TASK_KINDS)}"
+    assert "verify" in TASK_KINDS

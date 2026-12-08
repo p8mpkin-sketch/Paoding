@@ -119,7 +119,9 @@ from paoding_sinan.contract import Sinan, SinanConfig  # noqa: E402
 
 PRICES = ROOT / "adapter" / "config" / "prices.yaml"
 DOSSIERS = ROOT / "docs" / "design" / "fenjue" / "dossiers"  # 炼档（焚决 F5）：进化读数页读它的 JSON
-TASK_KINDS = ("bootstrap", "reason", "explore", "solve")  # solve：开放道的求解会话（docs/design/open-lane/）
+# 司南会开的会话种类：solve 是开放道的求解会话（docs/design/open-lane/），verify 是开放道交付的复核会话（地图 Q34）。
+# 真实后端把这几种都开；漏了哪一种，司南挑到它就只记“没有会话后端”、永远不派（verify 曾经漏过）
+TASK_KINDS = ("bootstrap", "reason", "explore", "solve", "verify")
 DEV_ORIGIN = "http://127.0.0.1:5173"  # web/ 的 vite 开发服务器（只监听回环）
 BANG = ROOT / "docs" / "design" / "fenjue" / "yihuobang.json"  # 外部方案榜（lianhua.py 维护）；还没有时用种子
 BANG_SEED = ROOT / "docs" / "design" / "fenjue" / "engine" / "examples" / "yihuobang.seed.json"
