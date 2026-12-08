@@ -242,3 +242,23 @@ def test_with_the_flag_the_settings_file_decides(tmp_path):
     assert [r["pattern"] for r in net] == ["svc.lab:8443"] and "from" in net[0]
     p = _open_with(tmp_path / "off", "--statement-grants", statement=False)
     assert [r["resource"] for r in p["scope"]] == ["workspace"]
+
+
+class Down:
+    def complete(self, system, user, max_tokens):
+        raise OSError("起草模型连不上")
+
+
+def test_raw_draft_needs_yes_defaults(tmp_path):
+    """体质修炼 012-2：起草不可用时不按缺省悄悄开题（第三轮预检脚本照缺省开过一次）；加 --yes-defaults 才开，
+    出处账记“人”。题面写明是预算的那一处照原文取（012-1）。"""
+    text = "帮我调研一下主流的智能体框架，写一份对比，预算 3 美元。"
+    code, out = pd(tmp_path, "kaiti", text, "--yes", model=Down())
+    assert code == 3 and "--yes-defaults" in out and "按缺省开" in out, out
+    local = Local(tmp_path, {"kind": "human", "id": "cz"})
+    assert not local.graph.state["problems"]
+    code, out = pd(tmp_path, "kaiti", text, "--yes-defaults", model=Down())
+    assert code == 0 and "开放道" in out, out
+    local = Local(tmp_path, {"kind": "human", "id": "cz"})
+    (p,) = local.graph.state["problems"].values()
+    assert p["goal"]["accept"] == "open" and p["budget"]["usd_milli"] == 3000
