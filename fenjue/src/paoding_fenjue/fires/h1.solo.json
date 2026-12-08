@@ -1,6 +1,6 @@
 {
  "id": "h1.solo",
- "ver": 4,
+ "ver": 5,
  "slot": "H1",
  "seats": [
   "solve"
@@ -56,7 +56,7 @@
   },
   {
    "name": "adapter/prompts/solve-continuous.md",
-   "sha256": "ba6cbcc1b8bd96a72157556aa35224b7ebfe74134a7d22aaf0267dcee262e250"
+   "sha256": "13331b5e24cc6c9dff1bb6eaa5811bfd0b0d5bffb68c3a393d8d6e32ddaa6f31"
   }
  ],
  "organ": {
