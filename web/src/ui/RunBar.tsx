@@ -9,9 +9,10 @@ import type { SessionActivity } from "../api/activity-types";
 import { ApiError } from "../api/client";
 import { ops } from "../api/ops";
 import type { RetryView } from "../api/run-types";
-import type { RunState } from "../api/types";
+import type { PlanItem, RunState } from "../api/types";
 import { useServices } from "../app/context";
 import { btnClass } from "../kit";
+import { doingItems } from "../model/plan";
 import { clockLine, retryLine, runLine, type RunAction, type RunKey } from "../model/run";
 import { usd } from "../model/text";
 import type { ViewModel } from "../model/viewmodel";
@@ -95,7 +96,7 @@ export function RunBar({ pid, vm, head, writable, asOf, stale, onHint, onFollow,
         {stale && <p className="rb-stale t2" data-run-stale>{stale}：上面是那时的状态，现在可能已经变了。</p>}
         {asOf !== null && <p className="rb-stale t2" data-run-replay>回放：这是 seq {asOf} 时的状态；回放里不能操作。</p>}
         {line.note && <p className="rb-note" data-run-note>{line.note}</p>}
-        {run?.state === "working" && <Doing lease={run.lease ?? null} asOf={asOf} />}
+        {run?.state === "working" && <Doing lease={run.lease ?? null} asOf={asOf} plan={doingItems(vm.plan)} />}
         {run?.state === "retrying" && <Retrying pid={pid} fails={run.fails ?? 0} live={live} tick={retryTick} />}
         {(run?.state === "working" || run?.state === "scheduling" || run?.state === "retrying") && <Meters vm={vm} />}
         {run?.state === "asked" && (primaryAsk
@@ -119,8 +120,9 @@ export function RunBar({ pid, vm, head, writable, asOf, stale, onHint, onFollow,
   );
 }
 
-/** 在做时：它正在做的那一项。一期没有计划工具，取在途会话最近的一句自述与正在跑的工具调用（与今日页同一来源）。 */
-function Doing({ lease, asOf }: { lease: string | null; asOf: number | null }) {
+/** 在做时：它正在做的那一项。列了计划的，先写计划里标“在做”的项（17 §9.1）；再取在途会话最近的一句自述与正在跑的
+ * 工具调用（与今日页同一来源）。没有计划工具的会话只有后两样。 */
+function Doing({ lease, asOf, plan }: { lease: string | null; asOf: number | null; plan: PlanItem[] }) {
   const { api } = useServices();
   const [doc, setDoc] = useState<SessionActivity | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -135,11 +137,20 @@ function Doing({ lease, asOf }: { lease: string | null; asOf: number | null }) {
     return () => { alive = false; clearInterval(t); };
   }, [api, lease, asOf]);
   if (!lease) return null;
-  if (error && !doc) return <p className="rb-doing t2" data-run-doing="error">读不到它在做什么：<Plain text={error} /></p>;
-  if (!doc) return <p className="rb-doing t2" data-run-doing="loading">读取它在做什么…</p>;
+  const item = plan.length > 0 && (
+    <p className="rb-item" data-run-plan-doing={plan.map((x) => x.id).join(",")}>
+      <span className="t2">正在做</span>{" "}
+      {plan.map((x, i) => (
+        <span key={x.id}>{i > 0 && "；"}<b className="k-mono">第 {x.id} 项</b> <span className="reg-narrative-inline" data-register="narrative"><Plain text={x.title.value} /></span></span>
+      ))}
+    </p>
+  );
+  if (error && !doc) return <>{item}<p className="rb-doing t2" data-run-doing="error">读不到它在做什么：<Plain text={error} /></p></>;
+  if (!doc) return <>{item}<p className="rb-doing t2" data-run-doing="loading">读取它在做什么…</p></>;
   const say = doc.last_say?.text ?? null;
   return (
     <div className="rb-doing" data-run-doing="ok">
+      {item}
       {say ? <p className="rb-say reg reg-narrative" data-register="narrative"><span className="t2">它说：</span><Plain text={say} /></p>
         : <p className="t2">刚开始，还没有说在做什么。</p>}
       {doc.now

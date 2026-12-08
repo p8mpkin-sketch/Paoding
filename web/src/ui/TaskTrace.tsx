@@ -10,7 +10,7 @@ import { group, headline, sigParts } from "../model/groups";
 import type { ActFeed, Entry, Filter, SessionGroup, Trace } from "../model/trace";
 import { buildTrace, byHuman, commandOf, dur, entryAtom, FILTER_WORD, FILTERS, FLAG_WORD, flagsOf, isExec, matches, STOP_WORD, tok } from "../model/trace";
 import type { ActCall, ActEnd, ActThink, ActTurn } from "../api/activity-types";
-import type { LeaseRow } from "../api/types";
+import type { Event, LeaseRow } from "../api/types";
 import { useServices } from "../app/context";
 import { btnClass, Kbd } from "../kit";
 import { usd } from "../model/text";
@@ -72,7 +72,11 @@ export function useActivities(leases: LeaseRow[], asOf: number | null): { feeds:
   return { feeds, errors };
 }
 
-export type TraceData = { trace: Trace | null; error: string | null; actErrors: Record<string, string>; t0: number };
+export type TraceData = {
+  trace: Trace | null; error: string | null; actErrors: Record<string, string>; t0: number;
+  /** 本题到当前时刻的事件原样（进度板从里面挑计划项的历次更新）；还没读到为 null。 */
+  events?: Event[] | null;
+};
 
 /** 任务页的轨迹：事件（到当前时刻）+ 各会话活动。 */
 export function useTrace(pid: string, vm: ViewModel | null, asOf: number | null): TraceData {
@@ -80,7 +84,7 @@ export function useTrace(pid: string, vm: ViewModel | null, asOf: number | null)
   const { feeds, errors } = useActivities(vm?.leases ?? NO_LEASES, asOf);
   const sig = Object.entries(feeds).map(([k, f]) => `${k}:${f.items.length}:${f.anchored}:${f.live}`).join(",");
   const trace = useMemo(() => (events ? buildTrace(events, feeds) : null), [events, sig]); // eslint-disable-line react-hooks/exhaustive-deps
-  return { trace, error, actErrors: errors, t0: events?.[0]?.ts ?? 0 };
+  return { trace, error, actErrors: errors, t0: events?.[0]?.ts ?? 0, events };
 }
 
 const mmss = (ms: number) => { const s = Math.max(0, Math.floor(ms / 1000)); return `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`; };

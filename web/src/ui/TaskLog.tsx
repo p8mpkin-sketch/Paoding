@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import type { Event } from "../api/types";
 import { useServices } from "../app/context";
 import { btnClass } from "../kit";
+import { planEventLine } from "../model/plan";
 import { usd } from "../model/text";
 import { Plain, Text } from "./registers";
 import { LEASE_WORD } from "./Sessions";
@@ -68,6 +69,7 @@ export function stepOf(e: Event): Omit<Step, "seq" | "ts"> | null {
     case "revoke_scope": return { k: "授权", body: <>你撤销了一条授权</>, tone: "you" };
     case "judge_verdict": return { k: "判定", body: <>判定结果：{b.result === "pass" ? "通过" : b.result === "fail" ? "不通过" : "无结论"}</>, tone: b.result === "pass" ? "ok" : b.result === "fail" ? "bad" : undefined };
     case "kb_query": return { k: "查资料", body: <>查了“<Plain text={str(b.query)} />”，命中 {((b.hits as unknown[]) ?? []).length} 段</> };
+    case "plan": return { k: "计划", body: <>{planEventLine(e)}</> };
     case "deliver": return { k: "交付", body: <>交出结果（{b.outcome === "answered" ? "完整回答" : b.outcome === "partial" ? "部分完成" : "受阻"}），附 {((b.claims as unknown[]) ?? []).length} 条主张</>, tone: "ok" };
     case "follow_up": return { k: "追问", body: <><Text t={human(str(b.text))} block={false} />{b.budget_add_usd_milli ? <span className="t2"> · 追加 {usd(Number(b.budget_add_usd_milli))}</span> : null}{b.budget_add_tokens ? <span className="t2"> · 追加 {Number(b.budget_add_tokens).toLocaleString("en-US")} token</span> : null}</>, tone: "you" };
     case "halt": return { k: "叫停", body: <>你叫停了，它会把已有结果交出来</>, tone: "you" };
