@@ -98,16 +98,22 @@ def test_the_prompt_tells_the_situation_from_the_values_the_system_runs_with(rig
 
 
 def test_the_prompt_asks_for_evidence_before_an_external_submission(rig):
-    """h1.solo@5（19 YH6，P11）：交给外部判定的提交先在本地验证、留档编号写进计划那一行；判错先查原因，
-    同一子问题连续判错 2 次就标卡住、换路，不再拿提交去试。"""
+    """h1.solo@5（19 YH6，P11）起：交给外部判定的提交要有依据、留档编号写进计划那一项；判错先查原因，
+    同一子问题连续判错 2 次就标卡住、先做别的。h1.solo@8（YH6 补）：先弄清对方的规矩，写明错交不扣分、
+    不限次数的，有依据的候选交上去看判定就是验证；写明扣分、限次数、会锁定或查不到的，仍先在本地验证。"""
     g, r = rig
     r.script([ANSWER])
     lease = lease_solve(g)
     r.run(lease)
     text = system_md(r, lease)
-    assert "4. 对外的提交，先验证再交。" in text  # h1.solo@7 在第 2 步插了“交给子任务”，这一步顺延成第 4 步
-    assert "验证那次执行的留档编号写进计划里那一项的 refs" in text  # h1.solo@6：计划进账
-    assert "同一个子问题连续判错 2 次，就把它标成“卡住”，换一种做法，不再拿提交去试。" in text
+    assert "4. 对外的提交要有依据，先弄清对方的规矩。" in text  # h1.solo@7 在第 2 步插了“交给子任务”，这一步是第 4 步
+    assert "猜的、换个写法碰运气的不交" in text
+    assert "写明错交不扣分、也不限次数的，对方的判定就是最直接的验证" in text
+    assert "写明扣分、限次数、会锁定，或者说明里查不到的，先在本地验证一遍再交" in text
+    assert "验证或提交那次执行的留档编号写进计划里那一项的 refs" in text  # h1.solo@6：计划进账
+    assert "同一个子问题连续判错 2 次，就把它标成“卡住”，先去做别的项，回来时换一种做法。" in text
+    assert "交错的也算数" not in text and "不再拿提交去试" not in text  # @8 拿掉的两句
+    assert "超过处境“计划”那一行说的平均每项的时间、还没有拿到候选答案" in text  # 按时间算的卡住（YH7 的那一行）
     assert "5. 环境出了问题" in text and "6. 原话里如果有密码" in text  # 后面两步顺延
 
 
