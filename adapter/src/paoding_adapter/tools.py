@@ -178,6 +178,7 @@ class ToolHost:
         self._fails: dict[str, int] = {}  # 签名 → 连续失败次数（成功一次清零；与网页 story.ts 同一个规则）
         self._used: dict[str, float] = {}
         self._hints: set[str] = set()
+        self._since_plan = 0  # 上一次更新计划以来的工具调用数（plan 工具的提醒，17 §9.2）
         if situation is not None:
             self._used = self._usage()
             self._hints = {str(h["id"]) for h in self._open_hints()}  # 开起时已有的指导在任务包里，不再送一遍
@@ -219,9 +220,15 @@ class ToolHost:
         if sit.failed(name, out):
             n = self._fails[sig] = self._fails.get(sig, 0) + 1
             if n % sit.FAIL_STREAK == 0:  # 到 3 次提醒一次；还在同一件事上失败，每再 3 次再提醒
-                extra["hint"] = sit.fail_note(sig, n)
+                extra["hint"] = sit.fail_note(sig, n, "plan" in self.s.tools)
         elif out.get("ok") is not False and out.get("exit_code") in (0, None) and "job" not in out:
             self._fails.pop(sig, None)  # 成功了才清零；转到后台、还没结束的不算成也不算败
+        if "plan" in self.s.tools:  # 连续 20 次没更新计划提醒一句；更新了（带 items 且收下）清零
+            updated = name == "plan" and isinstance(args, Mapping) and "items" in args and out.get("ok") is True
+            self._since_plan = 0 if updated else self._since_plan + 1
+            if self._since_plan and self._since_plan % sit.PLAN_NUDGE == 0:
+                listed = bool(self.reader.state["problems"][self.s.pid].get("plan"))
+                extra["plan_note"] = sit.plan_nudge(self._since_plan, listed)
         news = [h for h in self._open_hints() if h["id"] not in self._hints]
         if news:
             self._hints.update(h["id"] for h in news)
@@ -423,6 +430,44 @@ class ToolHost:
         if masked:
             res["masked"] = "求助里有原话里的凭据，已遮盖后再给人看；以后不要把凭据写进求助"
         return res
+
+    # ---------- plan（做完模型的计划，17 §9.2；体质修炼 010） ----------
+
+    def _plan(self, a: Obj) -> dict[str, Any]:
+        """计划：不带 items 就是看当前的计划；带 items 就交内核（不带 id 的是新项，带 id 的改那一项），收下后回当前
+        的整份计划，新项的编号在里面。字段原样交内核查。凭据先遮掉：计划进事件账、人从进度板上看。"""
+        extra = a.keys() - {"items"}
+        if extra:
+            raise BadBody(f"plan 只收 items，多了 {sorted(extra)}")
+        if "items" not in a:
+            return {"ok": True, "plan": self._plan_rows()}
+        body, masked = _mask_deep({"items": a.get("items")}, self.s.secrets)
+        out = self.graph.submit(
+            self.s.token,
+            self.s.pid,
+            f"plan:{self.s.lease_id}:{self._nonce}:{self._n}",
+            [{"op": "plan", "body": body}],
+        )
+        r = out["results"][0]
+        if not r.get("ok"):
+            return _err(r.get("code", "schema_error"), r.get("detail", ""))
+        res: dict[str, Any] = {"ok": True, "plan": self._plan_rows()}
+        if masked:
+            res["masked"] = "计划里有原话里的凭据，已遮盖后再记；以后不要把凭据写进计划"
+        return res
+
+    def _plan_rows(self) -> list[dict[str, Any]]:
+        rows = self.reader.state["problems"][self.s.pid].get("plan") or []
+        return [
+            {
+                "id": x["id"],
+                "state": x["state"],
+                "title": x["title"],
+                **({"note": x["note"]} if x["note"] else {}),
+                **({"refs": list(x["refs"])} if x["refs"] else {}),
+            }
+            for x in rows
+        ]
 
     # ---------- request_access（运行时扩权，docs/design/runtime-grants/ §6） ----------
 
@@ -1019,6 +1064,7 @@ class ToolHost:
         "jobs": _jobs,
         "env": _env,
         "ask_human": _ask_human,
+        "plan": _plan,
         "kb_search": _kb_search,
         "kb_read": _kb_read,
         "intake": tunshi.intake,
@@ -1287,6 +1333,33 @@ _TASK_TOOLS: dict[str, dict[str, Any]] = {
                 "tried": {"type": "array", "items": {"type": "string"}},
                 "needs": {"type": "array", "items": {"type": "string"}},
                 "wait": {"type": "boolean"},
+            },
+        },
+    },
+    "plan": {
+        "description": "计划：一项一个子问题，状态 todo（没开始）、doing（在做）、done（已完成）、stuck（卡住），"
+        "后面一句话（note，做到哪了或卡在哪，至多 200 字），有留档编号的写进 refs。不带 items 就是看当前的计划。"
+        "items 里不带 id 的是新项（title、state 必给，编号由系统给），带 id 的改那一项（给了哪几样改哪几样）。"
+        "没有删除：不做了的项标 done 或 stuck 并写一句。人从进度板上看的就是它；它不是交付。",
+        "inputSchema": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "items": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                        "type": "object",
+                        "additionalProperties": False,
+                        "properties": {
+                            "id": {"type": "integer", "description": "已有的项的编号；新项不填"},
+                            "title": {"type": "string"},
+                            "state": {"enum": ["todo", "doing", "done", "stuck"]},
+                            "note": {"type": "string"},
+                            "refs": {"type": "array", "items": {"type": "string"}},
+                        },
+                    },
+                }
             },
         },
     },
