@@ -14,6 +14,7 @@
 - `sched`：司南的决定。开了会话（started）、在等（wait，why 是等什么）、停了（stop，why 是停的理由码）、
   收回会话（collected）、题关了（closed）。同一个“等”连着只记一次。
 - `dog`：哮天犬的动作（expired、soft、killed、closed、limit、unhealthy）。
+- `alert`：告警（scripts/alerts.py 的规则写的）。
 
 **只记元数据。** 字段之外多一个键即是缺陷（ValueError，调用点是本仓库里固定的几处，测试逐处覆盖）；
 字符串截到 SHORT 个字符——这里只放代码、编号与名字，不放命令、答案、模型输出与题面。监控只读：流水不进
@@ -61,6 +62,9 @@ FIELDS: Mapping[str, frozenset[str]] = {
     ),
     "sched": frozenset({"event", "why", "role", "target", "lease", "in_flight", "retry", "wait_s"}),
     "dog": frozenset({"action", "lease", "why"}),
+    # 告警（19 YH12 ③，scripts/alerts.py）：alert 是规则名，key 是这条告警针对的那件事（求助、交付、租约……），
+    # 同一 (题, 规则, key) 只报一次，全栈重启后从流水里认回来
+    "alert": frozenset({"alert", "level", "key", "lease", "why"}),
 }
 SHORT = 80  # 字符串值的上限：代码、编号、名字用不到这么长
 STACK = "_stack"  # 不属于哪一道题的（后端不健康之类）记在这一份里
@@ -90,6 +94,11 @@ class Telemetry:
         self._lock = threading.Lock()
         self._n: dict[str, int] = {}
         self._broken = False
+        self._listeners: list[Callable[[str, dict[str, Any]], None]] = []
+
+    def listen(self, fn: Callable[[str, dict[str, Any]], None]) -> None:
+        """每记一条之后回调 fn(题, 这一条)（在锁外；写不进去的那条不回调）。告警的规则据此逐条累计，不回读文件。"""
+        self._listeners.append(fn)
 
     def emit(self, pid: str, kind: str, /, **fields: Any) -> None:
         if kind not in FIELDS:
@@ -120,6 +129,9 @@ class Telemetry:
                 if not self._broken:  # 只说一次：写不进去时每次工具调用都来一行会淹掉日志
                     LOG.warning("运行流水写不进去（%s）：%s；之后的照丢不再提示", path, e)
                 self._broken = True
+                return
+        for fn in self._listeners:
+            fn(pid, line)
 
     def read(self, pid: str, after: int = 0, limit: int = 2000) -> dict[str, Any]:
         """第 after 条之后的至多 limit 条。没有这份流水即空。"""
