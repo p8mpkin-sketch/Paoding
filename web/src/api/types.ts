@@ -65,7 +65,12 @@ export type AcceptRecord = { seq: number; decision: "accept" | "reject"; checks:
 /** 任务能查哪些资料（资料库第二期，K3）：auto 所有对全部任务可见的；pick 只这几份；off 不挂检索工具。 */
 export type KnowledgePref = { mode: "auto" | "pick" | "off"; pick?: string[] };
 /** 任务级偏好（宪章 03 §3.1）：model 为设置页已登记的模型档案名；knowledge 见 KnowledgePref。 */
-export type TaskPrefs = { model?: string; knowledge?: KnowledgePref };
+export type TaskPrefs = {
+  model?: string;
+  knowledge?: KnowledgePref;
+  /** 无人值守（体质修炼 013）：没有人会答求助，要等的求助一律拒 */
+  unattended?: boolean;
+};
 /** 开放道的必做自检项（open-lane §4.2）：原文里的检查命令；会话交付前自己跑、如实报告，判官不重放。 */
 export type SelfCheckInput = { text: string; src: "span" | "human" };
 export type SelfCheckItem = SelfCheckInput & { id: string };

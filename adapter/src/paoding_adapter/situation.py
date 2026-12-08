@@ -13,6 +13,7 @@
 | 命令 | 执行层的 `WAIT_S`、`WAIT_MAX_S` |
 | 你自己的一次请求 | 会话运行器的停滞门槛 `AdapterConfig.stall_s` |
 | 连续失败几次换路 | `FAIL_STREAK`，与工具返回里那句机械提醒同一个数 |
+| 有没有人值守 | 开题时的 `prefs.unattended`（体质修炼 013）：内核据它拒要等的求助 |
 
 钱和时间会变：用掉的越过 50%、75%、90% 时，工具宿主在下一次工具返回里带一行（`crossed`），不是每次都带。钱按这次会话
 的预留算（与收尾线同一个分母），时间按题的墙钟上限算。
@@ -89,6 +90,7 @@ class Situation:
     sub_wall_s: int | None = None  # 主循环给的时限（秒，从领租约起算）；没给就跟任务的时限走
     sub_used_s: float = 0.0  # 从领租约起用掉的（秒）
     spawn_tool: bool = False  # 主循环有没有 spawn（h3.base@5 起）：有就在处境里说一句怎么分
+    unattended: bool = False  # 开题时标了无人值守（prefs.unattended，体质修炼 013）：没有人会答求助
 
     # ---------- 渲染 ----------
 
@@ -114,6 +116,11 @@ class Situation:
         )
         if self.plan_open is not None:
             out.append(f"- 计划：{plan_pace(self.plan_open, self.plan_stuck, self.time_to_close_s())}")
+        if self.unattended:
+            out.append(
+                "- 无人值守：这个任务没有人会答复求助，要等的求助会被拒。不要停下等人；缺的东西换一条路，"
+                "实在拿不到，到收尾线时在交付里写明缺什么。"
+            )
         if self.spawn_tool:
             out.append(
                 "- 子任务：计划里互相独立的项可以用 spawn 交给子任务，各自的上下文、各自的钱（从这次会话的预留里分），"
@@ -121,8 +128,12 @@ class Situation:
             )
         out.append(
             "- 交付：做完了就交（answered）。部分完成（partial）与受阻（blocked）要等钱或时间用到 "
-            f"{soft}%、系统叫你收尾之后才收，在那之前交会被退回，接着做；缺人给的东西先用 ask_human，"
-            "人答复说给不了之后，受阻可以当场交。"
+            f"{soft}%、系统叫你收尾之后才收，在那之前交会被退回，接着做；"
+            + (
+                "没有人能给你缺的东西，换路接着做。"
+                if self.unattended
+                else "缺人给的东西先用 ask_human，人答复说给不了之后，受阻可以当场交。"
+            )
             + (
                 "有子任务还没写回时，到收尾线之前哪一种都先不收：用 spawn 的 wait_s 等它们写回。"
                 if self.spawn_tool

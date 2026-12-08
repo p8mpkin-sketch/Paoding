@@ -414,6 +414,50 @@ def test_a_non_waiting_ask_does_not_stop_the_work():
     assert answer(k, q).startswith("h_") and human(k) == []
 
 
+def unattended_kernel(flag: object = True) -> tuple[Kernel, str]:
+    """开题时带 prefs.unattended 的做完模型开放道题（体质修炼 013）。"""
+    k = Kernel(CONT)
+    st = k.art("p1", "input", b"statement p1")
+    body = {
+        "title": "t",
+        "origin": {"statement_ref": st, "materials": []},
+        "goal": {"statement": "帮我查清楚 X", "accept": "open"},
+        "scope": [{"resource": "workspace", "pattern": "", "actions": ["read", "write"], "risk": "r0"}],
+        "budget": {"usd_milli": 5000, "wall_s": 3600, "verify_share": 0.2, "bootstrap_share": 0.3},
+        "env": {"base": "basic", "baseline_ref": "base@1"},
+        "judges": [],
+        "prefs": {"unattended": flag},
+    }
+    return k, k.submit(HUMAN, "p1", "open_problem", body)
+
+
+def test_an_unattended_task_refuses_waiting_asks_and_keeps_the_rest():
+    """无人值守（体质修炼 013，19 YH11）：没有人会答，要等的求助拒掉，会话接着做；不等的照收，留给事后看的人。"""
+    k, r = unattended_kernel()
+    assert r == "ok"
+    assert k.state["problems"]["p1"]["prefs"] == {"unattended": True}
+    assert views.status(k.state, "p1")["problem"]["prefs"] == {"unattended": True}
+    lid = lease_solve(k)
+    assert ask(k, lid, wait=True) == "forbidden_op"
+    rej = validate(k.state, solver(lid), "p1", "ask", {"question": "q", "needs": ["n"], "wait": True}, k.cfg, k.ts + 1)
+    assert isinstance(rej, Reject) and "无人值守" in rej.detail and "wait 取 false" in rej.detail
+    assert state_of(k) == "working" and not k.state["problems"]["p1"].get("asks")
+    q = ask(k, lid)  # 不等的照收：不拦派工
+    assert q.startswith("q_") and state_of(k) == "working"
+    release(k, lid)
+    assert {"kind": "solve"} in wk.work(k.state, "p1")
+
+
+def test_unattended_is_a_plain_flag_and_false_keeps_the_old_behaviour():
+    _, r = unattended_kernel("yes")
+    assert r == "schema_error"
+    k, r = unattended_kernel(False)
+    assert r == "ok" and k.state["problems"]["p1"]["prefs"] == {"unattended": False}
+    lid = lease_solve(k)
+    q = ask(k, lid, wait=True)
+    assert q.startswith("q_") and state_of(k) == "asked"  # 没标无人值守：照旧停下等人
+
+
 def test_ask_is_only_for_the_in_flight_solver_of_a_continuous_task():
     k = kernel()
     lid = lease_solve(k)

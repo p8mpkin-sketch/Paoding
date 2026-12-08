@@ -249,6 +249,20 @@ class Down:
         raise OSError("起草模型连不上")
 
 
+def test_unattended_goes_into_the_open_prefs(tmp_path):
+    """体质修炼 013：--unattended 把无人值守写进开题的 prefs，内核据它拒要等的求助；不加照旧没有这一项。"""
+    text = "帮我调研一下主流的智能体框架，写一份对比，预算 3 美元。"
+    code, out = pd(tmp_path, "kaiti", text, "--yes-defaults", "--unattended", model=Down())
+    assert code == 0 and "开放道" in out, out
+    local = Local(tmp_path, {"kind": "human", "id": "cz"})
+    (p,) = local.graph.state["problems"].values()
+    assert p["prefs"] == {"unattended": True}
+    code, out = pd(tmp_path / "b", "kaiti", text, "--yes-defaults", model=Down())
+    assert code == 0, out
+    (q,) = Local(tmp_path / "b", {"kind": "human", "id": "cz"}).graph.state["problems"].values()
+    assert "prefs" not in q
+
+
 def test_raw_draft_needs_yes_defaults(tmp_path):
     """体质修炼 012-2：起草不可用时不按缺省悄悄开题（第三轮预检脚本照缺省开过一次）；加 --yes-defaults 才开，
     出处账记“人”。题面写明是预算的那一处照原文取（012-1）。"""

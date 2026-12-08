@@ -16,7 +16,7 @@ TOKEN = "ghp_Q7wErTy9UiOp1234aSdF"
 STATEMENT = f"用我的令牌 token: {TOKEN} 查一下 api.repo.test:443 上我有几个仓库。"
 
 
-def open_lane(g, pid="p1", statement=STATEMENT, env=None):
+def open_lane(g, pid="p1", statement=STATEMENT, env=None, prefs=None):
     st = statement.encode()
     out = g.submit(
         "tok-human",
@@ -42,6 +42,7 @@ def open_lane(g, pid="p1", statement=STATEMENT, env=None):
                     "budget": {"usd_milli": 5000, "wall_s": 3600, "verify_share": 0.2, "bootstrap_share": 0.3},
                     "env": env or {"base": "basic", "baseline_ref": "base@1"},
                     "judges": [],
+                    **({"prefs": prefs} if prefs is not None else {}),
                 },
             },
         ],
