@@ -6,6 +6,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Brain, ChevronRight, CornerDownLeft, FileText, Flag, ListTree, Terminal, TriangleAlert, User, Wrench } from "lucide-react";
 import type { ActEnd, ActThink, ActTurn } from "../api/activity-types";
 import { headline, sigParts, unitsOf } from "../model/groups";
+import { isSubTarget } from "../model/plan";
 import type { Mark, Para, Point } from "../model/story";
 import { paraMatches, progressOf, storyOf, sumWord, summarize, troubleOf } from "../model/story";
 import type { Entry, SessionGroup } from "../model/trace";
@@ -17,7 +18,7 @@ import { Plain } from "./registers";
 import { stepOf } from "./TaskLog";
 import { EvidenceDrawer } from "./TaskResult";
 import type { TraceData } from "./TaskTrace";
-import { kindWord } from "./TaskTrace";
+import { sessionWord } from "./TaskTrace";
 
 const mmss = (ms: number) => { const s = Math.max(0, Math.floor(ms / 1000)); return `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`; };
 const clock = (s: number) => `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
@@ -276,10 +277,10 @@ export function TaskStory({ data, vm, seq, live, replay = false, focus, actions,
     let meta: React.ReactNode = null;
     if (x.kind === "session" && g) {
       if (x.ev?.kind === "lease") {
-        body = <><b>{kindWord(g.kind)}会话</b> <span className="k-mono">{g.lease}</span>{g.after && <> · 接力自 <span className="k-mono">{g.after}</span></>}</>;
+        body = <><b>{sessionWord(g.kind, g.target)}会话</b> <span className="k-mono">{g.lease}</span>{isSubTarget(g.target) && <span className="t2"> · 做 <span className="k-mono">{g.target}</span></span>}{g.after && <> · 接力自 <span className="k-mono">{g.after}</span></>}</>;
         meta = <>{g.model ? `${g.model} · ` : ""}模型 {g.turns} · 工具 {g.calls}{g.failed ? ` · 失败 ${g.failed}` : ""}{g.usd_milli ? ` · ${usd(g.usd_milli)}` : ""}</>;
       } else {
-        body = <><b>{kindWord(g.kind)}会话结束</b> <span className="k-mono">{g.lease}</span>{g.outcome ? `（${g.outcome}）` : ""}</>;
+        body = <><b>{sessionWord(g.kind, g.target)}会话结束</b> <span className="k-mono">{g.lease}</span>{g.outcome ? `（${g.outcome}）` : ""}</>;
         meta = g.end !== null ? <>用时 {dur(g.end - g.start)}</> : null;
       }
     }
@@ -390,7 +391,7 @@ export function TaskStory({ data, vm, seq, live, replay = false, focus, actions,
       <div className="st-band" data-story-band role="status" aria-label="进度">
         <div className="st-band-1">
         <span className={`st-dot${prog.active && live ? "" : " off"}`} aria-hidden="true" />
-        <b className="st-band-s" data-band-state>{prog.kind ? `${kindWord(prog.kind)}会话` : "任务"}{stateWord}</b>
+        <b className="st-band-s" data-band-state>{prog.kind ? `${sessionWord(prog.kind, prog.target)}会话` : "任务"}{stateWord}</b>
         {prog.round !== null && <span className="st-band-r" data-band-round>第 {prog.round} 轮</span>}
         <span className="st-band-n k-mono">
           <span data-band-elapsed title="用时">{clock(vm.budget.wallSpent)}</span>
@@ -419,7 +420,7 @@ export function TaskStory({ data, vm, seq, live, replay = false, focus, actions,
               <li key={o.lease}>
                 <button type="button" className="st-band-oi" data-band-other={o.lease} disabled={!o.key || !story.byEntry.has(o.key)}
                   onClick={() => { const k = o.key ? story.byEntry.get(o.key) : undefined; if (k) { pick(k); setOthersOpen(false); } }}>
-                  <span className="st-dot" aria-hidden="true" />{kindWord(o.kind)}会话 <span className="k-mono">{o.lease}</span><span className="st-band-ot">在做</span>
+                  <span className="st-dot" aria-hidden="true" />{sessionWord(o.kind, o.target)}会话 <span className="k-mono">{o.lease}</span><span className="st-band-ot">在做</span>
                 </button>
               </li>
             ))}

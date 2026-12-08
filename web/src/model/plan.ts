@@ -1,7 +1,7 @@
 // 进度板的排版（执行模型重做 17 §9.2、§9.3；焚决 19 YH3）：计划是做完模型的题里求解会话写进账的黑板，
 // 一行一个子问题，四种状态，后面一句话。这里只排版服务端给的 goal.plan 与账里的 plan 事件，不推断进度：
 // 第几项、什么状态、那一句话、什么时候改的，全是事件里原样的字段。时间只用视图所在序号的事件时钟，不读本机时钟。
-import type { Event, PlanItem } from "../api/types";
+import type { Event, PlanItem, Spawn } from "../api/types";
 
 export type PlanState = PlanItem["state"];
 
@@ -96,3 +96,36 @@ export function agoWord(now: number, ts: number): string {
 
 /** 状态条“在做”那一行要的：在做的项（按编号）。 */
 export const doingItems = (items: readonly PlanItem[]) => [...items].filter((x) => x.state === "doing").sort((a, b) => a.id - b.id);
+
+// ---- 子任务（体质修炼 011；焚决 19 YH4）：主循环把计划里的一项交给子任务。状态由内核从租约派生（goal.spawns），这里只排版。 ----
+
+export type SpawnState = Spawn["state"];
+
+/** 计划项那一行的标记：交给子任务之后它此刻的样子。 */
+export const SPAWN_WORD: Record<SpawnState, string> = {
+  pending: "等着派给子任务", running: "子任务在做", done: "子任务写回了", failed: "子任务没写回", dropped: "没派出去",
+};
+
+/** 交给这一项的子任务，按分出的先后；一项可以分过不止一次（前一个没写回，再分一个）。 */
+export const spawnsOf = (spawns: readonly Spawn[], item: number) => spawns.filter((x) => x.item === item).sort((a, b) => a.seq - b.seq);
+
+/** 计划项那一行标的那一个：最后分出的。 */
+export const lastSpawn = (spawns: readonly Spawn[], item: number): Spawn | null => spawnsOf(spawns, item).at(-1) ?? null;
+
+/** 此刻在做的子任务（状态条“正在做”那一行），按计划项编号。 */
+export const runningSpawns = (spawns: readonly Spawn[]) => spawns.filter((x) => x.state === "running").sort((a, b) => a.item - b.item);
+
+/** 给子任务的时限，人看的说法：“限时 12 分钟”；没给时限（跟题的时限走）为 null。 */
+export function timeBoxWord(wall_s: number | undefined): string | null {
+  if (wall_s === undefined) return null;
+  return wall_s < 60 ? `限时 ${wall_s} 秒` : `限时 ${Math.round(wall_s / 60)} 分钟`;
+}
+
+/** 一条 spawn 事件（过程里那一行）：“把第 3 项交给子任务”，钱与时限另由调用处排。 */
+export function spawnEventLine(e: Event): string {
+  const item = (e.body as B).item;
+  return typeof item === "number" ? `把第 ${item} 项交给子任务` : "分出一个子任务";
+}
+
+/** 子任务的租约（带目标 sp_<seq> 的求解租约）。 */
+export const isSubTarget = (target: string | null | undefined) => typeof target === "string" && target.startsWith("sp_");

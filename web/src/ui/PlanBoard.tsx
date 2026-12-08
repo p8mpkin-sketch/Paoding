@@ -3,11 +3,14 @@
 // 状态用文字加图形两样表示，不只靠颜色。项多时折成计数，卡住的与在做的始终展开。点开一行看那一句话的全文、
 // 支撑的留档、这一项的历次更新，并能跳到过程里那一条。回放时是那一刻的计划，按钮不可用。
 // 还没列计划时不出这一块：一期的会话没有计划工具，分不清“还没列”与“不会列”，不写一句会一直挂着的“还没有列出计划”。
+// 交给子任务的项（体质修炼 011，焚决 19 YH4）在那一行后面标一个记号：最后分出的那个子任务此刻的状态（内核从租约派生），
+// 点开看历次交给子任务的交代、分到的钱、花了多少、时限与结局。
 import { useId, useState } from "react";
-import { ChevronRight, Circle, CircleCheck, CircleDot, CircleAlert, MessageSquare } from "lucide-react";
-import type { Event, PlanItem } from "../api/types";
+import { ChevronRight, Circle, CircleCheck, CircleDot, CircleAlert, GitFork, MessageSquare } from "lucide-react";
+import type { Event, PlanItem, Spawn } from "../api/types";
 import { btnClass } from "../kit";
-import { agoWord, countLine, PLAN_WORD, planCounts, planHistory, planRows, type PlanState } from "../model/plan";
+import { agoWord, countLine, lastSpawn, PLAN_WORD, planCounts, planHistory, planRows, SPAWN_WORD, spawnsOf, timeBoxWord, type PlanState } from "../model/plan";
+import { usd } from "../model/text";
 import type { ViewModel } from "../model/viewmodel";
 import { Plain, Text } from "./registers";
 
@@ -74,6 +77,7 @@ function Row({ x, vm, events, open, onToggle, writable, onHint, onLocate, onRef 
   const Icon = ICON[x.state];
   const more = useId();
   const word = PLAN_WORD[x.state];
+  const sp = lastSpawn(vm.spawns, x.id);
   return (
     <li className="plan-row" data-plan-item={x.id} data-state={x.state}>
       <div className="plan-line">
@@ -85,6 +89,11 @@ function Row({ x, vm, events, open, onToggle, writable, onHint, onLocate, onRef 
           {x.note.value && <span className="plan-note t2 reg-narrative-inline" data-register="narrative"><Plain text={x.note.value} /></span>}
           <span className="plan-ago t2">{agoWord(vm.nowTs, x.ts)}</span>
         </button>
+        {sp && (
+          <span className="plan-sub" data-plan-spawn={sp.id} data-spawn-state={sp.state}>
+            <GitFork aria-hidden="true" />{SPAWN_WORD[sp.state]}
+          </span>
+        )}
         {x.state === "stuck" && (
           <button type="button" className={btnClass("line", "sm")} data-action="plan-hint" disabled={!writable} onClick={onHint}
             aria-label={`给第 ${x.id} 项指导`}><MessageSquare aria-hidden="true" />指导</button>
@@ -97,9 +106,11 @@ function Row({ x, vm, events, open, onToggle, writable, onHint, onLocate, onRef 
 
 function More({ id, x, vm, events, onLocate, onRef }: { id: string; x: PlanItem; vm: ViewModel; events: Event[] | null } & Pick<Props, "onLocate" | "onRef">) {
   const hist = planHistory(events, x.id);
+  const subs = spawnsOf(vm.spawns, x.id);
   return (
     <div className="plan-more" id={id} data-plan-more={x.id}>
       {x.note.value ? <Text t={x.note} /> : <p className="t2">它还没有对这一项说过什么。</p>}
+      {subs.length > 0 && <Subs subs={subs} vm={vm} onLocate={onLocate} />}
       {x.refs.length > 0 && (
         <p className="plan-refs" data-plan-refs><span className="t2">依据</span>
           {x.refs.map((r) => <button key={r.id} type="button" className="k-link k-mono" data-ref={r.id} onClick={() => onRef(r.id)}>{r.id}</button>)}
@@ -121,6 +132,37 @@ function More({ id, x, vm, events, onLocate, onRef }: { id: string; x: PlanItem;
         )}
       </div>
       <p><button type="button" className="k-link" data-action="plan-locate" onClick={() => onLocate(`e${x.seq}`)}>在过程里看最后一次更新</button></p>
+    </div>
+  );
+}
+
+/** 这一项交给子任务的经过：每分一次一条。交代是主循环写的（语域“叙述”）；钱、花费、时限、结局原样取自 goal.spawns。 */
+function Subs({ subs, vm, onLocate }: { subs: Spawn[]; vm: ViewModel } & Pick<Props, "onLocate">) {
+  return (
+    <div className="plan-subs" data-plan-subs>
+      <p className="t2">交给子任务</p>
+      <ol>
+        {subs.map((sp) => {
+          const box = timeBoxWord(sp.wall_s);
+          return (
+            <li key={sp.id} data-plan-sub={sp.id} data-spawn-state={sp.state}>
+              <p className="plan-sub-h">
+                <b>{SPAWN_WORD[sp.state]}</b>
+                <span className="k-mono t2">{sp.id}</span>
+                <span className="t2">{agoWord(vm.nowTs, sp.ts)}分出</span>
+                <span data-plan-sub-money>分到 {usd(sp.usd_milli)}{sp.spent_usd_milli !== undefined ? <span className="t2">，花了 {usd(sp.spent_usd_milli)}</span> : null}</span>
+                {box && <span className="t2" data-plan-sub-box>{box}</span>}
+                {sp.outcome && sp.state === "failed" && <span className="t2" data-plan-sub-outcome>（{sp.outcome}）</span>}
+              </p>
+              <Text t={sp.brief} />
+              <p className="plan-sub-go">
+                <button type="button" className="k-link" data-action="plan-sub-locate" onClick={() => onLocate(`e${sp.seq}`)}>在过程里看分出它的那一步</button>
+                {sp.sub_lease && <button type="button" className="k-link" data-action="plan-sub-lease" onClick={() => onLocate(`e${sp.sub_lease!.slice(2)}`)}>看它的会话</button>}
+              </p>
+            </li>
+          );
+        })}
+      </ol>
     </div>
   );
 }

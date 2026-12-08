@@ -12,7 +12,7 @@ import type { RetryView } from "../api/run-types";
 import type { PlanItem, RunState } from "../api/types";
 import { useServices } from "../app/context";
 import { btnClass } from "../kit";
-import { doingItems } from "../model/plan";
+import { doingItems, runningSpawns } from "../model/plan";
 import { clockLine, retryLine, runLine, type RunAction, type RunKey } from "../model/run";
 import { usd } from "../model/text";
 import type { ViewModel } from "../model/viewmodel";
@@ -96,7 +96,7 @@ export function RunBar({ pid, vm, head, writable, asOf, stale, onHint, onFollow,
         {stale && <p className="rb-stale t2" data-run-stale>{stale}：上面是那时的状态，现在可能已经变了。</p>}
         {asOf !== null && <p className="rb-stale t2" data-run-replay>回放：这是 seq {asOf} 时的状态；回放里不能操作。</p>}
         {line.note && <p className="rb-note" data-run-note>{line.note}</p>}
-        {run?.state === "working" && <Doing lease={run.lease ?? null} asOf={asOf} plan={doingItems(vm.plan)} />}
+        {run?.state === "working" && <Doing lease={run.lease ?? null} asOf={asOf} {...doingSplit(vm)} />}
         {run?.state === "retrying" && <Retrying pid={pid} fails={run.fails ?? 0} live={live} tick={retryTick} />}
         {(run?.state === "working" || run?.state === "scheduling" || run?.state === "retrying") && <Meters vm={vm} />}
         {run?.state === "asked" && (primaryAsk
@@ -120,9 +120,18 @@ export function RunBar({ pid, vm, head, writable, asOf, stale, onHint, onFollow,
   );
 }
 
-/** 在做时：它正在做的那一项。列了计划的，先写计划里标“在做”的项（17 §9.1）；再取在途会话最近的一句自述与正在跑的
- * 工具调用（与今日页同一来源）。没有计划工具的会话只有后两样。 */
-function Doing({ lease, asOf, plan }: { lease: string | null; asOf: number | null; plan: PlanItem[] }) {
+/** 计划里标“在做”的项分两份：交给了在做的子任务的（焚决 19 YH4），与主循环自己在做的。 */
+function doingSplit(vm: ViewModel): { plan: PlanItem[]; subs: PlanItem[] } {
+  const busy = new Set(runningSpawns(vm.spawns).map((x) => x.item));
+  const doing = doingItems(vm.plan);
+  // 子任务在做的项，计划里可能还没被它改成“在做”：照子任务的状态列，标题取计划
+  const subs = vm.plan.filter((x) => busy.has(x.id)).sort((a, b) => a.id - b.id);
+  return { plan: doing.filter((x) => !busy.has(x.id)), subs };
+}
+
+/** 在做时：它正在做的那一项。列了计划的，先写计划里标“在做”的项（17 §9.1），交给子任务在做的另起一行；再取在途会话
+ * 最近的一句自述与正在跑的工具调用（与今日页同一来源）。没有计划工具的会话只有后两样。 */
+function Doing({ lease, asOf, plan, subs }: { lease: string | null; asOf: number | null; plan: PlanItem[]; subs: PlanItem[] }) {
   const { api } = useServices();
   const [doc, setDoc] = useState<SessionActivity | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -137,13 +146,14 @@ function Doing({ lease, asOf, plan }: { lease: string | null; asOf: number | nul
     return () => { alive = false; clearInterval(t); };
   }, [api, lease, asOf]);
   if (!lease) return null;
-  const item = plan.length > 0 && (
-    <p className="rb-item" data-run-plan-doing={plan.map((x) => x.id).join(",")}>
-      <span className="t2">正在做</span>{" "}
-      {plan.map((x, i) => (
-        <span key={x.id}>{i > 0 && "；"}<b className="k-mono">第 {x.id} 项</b> <span className="reg-narrative-inline" data-register="narrative"><Plain text={x.title.value} /></span></span>
-      ))}
-    </p>
+  const items = (xs: PlanItem[]) => xs.map((x, i) => (
+    <span key={x.id}>{i > 0 && "；"}<b className="k-mono">第 {x.id} 项</b> <span className="reg-narrative-inline" data-register="narrative"><Plain text={x.title.value} /></span></span>
+  ));
+  const item = (plan.length > 0 || subs.length > 0) && (
+    <>
+      {plan.length > 0 && <p className="rb-item" data-run-plan-doing={plan.map((x) => x.id).join(",")}><span className="t2">正在做</span>{" "}{items(plan)}</p>}
+      {subs.length > 0 && <p className="rb-subs" data-run-subs={subs.map((x) => x.id).join(",")}><span className="t2">子任务在做</span>{" "}{items(subs)}</p>}
+    </>
   );
   if (error && !doc) return <>{item}<p className="rb-doing t2" data-run-doing="error">读不到它在做什么：<Plain text={error} /></p></>;
   if (!doc) return <>{item}<p className="rb-doing t2" data-run-doing="loading">读取它在做什么…</p></>;

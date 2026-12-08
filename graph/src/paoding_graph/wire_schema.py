@@ -787,7 +787,9 @@ define(
 define(
     "WorkItem",
     one(
-        obj({"kind": lit("bootstrap", "recall", "solve")}),
+        obj({"kind": lit("bootstrap", "recall")}),
+        # 做完模型的求解；带 target 即交给子任务的那一项（体质修炼 011）：sp_<seq>，领租约时原样写进 lease.target
+        obj({"kind": lit("solve")}, {"target": STR}),
         obj({"kind": lit("reason")}, {"reflect": BOOL}),
         obj({"kind": lit("explore", "judge", "verify"), "target": STR}),  # verify：开放道交付的复核（地图 Q34）
         obj(

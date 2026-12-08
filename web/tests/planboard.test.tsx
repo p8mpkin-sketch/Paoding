@@ -1,10 +1,11 @@
 // 进度板（执行模型重做 17 §9.2、§9.3；焚决 19 YH3）：做完模型的题里会话写进账的计划，状态条下面一行一项。
 // 只排版服务端给的 goal.plan 与账里的 plan 事件：状态用文字加图形、项多了折成计数、卡住的与在做的始终展开；
 // 点开一行看全文、依据、历次更新，跳到过程里那一条；回放时是那一刻的计划；状态条“在做”写出在做的那一项。
+// 交给子任务的项（体质修炼 011，焚决 19 YH4）：行尾标子任务此刻的状态，点开看交代、钱、时限；状态条另起一行写子任务在做的项。
 import { cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
-import type { Event, PlanItem } from "../src/api/types";
-import { agoWord, countLine, FOLD_AT, planCounts, planEventLine, planHistory, planRows } from "../src/model/plan";
+import type { Event, PlanItem, Spawn } from "../src/api/types";
+import { agoWord, countLine, FOLD_AT, lastSpawn, planCounts, planEventLine, planHistory, planRows, runningSpawns, SPAWN_WORD, spawnEventLine, spawnsOf, timeBoxWord } from "../src/model/plan";
 import { Cockpit } from "../src/pages/Cockpit";
 import { renderWith, rig, type Rig } from "./helpers";
 
@@ -27,6 +28,15 @@ function open(r: Rig, pid = PID): string {
   return pid;
 }
 const lease = (r: Rig, pid = PID) => `l_${r.mock.append(pid, SINAN, "lease", { kind: "solve", holder: "sinan", reserve: { usd_milli: 400, wall_s: 600 }, ttl_s: 600, attempt: 1 }).seq}`;
+/** 主循环把一项交给子任务（份额当场从它的预留里扣下）；返回子任务编号 sp_<seq>。 */
+const spawn = (r: Rig, lid: string, item: number, usd_milli: number, brief: string, wall_s?: number, pid = PID) =>
+  `sp_${r.mock.append(pid, solver(lid), "spawn", { lease: lid, item, brief, usd_milli, ...(wall_s !== undefined ? { wall_s } : {}) }).seq}`;
+/** 司南为子任务领租约：带目标的求解，预留就是那一份。 */
+const subLease = (r: Rig, sid: string, usd_milli: number, pid = PID) =>
+  `l_${r.mock.append(pid, SINAN, "lease", { kind: "solve", target: sid, holder: "sinan", reserve: { usd_milli, wall_s: 600 }, ttl_s: 600, attempt: 1 }).seq}`;
+const release = (r: Rig, lid: string, outcome: string, pid = PID) => r.mock.append(pid, SINAN, "release", { lease: lid, outcome });
+const cost = (r: Rig, lid: string, usd_milli: number, pid = PID) =>
+  r.mock.append(pid, solver(lid), "cost", { task_id: lid, source: "proxy", model: "m", tokens_in: 900, tokens_cached: 0, tokens_out: 100, usd_milli, wall_s: 30, price_table: "prices@1" });
 type It = { id: number; title?: string; state?: string; note?: string; refs?: string[] };
 /** 会话提交一次计划（事件体里每项都带编号：新项的编号由图服务写进事件）。 */
 const plan = (r: Rig, lid: string, items: It[], pid = PID) => r.mock.append(pid, solver(lid), "plan", { lease: lid, items });
@@ -36,6 +46,7 @@ const exec = (r: Rig, lid: string, pid = PID) => {
     exec: { sandbox_id: "sb-plan", base: "default", baseline_ref: "base@1", tool: "exec", command: "curl -s svc/a", cwd: "/work", exit_code: 0, touched: [], started_at: 0, ended_at: 0, truncated: false } }).seq}`;
 };
 
+const badge = (c: HTMLElement, id: number) => row(c, id)?.querySelector<HTMLElement>("[data-plan-spawn]") ?? null;
 const board = (c: HTMLElement) => c.querySelector<HTMLElement>("section[data-plan]");
 const row = (c: HTMLElement, id: number) => c.querySelector<HTMLElement>(`[data-plan-item="${id}"]`);
 const shownIds = (c: HTMLElement) => [...board(c)!.querySelectorAll<HTMLElement>("[data-plan-item]")].map((x) => Number(x.getAttribute("data-plan-item")));
@@ -78,6 +89,24 @@ describe("进度板说什么（纯函数）", () => {
     expect(agoWord(10 * 60_000, 0)).toBe("10 分钟前");
     expect(agoWord(3 * 3_600_000, 0)).toBe("3 小时前");
     expect(agoWord(2 * 86_400_000, 0)).toBe("2 天前");
+  });
+});
+
+describe("子任务的说法（纯函数）", () => {
+  const sp = (id: string, item: number, seq: number, state: Spawn["state"]): Spawn =>
+    ({ id, item, brief: { src: "spawn", register: "叙述", value: "去跑 /b" }, usd_milli: 300, state, seq, ts: seq, lease: "l_1" });
+  it("一项分过几次按先后列，行尾标最后分出的那个；在做的按项排；时限与过程里那一行", () => {
+    const xs = [sp("sp_9", 2, 9, "running"), sp("sp_4", 2, 4, "failed"), sp("sp_6", 1, 6, "running"), sp("sp_7", 3, 7, "pending")];
+    expect(spawnsOf(xs, 2).map((x) => x.id)).toEqual(["sp_4", "sp_9"]);
+    expect(lastSpawn(xs, 2)!.id).toBe("sp_9");
+    expect(lastSpawn(xs, 5)).toBeNull();
+    expect(runningSpawns(xs).map((x) => x.item)).toEqual([1, 2]);
+    expect(Object.keys(SPAWN_WORD).sort()).toEqual(["done", "dropped", "failed", "pending", "running"]);
+    expect(timeBoxWord(undefined)).toBeNull();
+    expect(timeBoxWord(45)).toBe("限时 45 秒");
+    expect(timeBoxWord(600)).toBe("限时 10 分钟");
+    const ev = { seq: 5, ts: 5, problem_id: PID, kind: "spawn", actor: solver("l_3"), body: { lease: "l_3", item: 3, brief: "b", usd_milli: 200 } } as unknown as Event;
+    expect(spawnEventLine(ev)).toBe("把第 3 项交给子任务");
   });
 });
 
@@ -197,5 +226,88 @@ describe("任务页：进度板", () => {
     const c = await page(r, PID, at.seq);
     await waitFor(() => expect(row(c, 1)?.getAttribute("data-state")).toBe("stuck"));
     expect(row(c, 1)!.querySelector<HTMLButtonElement>('[data-action="plan-hint"]')!.disabled).toBe(true);
+  });
+
+  it("交给子任务的项：等着派、在做、写回了，行尾的记号跟着租约变；状态条另起一行写子任务在做的项；预留算上还没领的那一份", async () => {
+    const r = rig();
+    open(r);
+    const lid = lease(r);
+    plan(r, lid, [{ id: 1, title: "跑通 /a", state: "doing" }, { id: 2, title: "跑通 /b", state: "todo" }, { id: 3, title: "写说明", state: "todo" }]);
+    const sid = spawn(r, lid, 2, 150, "去跑 /b：鉴权头见 NOTES.md 第 3 段，跑通就写回。", 600);
+    // 等着派：份额从主循环的预留里扣下，还没领的那一份照样算在题的预留里
+    const b0 = await r.api.budget(PID);
+    expect(b0.reserved.usd_milli).toBe(400);
+    expect((await r.api.work(PID)).items).toContainEqual({ kind: "solve", target: sid });
+    let c = await page(r);
+    await waitFor(() => expect(badge(c, 2)).not.toBeNull());
+    expect(badge(c, 2)!.getAttribute("data-plan-spawn")).toBe(sid);
+    expect(badge(c, 2)!.getAttribute("data-spawn-state")).toBe("pending");
+    expect(badge(c, 2)!.textContent).toBe("等着派给子任务");
+    expect(badge(c, 2)!.querySelector("svg")).not.toBeNull(); // 图形加文字
+    expect(badge(c, 1)).toBeNull();
+    expect(c.querySelector("[data-run-subs]")).toBeNull();
+    cleanup();
+    // 司南领了租约、子任务把它那一项改成在做：状态条“正在做”只写主循环自己的，子任务在做的另起一行
+    const sub = subLease(r, sid, 150);
+    plan(r, sub, [{ id: 2, state: "doing", note: "在试鉴权头" }]);
+    cost(r, sub, 40);
+    expect((await r.api.work(PID)).items.some((x) => x.kind === "solve" && "target" in x)).toBe(false);
+    c = await page(r);
+    await waitFor(() => expect(badge(c, 2)?.getAttribute("data-spawn-state")).toBe("running"));
+    expect(badge(c, 2)!.textContent).toBe("子任务在做");
+    expect(c.querySelector("[data-run-plan-doing]")!.textContent).toBe("正在做 第 1 项 跑通 /a");
+    expect(c.querySelector("[data-run-subs]")!.textContent).toBe("子任务在做 第 2 项 跑通 /b");
+    expect(c.querySelector('[data-lease-sub]')?.textContent).toBe(sid); // 会话栏：子任务的会话标子任务编号，不给检视按钮
+    cleanup();
+    // 写回了：没花完的回到主循环
+    plan(r, sub, [{ id: 2, state: "done", note: "200，带上 X-Token 就行" }]);
+    release(r, sub, "done");
+    expect((await r.api.budget(PID)).reserved.usd_milli).toBe(400 - 40);
+    c = await page(r);
+    await waitFor(() => expect(badge(c, 2)?.getAttribute("data-spawn-state")).toBe("done"));
+    expect(badge(c, 2)!.textContent).toBe("子任务写回了");
+    expect(c.querySelector("[data-run-subs]")).toBeNull();
+    // 点开：交代（叙述语域）、分到与花了、时限；两处跳转
+    fireEvent.click(row(c, 2)!.querySelector('[data-action="plan-open"]')!);
+    const li = row(c, 2)!.querySelector<HTMLElement>(`[data-plan-sub="${sid}"]`)!;
+    expect(li.querySelector("b")!.textContent).toBe("子任务写回了");
+    expect(li.querySelector("[data-plan-sub-money]")!.textContent).toBe("分到 $0.15，花了 $0.04");
+    expect(li.querySelector("[data-plan-sub-box]")!.textContent).toBe("限时 10 分钟");
+    expect(li.querySelector('[data-register="narrative"]')!.textContent).toContain("鉴权头见 NOTES.md 第 3 段");
+    fireEvent.click(li.querySelector('[data-action="plan-sub-lease"]')!);
+    await waitFor(() => expect(c.querySelector('[data-pane="steps"]')).not.toBeNull());
+    // 会话开头在过程里是一章的章首
+    await waitFor(() => expect(c.querySelector(`[data-chapter="p:e${sub.slice(2)}"]`)?.getAttribute("data-selected")).toBe("true"));
+    expect(c.querySelector(`[data-chapter="p:e${sub.slice(2)}"]`)!.textContent).toContain(`子任务会话 ${sub} · 做 ${sid}`);
+  });
+
+  it("没写回就结束的标“没写回”并写出结局；交付了还没领租约的标“没派出去”；过程里有分派那一步", async () => {
+    const r = rig();
+    open(r);
+    const lid = lease(r);
+    plan(r, lid, [{ id: 1, title: "跑通 /a", state: "todo" }, { id: 2, title: "跑通 /b", state: "todo" }]);
+    const s1 = spawn(r, lid, 1, 100, "去跑 /a");
+    release(r, subLease(r, s1, 100), "failed");
+    const s2 = spawn(r, lid, 2, 100, "去跑 /b", 45);
+    r.mock.append(PID, solver(lid), "deliver", { lease: lid, outcome: "partial", answer: "跑通了一半。", claims: [], self_check: [], unverified: [], needs: [] });
+    const c = await page(r);
+    await waitFor(() => expect(badge(c, 1)?.getAttribute("data-spawn-state")).toBe("failed"));
+    expect(badge(c, 1)!.textContent).toBe("子任务没写回");
+    expect(badge(c, 2)!.getAttribute("data-spawn-state")).toBe("dropped");
+    expect(badge(c, 2)!.textContent).toBe("没派出去");
+    fireEvent.click(row(c, 1)!.querySelector('[data-action="plan-open"]')!);
+    const li = row(c, 1)!.querySelector<HTMLElement>(`[data-plan-sub="${s1}"]`)!;
+    expect(li.querySelector("[data-plan-sub-outcome]")!.textContent).toBe("（failed）");
+    expect(li.querySelector("[data-plan-sub-box]")).toBeNull(); // 没给时限：跟题的时限走，不写
+    // 没派出去的没有会话，不给“看它的会话”；“在过程里看”跳到分派那一步
+    fireEvent.click(row(c, 2)!.querySelector('[data-action="plan-open"]')!);
+    const li2 = row(c, 2)!.querySelector<HTMLElement>(`[data-plan-sub="${s2}"]`)!;
+    expect(li2.querySelector('[data-action="plan-sub-lease"]')).toBeNull();
+    fireEvent.click(li2.querySelector('[data-action="plan-sub-locate"]')!);
+    await waitFor(() => expect(c.querySelector(`[data-para="p:e${s2.slice(3)}"]`)?.getAttribute("data-selected")).toBe("true"));
+    const step = c.querySelector(`[data-para="p:e${s2.slice(3)}"]`)!.textContent!;
+    expect(step).toContain("把第 2 项交给子任务");
+    expect(step).toContain("分到 $0.10");
+    expect(step).toContain("限时 45 秒");
   });
 });

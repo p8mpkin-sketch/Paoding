@@ -7,6 +7,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Brain, ChevronRight, Coins, CornerDownLeft, Cpu, FileText, Flag, KeyRound, Lightbulb, MessageSquare, PackageCheck, Play, Scale, Scissors, Terminal, TriangleAlert, User, Wrench, type LucideIcon } from "lucide-react";
 import type { Run } from "../model/groups";
 import { group, headline, sigParts } from "../model/groups";
+import { isSubTarget } from "../model/plan";
 import type { ActFeed, Entry, Filter, SessionGroup, Trace } from "../model/trace";
 import { buildTrace, byHuman, commandOf, dur, entryAtom, FILTER_WORD, FILTERS, FLAG_WORD, flagsOf, isExec, matches, STOP_WORD, tok } from "../model/trace";
 import type { ActCall, ActEnd, ActThink, ActTurn } from "../api/activity-types";
@@ -89,6 +90,8 @@ export function useTrace(pid: string, vm: ViewModel | null, asOf: number | null)
 
 const mmss = (ms: number) => { const s = Math.max(0, Math.floor(ms / 1000)); return `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`; };
 export const kindWord = (k: string) => LEASE_WORD[k] ?? (k === "verify" ? "复核" : k === "recall" ? "回忆" : k);
+/** 会话怎么称呼：子任务的求解（目标 sp_<seq>，体质修炼 011）叫“子任务”，其余按种类。 */
+export const sessionWord = (k: string, target: string | null | undefined) => (k === "solve" && isSubTarget(target) ? "子任务" : kindWord(k));
 
 /** 概要条（§2.1）：会话、模型调用、工具调用（失败）、token、花费；点数字跳到“过程”并套上筛选。 */
 export function TraceSummary({ trace, spent, onPick }: { trace: Trace | null; spent: number; onPick: (f: Filter) => void }) {
@@ -337,7 +340,7 @@ function SessionHead({ g, t0 }: { g: SessionGroup; t0: number }) {
   return (
     <span className="tr-sess-h">
       <span className={`pulse${g.active ? "" : " off"}`} aria-hidden="true" />
-      <b>{kindWord(g.kind)}会话</b>
+      <b>{sessionWord(g.kind, g.target)}会话</b>
       <span className="k-mono ink3">{g.lease}</span>
       {g.model && <span className="k-mono t2">{g.model}</span>}
       <span className="t2 k-mono">{mmss(g.start - t0)}{g.end !== null ? `–${mmss(g.end - t0)}` : " 起"}</span>
@@ -464,7 +467,7 @@ export function TaskTrace({ data, vm, seq, live, filter, onFilter, focus, onScop
           {trace.sessions.length > 1 && (
             <select aria-label="只看一个会话" value={lease ?? ""} data-trace-lease onChange={(e) => setLease(e.target.value || null)}>
               <option value="">全部会话</option>
-              {trace.sessions.map((g) => <option key={g.lease} value={g.lease}>{kindWord(g.kind)} {g.lease}{g.active ? "（在做）" : ""}</option>)}
+              {trace.sessions.map((g) => <option key={g.lease} value={g.lease}>{sessionWord(g.kind, g.target)} {g.lease}{g.active ? "（在做）" : ""}</option>)}
             </select>
           )}
           <div className="tr-seg" role="group" aria-label="详略">

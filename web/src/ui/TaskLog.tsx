@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import type { Event } from "../api/types";
 import { useServices } from "../app/context";
 import { btnClass } from "../kit";
-import { planEventLine } from "../model/plan";
+import { isSubTarget, planEventLine, spawnEventLine, timeBoxWord } from "../model/plan";
 import { usd } from "../model/text";
 import { Plain, Text } from "./registers";
 import { LEASE_WORD } from "./Sessions";
@@ -50,7 +50,9 @@ export function stepOf(e: Event): Omit<Step, "seq" | "ts"> | null {
   const exec = b.exec as { command?: string; exit_code?: number | null } | undefined;
   switch (e.kind) {
     case "open_problem": return { k: "新建", body: <>你新建了这个任务：<Plain text={str(b.title)} /></>, tone: "you" };
-    case "lease": return { k: "会话", body: <>开始一个{LEASE_WORD[str(b.kind)] ?? (str(b.kind) === "solve" ? "求解" : str(b.kind))}会话 <span className="k-mono t2">l_{e.seq}</span></> };
+    case "lease":
+      if (str(b.kind) === "solve" && isSubTarget(str(b.target))) return { k: "会话", body: <>子任务 <span className="k-mono t2">{str(b.target)}</span> 开始做 <span className="k-mono t2">l_{e.seq}</span></> };
+      return { k: "会话", body: <>开始一个{LEASE_WORD[str(b.kind)] ?? (str(b.kind) === "solve" ? "求解" : str(b.kind))}会话 <span className="k-mono t2">l_{e.seq}</span></> };
     case "release": case "expire_lease": return { k: "会话", body: <>会话 <span className="k-mono t2">{str(b.lease)}</span> 结束{b.outcome ? `（${str(b.outcome)}）` : e.kind === "expire_lease" ? "（超时）" : ""}</> };
     case "register_artifact": {
       const id = `a_${e.seq}`;
@@ -70,6 +72,10 @@ export function stepOf(e: Event): Omit<Step, "seq" | "ts"> | null {
     case "judge_verdict": return { k: "判定", body: <>判定结果：{b.result === "pass" ? "通过" : b.result === "fail" ? "不通过" : "无结论"}</>, tone: b.result === "pass" ? "ok" : b.result === "fail" ? "bad" : undefined };
     case "kb_query": return { k: "查资料", body: <>查了“<Plain text={str(b.query)} />”，命中 {((b.hits as unknown[]) ?? []).length} 段</> };
     case "plan": return { k: "计划", body: <>{planEventLine(e)}</> };
+    case "spawn": {
+      const box = timeBoxWord(typeof b.wall_s === "number" ? b.wall_s : undefined);
+      return { k: "分派", body: <>{spawnEventLine(e)}<span className="t2"> · 分到 {usd(Number(b.usd_milli ?? 0))}{box ? ` · ${box}` : ""}</span>{b.brief ? <> · <Text t={tagged("spawn", str(b.brief))} block={false} /></> : null}</> };
+    }
     case "deliver": return { k: "交付", body: <>交出结果（{b.outcome === "answered" ? "完整回答" : b.outcome === "partial" ? "部分完成" : "受阻"}），附 {((b.claims as unknown[]) ?? []).length} 条主张</>, tone: "ok" };
     case "follow_up": return { k: "追问", body: <><Text t={human(str(b.text))} block={false} />{b.budget_add_usd_milli ? <span className="t2"> · 追加 {usd(Number(b.budget_add_usd_milli))}</span> : null}{b.budget_add_tokens ? <span className="t2"> · 追加 {Number(b.budget_add_tokens).toLocaleString("en-US")} token</span> : null}</>, tone: "you" };
     case "halt": return { k: "叫停", body: <>你叫停了，它会把已有结果交出来</>, tone: "you" };

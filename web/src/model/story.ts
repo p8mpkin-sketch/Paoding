@@ -262,11 +262,13 @@ export function paraMatches(p: Para, q: string): boolean {
   return p.items.some((x) => x.text.toLowerCase().includes(needle));
 }
 
-/** 顶上的进度带：正在动的那个会话（在途的求解优先；没有在途的就取最近的）、第几轮、正在做什么（最后一条自述的首句）。
+/** 顶上的进度带：正在动的那个会话（在途的主循环求解优先，其次子任务的求解；没有在途的就取最近的）、第几轮、正在做什么（最后一条自述的首句）。
  *  同时在跑的其余会话只给个数，点开才列；入账说明数的是这个会话的活动条目里已经登记进事件账的有几条。只取已有的字段。 */
-export type Other = { lease: string; kind: string; key: string | null };
+export type Other = { lease: string; kind: string; key: string | null; target: string | null };
 export type Progress = {
   lease: string | null; kind: string | null; active: boolean; round: number | null; doing: string | null; doingPara: string | null; now: string | null; model: string | null;
+  /** 那个会话的目标（子任务的求解是 sp_<seq>）；没有为 null。 */
+  target: string | null;
   /** 活动条目里已入账的条数与总条数；这个会话的活动不登记进事件账（或还没有活动）时为空。 */
   ledger: { done: number; total: number } | null;
   /** 同时在途的其余会话；key 是它开始那一条的键（用来跳到它的章节）。 */
@@ -274,8 +276,10 @@ export type Progress = {
 };
 export function progressOf(trace: Trace, story: Story): Progress {
   const live = trace.sessions.filter((s) => s.active);
-  const g = [...live].reverse().find((s) => s.kind === "solve") ?? live[live.length - 1] ?? trace.sessions[trace.sessions.length - 1];
-  if (!g) return { lease: null, kind: null, active: false, round: null, doing: null, doingPara: null, now: null, model: null, ledger: null, others: [] };
+  const back = [...live].reverse();
+  // 主循环（不带目标的求解）优先：子任务（体质修炼 011）与它同时在跑时，进度带说主循环，子任务进“同时在跑的”
+  const g = back.find((s) => s.kind === "solve" && !s.target) ?? back.find((s) => s.kind === "solve") ?? live[live.length - 1] ?? trace.sessions[trace.sessions.length - 1];
+  if (!g) return { lease: null, kind: null, target: null, active: false, round: null, doing: null, doingPara: null, now: null, model: null, ledger: null, others: [] };
   const own = g.entries.filter((x) => x.lease === g.lease && x.item);
   const round = own.reduce((a, x) => Math.max(a, x.round), 0) || null;
   const say = [...own].reverse().find((x) => x.kind === "say");
@@ -283,11 +287,11 @@ export function progressOf(trace: Trace, story: Story): Progress {
   const model = g.model ?? ([...own].reverse().find((x) => x.kind === "turn")?.item as ActTurn | undefined)?.model ?? null;
   const tracked = own.filter((x) => x.anchored !== null && x.anchored !== undefined);
   const others = live.filter((s) => s.lease !== g.lease).map((s) => ({
-    lease: s.lease, kind: s.kind,
+    lease: s.lease, kind: s.kind, target: s.target,
     key: s.entries.find((x) => x.kind === "session" && x.lease === s.lease)?.key ?? null,
   }));
   return {
-    lease: g.lease, kind: g.kind, active: g.active, round,
+    lease: g.lease, kind: g.kind, target: g.target, active: g.active, round,
     doing: say ? headline(say.text, true) : null, doingPara: say ? story.byEntry.get(say.key) ?? null : null,
     now: now ? `${now.tool ?? ""} ${headline((now.item as ActCall | undefined)?.gist ?? "")}`.trim() : null, model,
     ledger: tracked.length ? { done: tracked.filter((x) => x.anchored === true).length, total: tracked.length } : null,

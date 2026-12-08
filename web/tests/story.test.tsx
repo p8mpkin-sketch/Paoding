@@ -193,6 +193,26 @@ describe("工作记录的模型（纯函数）", () => {
     expect(progressOf(done, storyOf(done))).toMatchObject({ lease: V, kind: "verify", others: [] });
   });
 
+  it("子任务（体质修炼 011）与主循环同时在跑：进度带说主循环，子任务进“同时在跑的”并带着它的目标；只剩子任务时说子任务", () => {
+    seq = 0;
+    const open = ev("open_problem", { title: "t" }, HUMAN, 1000);
+    const main = ev("lease", { kind: "solve", holder: "sinan" }, undefined, 2000);
+    const sub = ev("lease", { kind: "solve", target: "sp_9", holder: "sinan" }, undefined, 3000);
+    const M = `l_${main.seq}`, S = `l_${sub.seq}`;
+    const trace = buildTrace([open, main, sub], {
+      [M]: { items: feed(["T", say("分出去了。")]), anchored: null, live: true, now: null },
+      [S]: { items: feed(["T", say("在跑 /b。")], 2000), anchored: null, live: true, now: null },
+    });
+    const g = progressOf(trace, storyOf(trace));
+    expect(g).toMatchObject({ lease: M, kind: "solve", target: null, doing: "分出去了。" });
+    expect(g.others).toEqual([expect.objectContaining({ lease: S, kind: "solve", target: "sp_9" })]);
+    const left = buildTrace([open, main, sub, ev("release", { lease: M, outcome: "done" }, undefined, 9000)], {
+      [M]: { items: feed(["T", say("分出去了。")]), anchored: null, live: false, now: null },
+      [S]: { items: feed(["T", say("在跑 /b。")], 2000), anchored: null, live: true, now: null },
+    });
+    expect(progressOf(left, storyOf(left))).toMatchObject({ lease: S, target: "sp_9", others: [] });
+  });
+
   it("性质：任意次序的活动与事件，轨迹里的每一条恰好落在一个段落里（不丢、不重），段内次序不变；标记与要点都能回指到条目", () => {
     const r = rng(20261130);
     const pick = <T,>(xs: T[]) => xs[Math.floor(r() * xs.length)];
