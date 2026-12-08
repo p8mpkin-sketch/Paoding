@@ -162,8 +162,10 @@ def test_a_hint_reaches_the_session_in_flight_and_a_follow_up_starts_a_new_round
 
     try:
         tok = s.human_token
-        out = call(url, "/v1/drafts", {"text": "看看这台机器上的 Python 版本，写一句说明。"}, token=tok)
-        assert out["lane"] == "open", out
+        # 这里没有配起草模型：按原话开，要勾“按缺省开”才给批次（体质修炼 012-2）
+        text = "看看这台机器上的 Python 版本，写一句说明。"
+        out = call(url, "/v1/drafts", {"text": text, "overrides": {"ack_defaults": True}}, token=tok)
+        assert out["lane"] == "open" and out["ops"], out
         for b in out["blobs"]:
             call(url, "/v1/blobs", token=tok, raw=b["text"].encode())
         pid = out["pid"]

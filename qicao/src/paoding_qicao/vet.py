@@ -68,7 +68,9 @@ class Vetted:
     # 体质修炼 006-7：题面里写明的地址那张表（stated.Stated 的各栏加 on：进没进授权范围）。新建页那一行读它
     stated: list[dict[str, Any]] = field(default_factory=list)
     external: dict[str, Any] | None = None  # 外部裁决：{connector, judge_id, task}；批次由导入时领题生成（§5.8）
-    needs_ack: str | None = None  # "command"：命令有外发的形状，人勾“只检查、不提交”之前不给批次
+    # "command"：命令有外发的形状，人勾“只检查、不提交”之前不给批次；
+    # "defaults"：起草不可用、按原话开题，人勾“按缺省开”之前不给批次（体质修炼 012-2）
+    needs_ack: str | None = None
     notice: bytes | None = None  # 资源公告（导入时领题的说明全文）；有它时 deadline.bound_by 指向它
 
     def public(self) -> dict[str, Any]:
@@ -155,12 +157,13 @@ def vet(
             "draft",
             f"起草不可用（{why}），按原话开题：题面与目标就是原话，题名取原话开头；"
             + (
-                "原文里写明的地址开题后直接可以访问（引用材料里的除外），金额与时长不认，用默认预算；"
-                "别的外部地址执行时按需申请"
+                "原文里写明的地址开题后直接可以访问（引用材料里的除外），"
+                "金额与时长只认写明是预算、时限的那一处，其余用默认值；别的外部地址执行时按需申请"
                 if settings.stated_ok("open")
-                else "原文里的地址只当材料、金额与时长不认，用默认预算；"
+                else "原文里的地址只当材料，金额与时长只认写明是预算、时限的那一处，其余用默认值；"
                 + ("执行时要访问外部地址会按需申请" if settings.grants_runtime else "这次不开任何出站")
-            ),
+            )
+            + "。勾选“按缺省开”之后才能创建",
         )
 
     # 可降级的项起草给错了（体质修炼 008）：只丢那一项，照实说一句；其余照草案走，不退回按原话开题
@@ -449,14 +452,21 @@ def vet(
         sp = ext.span(d.deadline)
         assert sp is not None
         der.append(_src("deadline", sp.text, "span", [d.deadline], "平台时限进截止时刻（领题时换算），不进花费预算"))
+    adopted: set[str] = set()  # 起草没有指认、按原文写明的上限取的（体质修炼 012-1）
     for key, span_id, cap_key in (
         ("usd_milli", d.spend, "open_usd_milli"),
         ("wall_s", None if external is not None else d.deadline, "open_wall_s"),
     ):
+        own = None
+        if span_id is None and not (key == "wall_s" and external is not None):
+            own = stated_limit(ext, "money" if key == "usd_milli" else "duration")
         if span_id is not None:
             sp = ext.span(span_id)
             assert sp is not None
             val, src, spans_, why = int(sp.value), "span", [span_id], ""
+        elif own is not None:
+            val, src, spans_, why = int(own.value), "span", [own.id], "原文写明的上限；起草没有指认它，按原文"
+            adopted.add("money" if key == "usd_milli" else "duration")
         elif prior is not None:
             val, src, spans_, why = (
                 int(getattr(prior, key)),
@@ -478,7 +488,23 @@ def vet(
             wall = val
     for sp_kind, chosen, label in (("money", d.spend, "金额"), ("duration", d.deadline, "时长")):
         field_of = "spend" if sp_kind == "money" else "deadline"
-        if (
+        if sp_kind in adopted:
+            what = "预算" if sp_kind == "money" else "时限"
+            if field_of in gone:  # 起草给错、丢掉的那一项：那条说明改说按原文取，不另说一条
+                where = _DROPPED[field_of][0]
+                notes[:] = [
+                    Note(n.code, n.field, n.text.replace("这一项按缺省处理", f"这一项按原文写明的{what}取"), n.lane)
+                    if n.code == "draft_field_dropped" and n.field == where
+                    else n
+                    for n in notes
+                ]
+            else:
+                note(
+                    f"stated_{sp_kind}",
+                    "budget",
+                    f"原文写明了{what}，{'起草不可用' if raw else '起草没有指认它'}；按原文取",
+                )
+        elif (
             chosen is None
             and ext.of(sp_kind)
             and not raw
@@ -564,11 +590,34 @@ def vet(
     v = _done(notes, der, problem, ext, secret, refs, spec, nonce, priors, eligible, intake, zero_confirm, d, stated_on)
     v.mentions, v.stated = mentions, listed
     if v.lane != "refuse":
-        v.external, v.needs_ack = external, needs_ack
+        # 起草不可用、按原话开的题：人勾“按缺省开”之前不给批次（体质修炼 012-2）
+        v.external, v.needs_ack = external, needs_ack or ("defaults" if raw else None)
     return v
 
 
 RAW_TITLE_MAX = 40  # 与草案 title 的上限相同（draft.parse_draft）
+
+# 题面里写明是预算、时限的那一处（体质修炼 012-1）：金额或时长所在的那一句里有这些词，才算“写明是上限”。
+# 只认一处：同一种有两处以上（值不同）的，不替人挑，照旧按档位（并说一句起草没有指认）
+_LIMIT_CUES = {
+    "money": re.compile(r"预算|花费|花销|开销|费用|最多花|上限|不超过|不要超过|budget|spend|cost", re.IGNORECASE),
+    "duration": re.compile(
+        r"时限|时间限制|限时|窗口|以内|之内|内完成|内做完|截止|最多用|上限|不超过|不要超过|time\s*limit|within|deadline",
+        re.IGNORECASE,
+    ),
+}
+
+
+def stated_limit(ext: Extraction, kind: str) -> Any:
+    """原文里写明是上限的那一处金额（kind=money）或时长（duration）：所在的句子里有上限的说法，且这样的只有一个值。
+    返回那个区间；没有或不止一个值时返回 None。确定性，不调模型。"""
+    sents = ext.of("sentence")
+    hits = []
+    for sp in ext.of(kind):
+        home = next((x for x in sents if x.start <= sp.start and sp.end <= x.end), None)
+        if home is not None and _LIMIT_CUES[kind].search(home.text):
+            hits.append(sp)
+    return hits[0] if hits and len({h.value for h in hits}) == 1 else None
 
 
 def _raw_ok(
@@ -717,7 +766,8 @@ def override(v: Vetted, ov: Mapping[str, Any], settings: Settings) -> Vetted:
     """确认卡上人能改的两类（设计 §7.3）：每条授权规则的风险（三选一）与预算的金额、时限。纯函数。
 
     ov = {"risk": {"<规则下标>": "r0|r1|r2"}, "usd_milli": int, "wall_s": int, "model": 档案名,
-          "knowledge": {mode: auto|pick|off, pick?: [资料 id]}}，都可省。
+          "knowledge": {mode: auto|pick|off, pick?: [资料 id]}, "ack_command": bool, "ack_defaults": bool}，都可省。
+    ack_defaults：起草不可用、按原话开的题，人勾“按缺省开”（体质修炼 012-2）；勾了才给批次。
     model 是任务级模型偏好（宪章 03 §3.1），只能取设置页已登记的档案名，写进 open_problem 的 prefs.model。
     knowledge 是任务的知识选项（资料库第二期，K3）：auto 是缺省，不写进事件；pick / off 写进 prefs.knowledge。
     改过的字段出处记"人"；只要改过一项，这道题就不再是练习道候选（零确认只给没人碰过的草案）。
@@ -725,10 +775,11 @@ def override(v: Vetted, ov: Mapping[str, Any], settings: Settings) -> Vetted:
     """
     if v.input is None or v.lane == "refuse":
         raise ValueError("拒绝道没有可改的字段")
-    keys = {"risk", "usd_milli", "wall_s", "ack_command", "model", "knowledge"}
+    keys = {"risk", "usd_milli", "wall_s", "ack_command", "ack_defaults", "model", "knowledge"}
     if set(ov) - keys:
         raise ValueError(
-            f"只能改 risk、usd_milli、wall_s、ack_command、model、knowledge，不能改 {sorted(set(ov) - keys)}"
+            "只能改 risk、usd_milli、wall_s、ack_command、ack_defaults、model、knowledge，"
+            f"不能改 {sorted(set(ov) - keys)}"
         )
     inp = json.loads(json.dumps(v.input))
     der = [dict(x) for x in v.derivation]
@@ -787,14 +838,18 @@ def override(v: Vetted, ov: Mapping[str, Any], settings: Settings) -> Vetted:
         der = [r for r in der if r["field"] != "prefs.knowledge"]
         der.append(_src("prefs.knowledge", kn, "human", note="人在新建时选的知识选项"))
         touched.append("prefs.knowledge")
-    ack = ov.get("ack_command")
-    if ack is not None and not isinstance(ack, bool):
-        raise ValueError("ack_command 须是 true 或 false")
     needs_ack = v.needs_ack
-    if ack and v.needs_ack == "command":
-        needs_ack = None
-        der.append(_src("goal.check.ack", "我确认这条命令只检查、不提交", "human", note="人在确认卡上勾选"))
-        touched.append("goal.check.ack")
+    for ack_key, kind, field_, said in (
+        ("ack_command", "command", "goal.check.ack", "我确认这条命令只检查、不提交"),
+        ("ack_defaults", "defaults", "draft.ack", "起草不可用，我确认按原话与缺省值开"),
+    ):
+        ack = ov.get(ack_key)
+        if ack is not None and not isinstance(ack, bool):
+            raise ValueError(f"{ack_key} 须是 true 或 false")
+        if ack and v.needs_ack == kind:
+            needs_ack = None
+            der.append(_src(field_, said, "human", note="人在确认卡上勾选"))
+            touched.append(field_)
     if not touched:
         return v
     gone = {"zero_confirm_off"} | {"clipped_" + f.split(".", 1)[1] for f in touched if f.startswith("budget.")}

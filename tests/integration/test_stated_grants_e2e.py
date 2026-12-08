@@ -69,7 +69,7 @@ def stand_up(tmp_path, graph, upstream, steps, exec_model="continuous", approved
 
 
 def kaiti(rig, text, exec_model="continuous", statement=True):
-    """网页 /new 的同一条路；这里起草不可用（没有配起草模型），按原话直开。"""
+    """网页 /new 的同一条路；这里起草不可用（没有配起草模型），按原话开，人勾了“按缺省开”（体质修炼 012-2）。"""
     doc = {
         "caps": {},
         "risk": [],
@@ -77,7 +77,7 @@ def kaiti(rig, text, exec_model="continuous", statement=True):
         "lanes": {"open": True, "exec_model": exec_model},
     }
     svc = KaitiService(Intake.load(), lambda: Settings.from_doc({"settings": doc}), placeholder_priors(), None)
-    out = svc.draft_view({"text": text})
+    out = svc.draft_view({"text": text, "overrides": {"ack_defaults": True}})
     assert out["lane"] == "open", out["notes"]
     for b in out["blobs"]:
         assert rig.blobs.put(b["text"].encode()) == b["hash"]

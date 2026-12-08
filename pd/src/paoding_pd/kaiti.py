@@ -68,6 +68,11 @@ def add_parser(sp: Any) -> None:
         action="store_true",
         help="命令判据有外发的形状时，确认这条命令只检查、不提交（记进出处账，来源记人）",
     )
+    k.add_argument(
+        "--yes-defaults",
+        action="store_true",
+        help="起草不可用时，确认按原话与缺省值开题（记进出处账，来源记人）；不加就不开（体质修炼 012-2）",
+    )
 
 
 def _doc(path: str | None) -> Any:
@@ -125,6 +130,8 @@ def cmd_kaiti(local: Any, a: Any, w: Any, read: Any, model: ModelPort | None = N
     )
     if v.needs_ack == "command" and getattr(a, "yes_command", False):
         v = override(v, {"ack_command": True}, settings)
+    if v.needs_ack == "defaults" and getattr(a, "yes_defaults", False):
+        v = override(v, {"ack_defaults": True}, settings)
     w(render_card(v))
     if v.lane == "refuse":
         if settings.lanes_open and any(n.code == "no_criterion" for n in v.notes):
@@ -139,6 +146,9 @@ def cmd_kaiti(local: Any, a: Any, w: Any, read: Any, model: ModelPort | None = N
         return 3
     if v.needs_ack == "command":
         w("[人] 这条命令有外发的形状：确认它只检查、不提交，再加 --yes-command 重跑\n")
+        return 3
+    if v.needs_ack == "defaults":
+        w("[人] 起草不可用：题名、目标取原话，没写明的预算与时限用缺省值。要这样开，加 --yes-defaults 重跑\n")
         return 3
     # 开放道不出确认卡（open-lane §3.1 第 3 点）：开题零出站，花费有硬顶，直接开始
     if v.lane != "open" and not a.yes and read("按回车开题，输入 n 放弃：").strip().lower() in ("n", "no", "否"):

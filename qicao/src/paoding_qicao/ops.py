@@ -33,6 +33,8 @@ def batch(v: Vetted, put: Callable[[bytes], str], vault_ref: dict[str, Any] | st
     网页的起草服务传 ANSWER_SLOT 本身：批次原样带着占位符交给前端，前端写完保密库再换（service.py）。"""
     if v.input is None or v.lane == "refuse":
         raise ValueError("拒绝道不开题")
+    if v.needs_ack == "defaults":
+        raise ValueError("起草不可用：人勾“按缺省开”之前不开题")
     if v.needs_ack:
         raise ValueError("命令有外发的形状：人确认只检查、不提交之前不开题")
     if v.external is not None and v.notice is None:

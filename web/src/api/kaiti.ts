@@ -17,7 +17,7 @@ export type KaitiNote = { code: string; field: string; text: string; lane: "conf
 export type KaitiBlob = { name: string; media_type: string; text: string; hash: string; size: number };
 /** 新建任务的知识选项（资料库第二期，K3）：auto 是缺省（不写进任务）；pick 只查勾选的几份；off 不挂检索工具。 */
 export type KaitiKnowledge = { mode: "auto" | "off" } | { mode: "pick"; pick: string[] };
-export type KaitiOverrides = { risk?: Record<string, Risk>; usd_milli?: number; wall_s?: number; ack_command?: boolean; model?: string; knowledge?: KaitiKnowledge };
+export type KaitiOverrides = { risk?: Record<string, Risk>; usd_milli?: number; wall_s?: number; ack_command?: boolean; ack_defaults?: boolean; model?: string; knowledge?: KaitiKnowledge };
 /** 拒绝页第 02 条路（人工验收）：人给的验收清单，每项是原文区间或人写的陈述；模型不写条目。 */
 export type KaitiAcceptance = ({ span: string } | { text: string }) & { needs?: "artifact" | "note" };
 /** 外部判定（external-verdict §5.8）：判定权在已登记的平台；批次由“从平台导入”领题时生成。 */
@@ -54,7 +54,8 @@ export type KaitiVetted = {
   /** 外部判定：ops 为空，创建时调导入领题拿批次。 */
   external?: KaitiExternal | null;
   /** "command"：命令有外发的形状，人勾“只检查、不提交”之前没有批次。 */
-  needs_ack?: "command" | null;
+  /** command：命令有外发的形状，勾“只检查、不提交”才给批次；defaults：起草不可用，勾“按缺省开”才给批次（体质修炼 012-2）。 */
+  needs_ack?: "command" | "defaults" | null;
   ways?: KaitiWay[];
 };
 
