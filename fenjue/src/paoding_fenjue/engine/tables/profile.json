@@ -8,7 +8,7 @@
    "slot": "H1",
    "meaning": "同一段上下文从规划走到交付",
    "level": 2,
-   "by": "h1.solo@6",
+   "by": "h1.solo@7",
    "basis": "08 附表 A"
   },
   {
@@ -24,7 +24,7 @@
    "slot": "H1",
    "meaning": "跨会话接力",
    "level": 2,
-   "by": "h1.solo@6",
+   "by": "h1.solo@7",
    "basis": "08 附表 A：接力至多 5、拷工作区"
   },
   {
@@ -78,7 +78,7 @@
    "slot": "H3",
    "meaning": "代理工具集（执行、提交、读、扩权、交付）",
    "level": 2,
-   "by": "h3.base@4",
+   "by": "h3.base@5",
    "basis": "08 附表 A"
   },
   {
@@ -101,7 +101,7 @@
    "slot": "H3",
    "meaning": "工具调用自动留档",
    "level": 3,
-   "by": "h3.base@4",
+   "by": "h3.base@5",
    "basis": "08 附表 A：exec 自动登记 exec 类，哈希成链"
   },
   {

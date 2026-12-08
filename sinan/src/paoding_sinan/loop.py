@@ -26,6 +26,11 @@ TASK_ORDER: tuple[str, ...] = tuple(ORCH["order"])
 RESERVE: dict[str, str] = dict(ORCH["reserve"])  # 事项种类 → 预留规则：remainder | intent_capped | fixed | verify_share
 
 
+def _main(w: dict) -> bool:
+    """主循环的求解事项：不带目标的 solve（带目标的是子任务，体质修炼 011）。"""
+    return w["kind"] == "solve" and not w.get("target")
+
+
 def _orch(problem: dict | None) -> dict:
     """这道题的编排参数（功法 H2：事项顺序、预留规则），取它开题时那一版功法（FJ6）。"""
     return for_problem(problem).params("H2")
@@ -106,10 +111,11 @@ class Sinan:
             tasks = [w for w in tasks if w["kind"] != "explore"]
         if self._verify_room(st, pid) <= 0:  # 验证份额花完了：交付照常等人看，只是不复核
             tasks = [w for w in tasks if w["kind"] != "verify"]
-        # 故障退避只挡求解会话（cz 2026-12-02）：solve 在退避时把它从候选里拿掉、照常挑别的，都不剩才等
-        bo = self.backoff(pid) if any(w["kind"] == "solve" for w in tasks) else None
+        # 故障退避只挡主循环的求解会话（cz 2026-12-02）：solve 在退避时把它从候选里拿掉、照常挑别的，都不剩才等。
+        # 子任务（带目标的 solve，体质修炼 011）只领一次租约，不在退避里
+        bo = self.backoff(pid) if any(_main(w) for w in tasks) else None
         if bo is not None and bo["in_s"] > 0:
-            tasks = [w for w in tasks if w["kind"] != "solve"]
+            tasks = [w for w in tasks if not _main(w)]
             if not tasks:
                 return {"wait": "backoff", **bo}
         if not tasks:
@@ -142,6 +148,10 @@ class Sinan:
         return int(share * cap) - int(b["verify_spent"]["usd_milli"]) - int(pool)
 
     def _reserve(self, st: dict, pid: str, w: dict) -> dict:
+        if w["kind"] == "solve" and w.get("target"):  # 子任务（体质修炼 011）：预留就是主循环分给它的那一份
+            p = st["problems"][pid]
+            sp = next(x for x in p.get("spawns") or [] if x["id"] == w["target"])
+            return {"usd_milli": int(sp["usd_milli"]), "wall_s": int(sp.get("wall_s") or p["budget"]["wall_s"])}
         rule = _orch(st["problems"][pid])["reserve"][w["kind"]]
         # 开了复核的题（h2.sinan@2 的 keep_verify_share），求解会话的余额预留让出验证份额里还没花的部分：
         # 不然求解会话花到收尾线，复核就没钱可用（地图 Q34）
@@ -264,7 +274,7 @@ class Sinan:
     def _tally(self, pid: str, r: dict) -> None:
         """一个会话收回之后记账：求解会话一次工具调用都没有就以故障或“什么都没做”结束，接连的次数加一、往后推
         下次可派的时刻；别的结局（做了事、交付了、求助了）清零。只在开题时钉住的编排带 backoff、做完模型的题上算。"""
-        if r["did"]["kind"] != "solve":
+        if not _main(r["did"]):  # 子任务出错不推迟主循环（体质修炼 011：它们只领一次，由主循环决定再不再交）
             return
         p = self.reader.state["problems"].get(pid)
         rule = _orch(p).get("backoff") if p is not None and p.get("exec_model") == "continuous" else None

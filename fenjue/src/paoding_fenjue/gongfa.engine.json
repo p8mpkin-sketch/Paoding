@@ -11,7 +11,7 @@
    "h2.sinan@3"
   ],
   "H3": [
-   "h3.base@4",
+   "h3.base@5",
    "h3.kb@1",
    "h3.tunshi-tools@1"
   ],
@@ -119,8 +119,18 @@
    "fire": "h1.solo@6",
    "from": "h1.solo@5",
    "change": "本火修订，不升品阶：做完模型的求解提示词把计划从工作区的 PLAN.md 换成 plan 工具（开工先列、开始标 doing、做完标 done、卡住标 stuck；验证的留档编号写进那一项的 refs；简报里有前面会话的计划就接着做）（焚决 19 YH3）"
+  },
+  {
+   "fire": "h3.base@5",
+   "from": "h3.base@4",
+   "change": "本火修订，不升品阶：做完模型的求解会话工具面多一样 spawn（主循环把计划里的一项连同一份钱交给子任务，体质修炼 011）；子任务会话去掉 deliver、ask_human、spawn，多一样 writeback（只写回自己那项）（17 二期 2d，焚决 19 YH4，吞 swarm 多路并行、sapper 分工调度的火意）"
+  },
+  {
+   "fire": "h1.solo@7",
+   "from": "h1.solo@6",
+   "change": "本火修订，不升品阶：做完模型的求解提示词加一步“能分开做的项交给子任务”（spawn 带项、交代、钱、时限；交付前等子任务写回）；新加子任务提示词 solve-sub.md（只做交来的那一项，在自己的子目录里做，做完或卡住用 writeback 写回就收工）（焚决 19 YH4）"
   }
  ],
  "variant": "engine",
- "base": "9737ccdd0a7c639a14a52bf7093da003b7d1704b8ede383720a8b70edd72162c"
+ "base": "def732e694ac80deea0cfb74509242d8fcc8729a8d3386bf7a1d7264d2ffcec6"
 }

@@ -554,6 +554,11 @@
    "atom": "tool.set"
   },
   {
+   "slot": "H3",
+   "key": "sub",
+   "atom": "tool.set"
+  },
+  {
    "slot": "H4",
    "key": "package",
    "atom": "ctx.package"

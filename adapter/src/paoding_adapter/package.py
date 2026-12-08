@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from paoding_fenjue.contract import View, current, for_problem
-from paoding_graph.contract import State, as_of_seq, intent_status, node_levels
+from paoding_graph.contract import State, as_of_seq, intent_status, node_levels, spawns
 
 from .situation import Situation
 
@@ -71,6 +71,7 @@ def role_prompt(
     pid: str | None = None,
     gf: View | None = None,
     continuous: bool = False,
+    sub: bool = False,
 ) -> str:
     """提示词按这个席位的会话形态（功法 H1 的清单，paoding_fenjue）拼：清单列出几份提示词文件，按序以空行相接。
     三段式是公共段加角色段；独行（开放道，docs/design/open-lane/ §4.1）只有自己一份，因为公共段讲的是“把答案交给
@@ -82,9 +83,10 @@ def role_prompt(
     gf：这道题开题时的那一版功法（FJ6）；提示词原文按那一版清单里的 sha256 从功法存档取，所以提示词文件
     后来改了，在跑的题拿到的仍是开题时那一份。不给就用此刻的功法。
     continuous：做完模型的求解会话（任务级环境上，执行模型重做 17 §5）：用形态里 continuous 那一层覆盖的提示词
-    文件，扩权那段换成不说“没有任何出站权限”的一句。处境的占位由 render 填。"""
+    文件，扩权那段换成不说“没有任何出站权限”的一句。处境的占位由 render 填。
+    sub：子任务（体质修炼 011）用 continuous 里 sub 那一层的提示词文件。"""
     gf = gf or current()
-    f = overlay(gf.form(role, pid), continuous)
+    f = overlay(gf.form(role, pid), continuous, sub)
     first, *rest = [gf.asset(f["ref"], f"{PROMPTS_ASSET}/{n}").decode("utf-8") for n in f["prompt"]["files"]]
     if access or kb:
         at = first.index("\n", first.index(f["prompt"]["insert_after"])) + 1
@@ -94,12 +96,31 @@ def role_prompt(
     return "\n".join([first, *rest])
 
 
-def overlay(form: Mapping[str, Any], continuous: bool) -> dict[str, Any]:
+def overlay(form: Mapping[str, Any], continuous: bool, sub: bool = False) -> dict[str, Any]:
     """会话形态加上做完模型那一层（h1.solo@3 的 continuous：提示词、焦点、复述、轮数）。没有那一层或不是做完模型的
-    会话：原样。会话运行器与任务包用同一个函数，两边看到的形态不会不一致。"""
+    会话：原样。会话运行器与任务包用同一个函数，两边看到的形态不会不一致。
+    sub：子任务（体质修炼 011；h1.solo@7 起 continuous 里有 sub 那一层：提示词、复述、以写回收尾）再叠一层。"""
     if continuous and isinstance(form.get("continuous"), dict):
-        return {**form, **form["continuous"]}
+        cont = form["continuous"]
+        layer = cont.get("sub") if sub and isinstance(cont.get("sub"), dict) else {}
+        return {**form, **cont, **layer}
     return dict(form)
+
+
+def sub_brief(sub: Mapping[str, Any]) -> str:
+    """子任务的那一段（体质修炼 011，17 §8.5）：主循环交给它的是哪一项、交代、分到的钱与时间、在哪个目录做。
+    接在题目简报后面：原话、计划、授权范围都在上面，子任务看得到整道题，只做这一项。"""
+    wall = f"，给你 {int(sub['wall_s']) // 60} 分钟" if sub.get("wall_s") else "，时间跟任务的时限走"
+    return "\n".join(
+        [
+            "",
+            f"你是子任务 {sub['id']}：主循环把计划里的第 {sub['item']} 项交给你——{sub.get('title') or ''}",
+            f"主循环的交代：{sub['brief']}",
+            f"分给你 {sub['usd_milli'] / 1000:.2f} 美元{wall}。你的工作目录是 /workspace/sub/{sub['item']}。",
+            "只做这一项。做出来了用 writeback 标 done，写一句结论与留档编号；做不下去标 stuck，写清卡在哪、缺什么。"
+            "计划里别的项不归你：看得到，不要去做。",
+        ]
+    )
 
 
 def problem_brief(state: State, pid: str, statement: str, judges_cfg: dict[str, Any]) -> str:
@@ -145,8 +166,12 @@ def open_brief(state: State, pid: str, statement: str) -> str:
     if rows:
         # 计划（体质修炼 010，17 §9.2）：前面的会话列的那一份，接着它做；只在列过计划的做完模型的题上有
         lines.append("当前的计划（前面的会话列的；接着它做，用 plan 更新）：")
+        # 交给子任务、还没做完的项（体质修炼 011）标出来：主循环换届后不重复它们的活
+        busy = {int(x["item"]): x["id"] for x in spawns(state, pid) if x["state"] in ("pending", "running")}
         lines += [
-            f"- 第 {x['id']} 项 [{PLAN_WORDS[x['state']]}] {x['title']}" + (f"：{x['note']}" if x["note"] else "")
+            f"- 第 {x['id']} 项 [{PLAN_WORDS[x['state']]}] {x['title']}"
+            + (f"：{x['note']}" if x["note"] else "")
+            + (f"（交给了子任务 {busy[int(x['id'])]}，还没写回）" if int(x["id"]) in busy else "")
             for x in rows
         ]
     ups = p.get("follow_ups") or []
@@ -237,6 +262,7 @@ def render(
     limits: dict[str, Any] | None = None,
     continuous: bool = False,
     situation: Situation | None = None,
+    sub: Mapping[str, Any] | None = None,
 ) -> Rendered:
     """continuous、situation：做完模型的求解会话（17 §5）。形态取 continuous 那一层，提示词里“你的处境”一节由
     situation 渲染（每一项都是系统实际执行的值）。处境随会话变（花了多少、还剩多少），所以这种会话的①不是同题内
@@ -244,7 +270,7 @@ def render(
     role = lease["kind"]
     gf = for_problem(state["problems"].get(pid))  # 这道题开题时的那一版功法（FJ6）
     # 会话形态（功法 H1，分在常设留出的题用留出的那团）：焦点里带什么、默认复述哪句
-    shape = overlay(gf.form(role, pid), continuous)
+    shape = overlay(gf.form(role, pid), continuous, sub is not None)
     kit_index = sorted(
         ({"name": k["name"], "description": k["description"], "path": k["path"]} for k in (kits or [])),
         key=lambda k: k["name"],
@@ -266,7 +292,7 @@ def render(
     focus.setdefault("restate", shape["restate"])
     hint_text = [{"id": h, "text": state["hints"][h]["text"]} for h in focus["hints"]]
     tools = (limits or {}).get("tools", ())
-    rp = role_prompt(role, "request_access" in tools, "kb_search" in tools, pid, gf, continuous)
+    rp = role_prompt(role, "request_access" in tools, "kb_search" in tools, pid, gf, continuous, sub is not None)
     sections = [
         (
             "① 角色",
@@ -276,7 +302,7 @@ def render(
             "② 题目",
             review_brief(state, pid, statement, lease["target"])
             if shape["ends_on"] == "review"
-            else problem_brief(state, pid, statement, judges_cfg),
+            else problem_brief(state, pid, statement, judges_cfg) + (sub_brief(sub) if sub is not None else ""),
         ),
         ("③ 锦囊", _j(kit_index) + memory_notes(state, pid)),
         ("④ 节点", listing(state, pid)),

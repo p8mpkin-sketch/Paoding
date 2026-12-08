@@ -86,6 +86,13 @@ class World:
             }
             self.sub(tok, pid, [{"op": "register_artifact", "body": ans}, {"op": "deliver", "body": body}])
             outcome = "done"
+        elif outcome == "spawn":
+            # 主循环（体质修炼 011）：列两项计划、把第 1 项连同 500 毫美元、10 分钟交给子任务，然后没交付就结束
+            items = [{"title": "子题甲", "state": "todo"}, {"title": "子题乙", "state": "todo"}]
+            self.sub(tok, pid, [{"op": "plan", "body": {"items": items}}])
+            body = {"item": 1, "brief": "把子题甲做出来", "usd_milli": 500, "wall_s": 600}
+            self.sub(tok, pid, [{"op": "spawn", "body": body}])
+            outcome = "nothing"
         elif outcome == "review":
             body = {
                 "delivery": lease["target"],
@@ -292,3 +299,44 @@ def test_without_a_reason_the_ending_is_named(tmp_path):
     w.plan.append(("failed", 0, None))
     w.one()
     assert w.sinan.backoff("p1")["why"] == "会话以 failed 结束，一次工具调用都没有"
+
+
+# ---------------------------------------------------------------- 子任务（体质修炼 011，焚决 19 YH4）
+
+
+def test_a_subtask_lease_reserves_the_share_the_main_loop_gave_it(tmp_path):
+    w = World(tmp_path)
+    w.open()
+    w.plan.append(("spawn", 3, None))
+    w.one()
+    (sp,) = w.svc.state["problems"]["p1"]["spawns"]
+    item = {"kind": "solve", "target": sp["id"]}
+    assert item in w.svc.work("p1")
+    assert w.sinan._reserve(w.svc.state, "p1", item) == {"usd_milli": 500, "wall_s": 600}
+    st = w.svc.state
+    p1 = {**st["problems"]["p1"], "spawns": [{k: v for k, v in sp.items() if k != "wall_s"}]}
+    st = {**st, "problems": {**st["problems"], "p1": p1}}  # 没给时限的：跟任务的时限走
+    assert w.sinan._reserve(st, "p1", item) == {"usd_milli": 500, "wall_s": 3600}
+
+
+def test_a_failing_subtask_does_not_back_off_the_main_loop_and_backoff_does_not_hold_back_subtasks(tmp_path):
+    """故障退避只算主循环（体质修炼 011）：子任务只领一次租约，没做事就出错不推迟主循环；主循环在退避时，
+    等着派的子任务照派。"""
+    w = World(tmp_path)
+    w.open()
+    w.plan.append(("spawn", 3, None))
+    w.one()
+    (sp,) = w.svc.state["problems"]["p1"]["spawns"]
+    assert w.sinan.pick("p1") == {"do": {"kind": "solve"}}  # 主循环排在前面
+    w.plan.append(("failed", 0, WHY))
+    w.one()
+    bo = w.sinan.backoff("p1")
+    assert bo["retry"] == 1 and bo["in_s"] == 2
+    assert w.sinan.pick("p1") == {"do": {"kind": "solve", "target": sp["id"]}}  # 主循环在等，子任务照派
+    w.plan.append(("failed", 0, WHY))
+    r = w.one()
+    assert r["did"] == {"kind": "solve", "target": sp["id"]}
+    lease = w.svc.state["leases"][r["lease"]]
+    assert lease["reserve"]["usd_milli"] == 500
+    assert w.sinan.backoff("p1")["retry"] == 1  # 子任务出错不算进去
+    assert w.sinan.pick("p1")["wait"] == "backoff"  # 子任务只领一次：只剩主循环，等

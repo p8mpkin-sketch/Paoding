@@ -105,10 +105,10 @@ def test_the_prompt_asks_for_evidence_before_an_external_submission(rig):
     lease = lease_solve(g)
     r.run(lease)
     text = system_md(r, lease)
-    assert "3. 对外的提交，先验证再交。" in text
+    assert "4. 对外的提交，先验证再交。" in text  # h1.solo@7 在第 2 步插了“交给子任务”，这一步顺延成第 4 步
     assert "验证那次执行的留档编号写进计划里那一项的 refs" in text  # h1.solo@6：计划进账
     assert "同一个子问题连续判错 2 次，就把它标成“卡住”，换一种做法，不再拿提交去试。" in text
-    assert "4. 环境出了问题" in text and "5. 原话里如果有密码" in text  # 后面两步顺延
+    assert "5. 环境出了问题" in text and "6. 原话里如果有密码" in text  # 后面两步顺延
 
 
 def test_changing_a_value_the_system_runs_with_changes_what_the_agent_reads(rig):
