@@ -451,6 +451,8 @@ class SessionRunner:
                 max_budget_usd=lease["reserve"]["usd_milli"] / 1000,
                 max_turns=max_turns,
                 model=str(prof.get("model") or ""),
+                context_window=int(prof.get("context_window") or 0),
+                compact_at=int(prof.get("compact_at") or 0),
                 program=(self.cfg.drivers.get(driver) or be.driver_program(driver)) if driver else None,
             )
             rec.status = "running"
@@ -873,6 +875,7 @@ class SessionRunner:
         idle = stalls = reqs = 0  # 代理的任务凭据一个会话一张，请求从 0 数起：第一轮也要看它发没发过请求
         while status is None and not lv["killed"] and not s.delivered and not s.asked_wait:
             if lv["closing"]:  # 软线：一轮收尾交付，之后不再续
+                s.closing = True  # 交付闸放行部分完成与受阻（19 YH1）
                 plan.resume, plan.user_prompt = True, be.SOLVE_CLOSING_BUDGET
                 return self._round(plan, rec, pid, token)
             if lv.pop("stalled", None) is not None:
