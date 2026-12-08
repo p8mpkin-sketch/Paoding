@@ -624,8 +624,11 @@ class ToolHost:
         if minutes is not None and (isinstance(minutes, bool) or not isinstance(minutes, (int, float)) or minutes <= 0):
             raise BadBody("minutes 是正数（分钟）")
         body: dict[str, Any] = {"item": a.get("item"), "brief": a.text("brief"), "usd_milli": round(float(usd) * 1000)}
+        box = self._first_pass_box(a.get("item")) if minutes is None else None
         if minutes is not None:
             body["wall_s"] = round(float(minutes) * 60)
+        elif box is not None:  # 先广后深开着（19 YH5）：没给时限的按第一遍每项的那一份给
+            body["wall_s"] = box
         body, masked = _mask_deep(body, self.s.secrets)  # 交代进事件账、人从进度板上看：凭据不进
         out = self.graph.submit(
             self.s.token,
@@ -651,9 +654,25 @@ class ToolHost:
             res["left"] = (
                 f"这次会话的预留还剩 {sit.money(x.reserve - sit.lease_spent(self.reader.state, self.s.lease_id))}"
             )
+        if box is not None:
+            res["time_box"] = f"没给 minutes：按先广后深第一遍每项的那一份，给了 {sit.duration(box)}"
         if masked:
             res["masked"] = "交代里有原话里的凭据，已遮盖后再记；子任务从题目简报里看得到原话"
         return res
+
+    def _first_pass_box(self, item: Any) -> int | None:
+        """先广后深（h2.sinan@4 的 broad_first 开着，19 YH5）：第一遍每项的时限（秒）。按此刻离收尾的时间与
+        没开始、也没交出去的项数算（正要交的这一项算在里面）。没开着或算不出：None，子任务跟任务的时限走。"""
+        x = self.situation
+        if x is None or not x.broad_first:
+            return None
+        self._usage()  # 处境里用掉的时间更新到此刻
+        p = self.reader.state["problems"][self.s.pid]
+        busy = {int(sp["item"]) for sp in self._spawns() if sp["state"] in ("pending", "running")}
+        state = next((r["state"] for r in p.get("plan") or [] if r["id"] == item), None)
+        todo = sit.todo_unhanded(p, busy) + (0 if state == "todo" and item not in busy else 1)
+        fp = x.first_pass(todo)
+        return fp[0] if fp is not None else None
 
     def _wait_subtasks(self, wait_s: int) -> dict[str, Any]:
         """等到有子任务结束（写回或没写回就结束），或者到时。等的时候不算停滞（工具在途）。"""
@@ -1610,7 +1629,8 @@ _TASK_TOOLS: dict[str, dict[str, Any]] = {
         "description": "子任务：把计划里的一项交给一个子任务，各自的上下文、各自的钱，同时做。"
         "交一项给 item（计划里的编号）、brief（一段交代：这一项要做到什么、已经知道什么、"
         "交给外部判定前怎么在本地核对）、usd（分给它多少美元，从这次会话的预留里扣，没花完的做完后回来），"
-        "可选 minutes（给它多少分钟，到 90% 叫它收尾写回）。子任务做完把结果写回那一项（状态、一句话、留档编号），"
+        "可选 minutes（给它多少分钟，到 90% 叫它收尾写回；不给就跟任务的时限走，"
+        "先广后深开着时按第一遍每项的那一份给）。子任务做完把结果写回那一项（状态、一句话、留档编号），"
         "下一次工具返回里告诉你。只带 wait_s 就等到有子任务结束或到时；什么都不带就是看清单。"
         "子任务不交付；同一项同时只交给一个；有子任务还没写回时先不能交付（到收尾线除外）。",
         "inputSchema": {

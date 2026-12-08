@@ -48,7 +48,7 @@ from . import creds, tunshi
 from .mcp import ToolEndpoint
 from .package import MEDIA_TYPE, overlay, render
 from .proxy import EndpointProxy
-from .situation import VENV, Situation, lease_spent, plan_counts
+from .situation import VENV, Situation, lease_spent, plan_counts, todo_unhanded
 from .tools import EnvPort, KnowledgePort, Session, ToolHost, solve_reach, tool_order
 
 LOG = logging.getLogger("adapter")
@@ -92,6 +92,16 @@ def image_of(env: Mapping[str, Any], bases: Mapping[str, Any]) -> str:
     if at and name == env["base"] and DIGEST.fullmatch(digest):
         return digest
     return str(bases.get(env["base"], env["base"]))
+
+
+def broad_first_of(gf: View, pid: str) -> dict[str, Any] | None:
+    """这道题开题时那一版编排（功法 H2 的 h2.sinan）里先广后深开着时的参数（19 YH5）；关着（缺省）、
+    开在没有这一项的旧版本下、或 H2 上不是 h2.sinan：None。"""
+    try:
+        bf = gf.params("H2", "h2.sinan", pid).get("broad_first")
+    except KeyError:
+        return None
+    return dict(bf) if isinstance(bf, dict) and bf.get("on") is True else None
 
 
 def image_label(env: Mapping[str, Any], image: str) -> str:
@@ -907,6 +917,10 @@ class SessionRunner:
             x.sub_title = str(sub.get("title") or "")
             x.sub_wall_s = int(sub["wall_s"]) if sub.get("wall_s") else None
             x.sub_used_s = max(0.0, (now - int(lease.get("issued_ts") or now)) / 1000)
+        elif "spawn" in tools:  # 先广后深（h2.sinan@4，19 YH5）：开着才给主循环说第一遍怎么分
+            x.broad_first = broad_first_of(for_problem(p), pid)
+            busy = {int(sp["item"]) for sp in spawns(st, pid) if sp["state"] in ("pending", "running")}
+            x.plan_todo = todo_unhanded(p, busy)
         return x
 
     def _carry_on(

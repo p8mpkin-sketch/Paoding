@@ -1,6 +1,6 @@
 {
  "id": "h2.sinan",
- "ver": 3,
+ "ver": 4,
  "slot": "H2",
  "ports": [
   "M1:lease",
@@ -27,6 +27,12 @@
   "backoff": {
    "base_s": 2,
    "cap_s": 300
+  },
+  "broad_first": {
+   "on": false,
+   "pass_share": 0.35,
+   "item_min_s": 300,
+   "item_cap_s": 1800
   }
  },
  "assets": [],

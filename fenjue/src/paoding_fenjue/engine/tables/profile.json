@@ -46,7 +46,7 @@
    "slot": "H2",
    "meaning": "固定次序与预留",
    "level": 2,
-   "by": "h2.sinan@3",
+   "by": "h2.sinan@4",
    "basis": "08 附表 A"
   },
   {
@@ -54,7 +54,7 @@
    "slot": "H2",
    "meaning": "按预期收益排序",
    "level": 2,
-   "by": "h2.sinan@3",
+   "by": "h2.sinan@4",
    "basis": "08 附表 A"
   },
   {
@@ -62,7 +62,7 @@
    "slot": "H2",
    "meaning": "等人的点位",
    "level": 2,
-   "by": "h2.sinan@3",
+   "by": "h2.sinan@4",
    "basis": "08 附表 A：work 的 human 项"
   },
   {
@@ -70,7 +70,7 @@
    "slot": "H2",
    "meaning": "并行子任务调度",
    "level": 1,
-   "by": "h2.sinan@3",
+   "by": "h2.sinan@4",
    "basis": "08 附表 A：explore 并行"
   },
   {
