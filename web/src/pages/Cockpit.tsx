@@ -24,6 +24,7 @@ import { Kbd, btnClass } from "../kit";
 import { MessageSquare } from "lucide-react";
 import { IN_RESULT, ON_BAR, Todo, todoKey } from "../ui/Todo";
 import { RunBar } from "../ui/RunBar";
+import { PlanBoard } from "../ui/PlanBoard";
 import { flowLive, flowOf, type FlowStep } from "../model/flow";
 import { terminalWord } from "../model/levels";
 import type { ViewModel } from "../model/viewmodel";
@@ -34,7 +35,7 @@ import { TaskTrace, TraceSummary, useTrace } from "../ui/TaskTrace";
 import { ExecGraph } from "../ui/ExecGraph";
 import type { Filter } from "../model/trace";
 import { TaskRail } from "../ui/TaskRail";
-import { TaskResult } from "../ui/TaskResult";
+import { EvidenceDrawer, TaskResult } from "../ui/TaskResult";
 import { Boundary } from "../ui/Boundary";
 
 type Sheet = { kind: "todo"; key: string } | { kind: "hint"; id: string } | { kind: "inject" } | null;
@@ -99,6 +100,8 @@ function CockpitView({ session, pid, asOf, node }: { session: ProblemSession; pi
   const [structView, setStructView] = useState<"exec" | "trace" | "reason" | null>(node ? "reason" : null);
   // 工作记录里要定位的条目或段落；执行图上要定位的条目或组（执行图支持定位后传给它）
   const [storyFocus, setStoryFocus] = useState<string | null>(null);
+  // 进度板上点开的依据（留档）
+  const [planRef, setPlanRef] = useState<string | null>(null);
 
   // H 打开“给出指导”，Esc 收起卡片；焦点在输入框里时不抢键
   useEffect(() => {
@@ -242,6 +245,11 @@ function CockpitView({ session, pid, asOf, node }: { session: ProblemSession; pi
             stale={asOf === null && s.conn !== "live" && s.conn !== "connecting" ? `连接断开，停在 seq ${vm.seq}` : null}
             onHint={() => setSheet({ kind: "inject" })} onFollow={dock ? replyInDock : undefined} onResult={hasResult ? () => pickTab("result") : undefined} />
         )}
+        {/* 进度板（17 §9.3）：会话列了计划才有；回放时是那一刻的计划 */}
+        {vm.plan.length > 0 && (
+          <PlanBoard vm={vm} events={tr.events ?? null} writable={writable} onHint={() => setSheet({ kind: "inject" })} onLocate={locate} onRef={setPlanRef} />
+        )}
+        <EvidenceDrawer id={planRef} seq={vm.seq} onClose={() => setPlanRef(null)} />
 
         {cards.length > 0 && (
           <section className="tk-todo" aria-label="等你处理">

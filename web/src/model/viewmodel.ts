@@ -2,7 +2,7 @@
 // 入参全部是图服务对同一序号给出的投影；这里只做排版前的整理：
 // 不读本机时钟（时间取事件的 ts），排序只用 seq 与 id，不算等级，不解释事件体的语义。
 import type {
-  AcceptanceItem, AcceptRecord, Ask, Authority, Badge, BudgetResponse, Delivery, FollowUp, GraphView, IntentState, LeaseCost, LeaseRow, Level, Predicate, Profile, ProfileOverride, Risk, ScopeRule,
+  AcceptanceItem, AcceptRecord, Ask, Authority, Badge, BudgetResponse, Delivery, FollowUp, GraphView, IntentState, LeaseCost, LeaseRow, Level, PlanItem, Predicate, Profile, ProfileOverride, Risk, ScopeRule,
   RunClock, RunState, SelfCheckItem, StatusView, Tagged, TaskPrefs, Terminal, WireTick, WorkItem, WorkView,
 } from "../api/types";
 import { layout, type Layout } from "./layout";
@@ -92,6 +92,8 @@ export type ViewModel = {
   runClock: RunClock | null;
   /** 做完模型的求助（智能体的求助），按 seq。 */
   asks: Ask[];
+  /** 做完模型的计划（体质修炼 010，17 §9.2），按编号；还没列计划、别的题为空。进度板只排版它（17 §9.3）。 */
+  plan: PlanItem[];
   /** 视图所在序号的事件时钟（毫秒）：时限还剩多久从它算，不读本机时钟。 */
   nowTs: number;
   ticks: Tick[];
@@ -199,6 +201,7 @@ export function buildViewModel(pid: string, p: Projections, ticks: readonly Wire
     run: status.run ?? null,
     runClock: budget.run_clock ?? null,
     asks: [...(g.asks ?? [])].sort((a, b) => a.seq - b.seq),
+    plan: [...(g.plan ?? [])].sort((a, b) => a.id - b.id),
     nowTs: status.problem.now_ts,
     ticks: ticksOf(ticks, seq),
     layout: layout({

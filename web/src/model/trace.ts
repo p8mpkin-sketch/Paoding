@@ -97,7 +97,7 @@ function leaseOf(e: Event): string | null {
 
 const KIND_OF: Record<string, Kind> = {
   lease: "session", release: "session", expire_lease: "session",
-  add_fact: "plan", add_intent: "plan", abandon_intent: "plan",
+  add_fact: "plan", add_intent: "plan", abandon_intent: "plan", plan: "plan",
   open_problem: "human", hint: "human", approve: "human", follow_up: "human", halt: "human", budget_add: "human", accept: "human", revoke_scope: "human", profile_override: "human",
   request_scope: "scope", grant_scope: "scope",
   deliver: "deliver", close_problem: "deliver",

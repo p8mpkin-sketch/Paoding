@@ -426,6 +426,43 @@ span.tk-vstat { cursor: default; }
 .ask-f { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; }
 .ask-card[data-answered] .ask-q { color: var(--ink-2); }
 
+/* 进度板（17 §9.3）：状态条下面一块，一行一个计划项；状态用图形加文字，不只靠颜色 */
+.plan { display: grid; gap: 6px; min-width: 0; margin: 0 32px 14px; padding: 10px 14px 12px; border: 1px solid var(--rule-2); border-radius: var(--r-lg); background: var(--sheet); font-size: var(--fs-sm); }
+.plan-h { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
+.plan-h h2 { margin: 0; font-size: var(--fs-md); font-weight: 600; color: var(--ink); }
+.plan-counts { color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.plan-rows { display: grid; gap: 0; margin: 0; padding: 0; list-style: none; }
+.plan-row { border-top: 1px solid var(--rule); }
+.plan-row:first-child { border-top: 0; }
+.plan-line { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.plan-tog { flex: 1 1 auto; display: grid; grid-template-columns: 14px 5.5em 4.2em minmax(8em, max-content) minmax(0, 1fr) auto; align-items: center; gap: 4px 10px; min-width: 0; padding: 7px 2px; border: 0; background: none; font: inherit; color: inherit; text-align: left; cursor: pointer; }
+.plan-tog:hover .plan-t { text-decoration: underline; text-decoration-color: var(--rule-2); }
+.plan-tog:focus-visible { outline: 2px solid var(--dai); outline-offset: 1px; border-radius: var(--r-sm); }
+.plan-chev { width: 14px; height: 14px; color: var(--ink-3); transition: transform .12s; }
+.plan-tog[aria-expanded="true"] .plan-chev { transform: rotate(90deg); }
+@media (prefers-reduced-motion: reduce) { .plan-chev { transition: none; } }
+.plan-st { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; font-weight: 500; }
+.plan-st svg { flex: none; width: 14px; height: 14px; }
+.plan-row[data-state="done"] .plan-st { color: var(--qing); }
+.plan-row[data-state="doing"] .plan-st { color: var(--dai); }
+.plan-row[data-state="stuck"] .plan-st { color: var(--zhu-ink); }
+.plan-row[data-state="todo"] .plan-st { color: var(--ink-3); }
+.plan-row[data-state="stuck"] { background: var(--zhu-soft); }
+.plan-n { color: var(--ink-3); white-space: nowrap; font-size: var(--fs-xs); }
+.plan-t { min-width: 0; color: var(--ink); overflow-wrap: anywhere; }
+.plan-row[data-state="done"] .plan-t { color: var(--ink-2); }
+.plan-note { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.plan-ago { grid-column: -2; white-space: nowrap; font-size: var(--fs-xs); }
+.plan-line > .k-btn { flex: none; margin-right: 2px; }
+.plan-more { display: grid; gap: 8px; margin: 0 0 10px 24px; padding: 8px 12px; border-left: 2px solid var(--rule-2); }
+.plan-more p { margin: 0; }
+.plan-refs { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
+.plan-hist ol { display: grid; gap: 3px; margin: 4px 0 0; padding: 0; list-style: none; }
+.plan-hist li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; }
+.plan-hist li > .t2:first-child { min-width: 5em; }
+.plan-fold, .plan-none { margin: 0; }
+.rb-item { margin: 0; overflow-wrap: anywhere; }
+
 /* 窄于 1100：有状态条的任务，正文那一块（.tk-scroll）不成盒子，整页一个滚动区：吸顶的范围是整页，
    滚到排在下面的右栏与时间轴时状态条还在顶上。标签条、进度带让出的那一行与上面各宽度共用 */
 @media (max-width: 1100px) {
@@ -436,7 +473,16 @@ span.tk-vstat { cursor: default; }
   :root:has(.cockpit.task[data-runbar]) { scroll-padding-top: 88px; }
 }
 @media (max-width: 720px) {
-  .runbar, .rb-body { margin-left: 16px; margin-right: 16px; }
+  .runbar, .rb-body, .plan { margin-left: 16px; margin-right: 16px; }
+  /* 窄屏：第一行是状态、第几项、多久前；名字与那一句话各占下面一行 */
+  .plan-tog { grid-template-columns: 14px auto minmax(0, 1fr) auto; }
+  .plan-tog .plan-ago { grid-row: 1; grid-column: 4; }
+  .plan-tog .plan-t, .plan-tog .plan-note { grid-column: 2 / -1; }
+  .plan-more { margin-left: 8px; }
+  /* 卡住那一行的“指导”换到名字下面，不挤第一行 */
+  .plan-line { flex-wrap: wrap; }
+  .plan-line > .plan-tog { flex-basis: 100%; }
+  .plan-line > .k-btn { margin: 0 0 8px 24px; }
   .rb-body { padding-left: 14px; }
 }
 /* 手机：吸顶那一行贴边铺满（不留外边距，滚动时内容不会从两侧漏出来）；按钮收窄 */
