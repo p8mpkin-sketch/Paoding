@@ -1,5 +1,5 @@
 {
- "digest": "4a31462541125aefad88235bc34dc5a080b0f5e60d784b7e13e740d1d9949157",
+ "digest": "51f9a809da925be1a6faa0461d4e25d4d468fcc0d030ff3f8935e2c8c500c54d",
  "files": {
   "adapter/prompts/tunshi-blind.md": {
    "提示词里的硬规则": 4
@@ -147,7 +147,7 @@
    "门槛常量": 11
   },
   "fenjue/src/paoding_fenjue/engine/tables/atoms.json": {
-   "词表条目": 299,
+   "词表条目": 309,
    "门槛常量": 1
   },
   "fenjue/src/paoding_fenjue/engine/tables/common-words.json": {
@@ -201,7 +201,7 @@
  "totals": {
   "提示词里的硬规则": 130,
   "正则": 52,
-  "词表条目": 1600,
+  "词表条目": 1610,
   "门槛常量": 158
  },
  "v": 1
