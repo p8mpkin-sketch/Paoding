@@ -79,6 +79,8 @@ def _v_deliver(state: State, actor: Actor, pid: str, body: Obj, cfg: Config) -> 
     lease = state["leases"].get(actor.get("session") or "")
     if lease is None or lease["problem_id"] != pid or not lease["active"] or lease["kind"] != "solve":
         return Reject("forbidden_op", "交付只由本题在途的求解会话提交")
+    if not wk.main_solve(lease):  # 体质修炼 011：子任务只写回它那一项计划
+        return Reject("forbidden_op", "子任务不能交付：做完把结果写回它那一项计划，由主循环交付")
     allowed = {"outcome", "answer", "claims", "self_check", "unverified", "needs"}
     if not body.keys() <= allowed:
         return Reject("schema_error", f"deliver 的字段为 {sorted(allowed)}，多了 {sorted(body.keys() - allowed)}")

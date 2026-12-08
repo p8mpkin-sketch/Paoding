@@ -34,6 +34,12 @@ def _v_lease(state: State, actor: Actor, pid: str, body: Obj, cfg: Config, ts: i
         return Reject("forbidden_op", "目标不在 /work 内")
     view = wk.budget_view(state, pid)
     prob = state["problems"][pid]
+    if kind == "solve" and target is not None:  # 子任务（体质修炼 011）：预留就是分给它的那一份，那一份本来就占着
+        sp = wk.spawn_of(state, pid, target)
+        assert sp is not None  # /work 只给存在的子任务
+        if reserve["usd_milli"] > int(sp["usd_milli"]):
+            return Reject("over_budget", f"子任务的预留不超过分给它的 {sp['usd_milli']} 毫美元")
+        view = {**view, "reserved": wk.add(view["reserved"], {"usd_milli": -int(sp["usd_milli"])})}
     if kind == "bootstrap" and reserve["usd_milli"] > prob["budget"]["bootstrap_share"] * view["cap"]["usd_milli"]:
         return Reject("over_budget", "Bootstrap 的预留不超过 bootstrap_share × cap")
     pool_res = wk.zero()
@@ -199,6 +205,12 @@ def _a_end_lease(s: State, ev: Event) -> None:
     if "issued_ts" in l:  # 做完模型的题：结束时刻同记
         ended["ended_ts"] = ev["ts"]
     s["leases"] = {**s["leases"], l["id"]: ended}
+    if wk.sub_solve(l):  # 子任务的租约结束（体质修炼 011）：没花完的钱回到在途的主循环；没有在途的主循环就回到题里
+        main = next((x for x in wk.active_leases(s, l["problem_id"]) if wk.main_solve(x)), None)
+        back = int(l["reserve"]["usd_milli"]) - wk.lease_spent(s, l["id"])
+        if main is not None and back > 0:
+            reserve = {**main["reserve"], "usd_milli": int(main["reserve"]["usd_milli"]) + back}
+            s["leases"] = {**s["leases"], main["id"]: cast(Lease, {**main, "reserve": reserve})}
 
 
 def _a_cost(s: State, ev: Event) -> None:

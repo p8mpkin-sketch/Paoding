@@ -196,6 +196,8 @@ def budget_view(state: State, pid: str) -> BudgetView:
     reserved = zero()
     for l in active_leases(state, pid):
         reserved = add(reserved, l["reserve"])
+    for sp in pending_spawns(state, pid):  # 体质修炼 011：交给子任务、还没领租约的份额照样占着
+        reserved = add(reserved, {"usd_milli": sp["usd_milli"]})
     return {
         "cap": cap,
         "spent": spent,
@@ -403,10 +405,11 @@ def solve_room(state: State, pid: str) -> Totals:
 
 def _round(state: State, pid: str) -> tuple[list[Lease], list[dict[str, Any]], Lease | None]:
     """这一轮的求解租约（按签发序）、这一轮的交付、在途的那条求解租约。
-    在途的那条不限这一轮：交付之后人马上追问，上一轮的会话可能还在收尾，它结束之前不派新的。"""
+    在途的那条不限这一轮：交付之后人马上追问，上一轮的会话可能还在收尾，它结束之前不派新的。
+    只算主循环：子任务的租约（带目标的 solve，体质修炼 011）不进“在做、重试、停”的判断。"""
     p = state["problems"][pid]
     start = open_round(state, pid)
-    every = sorted((l for l in leases_of(state, pid) if l["kind"] == "solve"), key=lambda l: l["issued_seq"])
+    every = sorted((l for l in leases_of(state, pid) if main_solve(l)), key=lambda l: l["issued_seq"])
     ds = [d for d in (p.get("deliveries") or []) if d["seq"] > start]
     return [l for l in every if l["issued_seq"] > start], ds, next((l for l in every if l["active"]), None)
 
@@ -561,6 +564,8 @@ def _continuous_work(state: State, pid: str) -> list[dict[str, Any]]:
             items.append({"kind": "human", "target": pid, "why": "halted"})
     elif rs["state"] in ("scheduling", "retrying"):
         items.append({"kind": "solve"})
+    for sp in pending_spawns(state, pid):  # 子任务（体质修炼 011）：交出去的计划项各一条带目标的 solve
+        items.append({"kind": "solve", "target": sp["id"]})
     for a in open_asks(state, pid):
         items.append({"kind": "human", "target": a["id"], "why": "asked", **({"wait": True} if a["wait"] else {})})
     for rid in pending_for_human(state, pid):
@@ -746,3 +751,82 @@ def followups(state: State, pid: str) -> list[tuple[str, dict[str, Any]]]:
     elif p.get("accepted"):  # 人逐条验收全部通过（accept 事件已绑定收尾卡）：图服务随即关题，终态 accepted
         out.append(("close_problem", {"terminal": "accepted", "card_hash": None, "by": "accept"}))
     return out
+
+
+# ---------- 子任务（体质修炼 011；17 §8.5，焚决 19 YH4） ----------
+#
+# 做完模型的题里，主循环（不带目标的求解租约）用 spawn 把计划里的一项交给一个子任务：一段交代、从自己的预留里
+# 分出去的一份钱、可选的一段时限。/work 给每个交出去、还没领过租约的子任务一条带目标的 solve（目标是子任务编号
+# sp_<seq>）；司南照常领租约，预留就是分出去的那一份。子任务不交付、不求助、不再分，只改它自己那一项计划；
+# 它的租约结束时没花完的钱回到在途的主循环。只有主循环能交付。
+
+SPAWN_MIN_USD_MILLI = 50  # 一份至少这么多（0.05 美元）：再少起不了一个会话
+SPAWN_OPEN_MAX = 8  # 一道题同时没做完的子任务至多这么多（还没领租约的与在做的合计）
+SPAWN_KEEP_DIV = 3  # 分出去之后，主循环自己的预留里没花的至少留三分之一
+SPAWN_SPENT_PCT = 80  # 分出去之后，主循环已花的不超过新预留的这个百分数（离收尾线还有一段）
+SPAWN_STATES = ("pending", "running", "done", "failed", "dropped")
+
+
+def main_solve(l: Mapping[str, Any]) -> bool:
+    """主循环的求解租约：不带目标的 solve。"""
+    return l["kind"] == "solve" and l.get("target") is None
+
+
+def sub_solve(l: Mapping[str, Any]) -> bool:
+    """子任务的求解租约：带目标的 solve，目标是子任务编号。"""
+    return l["kind"] == "solve" and l.get("target") is not None
+
+
+def spawn_of(state: State, pid: str, sid: str) -> dict[str, Any] | None:
+    return next((sp for sp in state["problems"][pid].get("spawns") or [] if sp["id"] == sid), None)
+
+
+def spawn_lease(state: State, pid: str, sid: str) -> Lease | None:
+    """为这个子任务领的那条租约（一个子任务只领一次）；还没领 None。"""
+    return next((l for l in leases_of(state, pid) if sub_solve(l) and l["target"] == sid), None)
+
+
+def lease_spent(state: State, lid: str) -> int:
+    """这条租约记下的花费（毫美元）。"""
+    return sum(int(c["usd_milli"]) for c in state["costs"] if c["task_id"] == lid)
+
+
+def _round_live(state: State, pid: str) -> bool:
+    """这一轮还能派子任务：没关、这一轮没交付、没叫停。只看账里的事实，不经 run_state（它要算预算，预算要算子任务）。"""
+    p = state["problems"][pid]
+    if p.get("closed"):
+        return False
+    start = open_round(state, pid)
+    return not any(d["seq"] > start for d in p.get("deliveries") or []) and not halted(state, pid)
+
+
+def pending_spawns(state: State, pid: str) -> list[dict[str, Any]]:
+    """这一轮交出去、还没领租约、这一轮还能派的子任务。它们的份额算在题的预留里。"""
+    p = state["problems"][pid]
+    spawns = p.get("spawns") or []
+    if not spawns or not _round_live(state, pid):
+        return []
+    start = open_round(state, pid)
+    taken = {l["target"] for l in leases_of(state, pid) if sub_solve(l)}
+    return [sp for sp in spawns if sp["seq"] > start and sp["id"] not in taken]
+
+
+def spawn_state(state: State, pid: str, sp: Mapping[str, Any]) -> tuple[str, Lease | None]:
+    """子任务此刻的状态与它的租约：pending 等着派、running 在做、done 写回了（租约以 done 结束）、
+    failed 没写回就结束了（出错、过期、花完、被停）、dropped 没领到租约这一轮就过去了（交付、叫停、追问）。"""
+    l = spawn_lease(state, pid, str(sp["id"]))
+    if l is None:
+        return ("pending" if any(x["id"] == sp["id"] for x in pending_spawns(state, pid)) else "dropped"), None
+    if l["active"]:
+        return "running", l
+    return ("done" if l.get("outcome") == "done" else "failed"), l
+
+
+def lendable(state: State, lease: Lease) -> int:
+    """主循环此刻最多还能分出去多少（毫美元）：分出去之后，自己没花的至少留三分之一，已花的不超过新预留的 80%。"""
+    r = int(lease["reserve"].get("usd_milli") or 0)
+    spent = lease_spent(state, lease["id"])
+    left = r - spent
+    keep_left = left - -(-left // SPAWN_KEEP_DIV)
+    keep_line = r - -(-spent * 100 // SPAWN_SPENT_PCT)
+    return max(0, min(keep_left, keep_line))

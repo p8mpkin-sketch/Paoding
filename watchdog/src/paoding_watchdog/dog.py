@@ -16,6 +16,8 @@
    继续或者关题）；墙钟到点时记一条到点标记（budget_mark，mark=100、axis=wall_s，一轮一次；金额的界限账里
    本来就看得到）；标了“要等”的求助在等人时不算墙钟；等人的四种状态（已交付、预算或时间用完、叫停、求助等待）
    闲置期满都自动关。外部时限到点照旧关题。
+   做完模型的子任务（体质修炼 011-5）：主循环给了时限的，用到 90% 叫它收尾写回、到点终止；这一轮交付之后，
+   在途的子任务同叫停一样先叫收尾、HALT_GRACE_S 之后终止。
 3. 清理孤儿容器：调用注入的清扫函数（执行层按标签回收）。
 4. 健康告警：某后端最近 N 个任务里失败占比超过阈值 → backend_unhealthy 告警交人。
 
@@ -187,6 +189,8 @@ class Watchdog:
                 r.soft.append(l["id"])
         p = st["problems"][pid]
         cont = _continuous(p)
+        if cont:
+            self._subtasks(pid, p, now, r)
         used = _wall_used(p, view, now)
         if cont and used is not None:  # 做完模型：要等的求助在等人时不算（内核的口径，时钟用哮天犬自己的）
             used = wall_used_ms(st, pid, now) / (p["budget"]["wall_s"] * 1000)
@@ -226,6 +230,33 @@ class Watchdog:
             )
             if out["ok"]:
                 r.closed.append(pid)
+
+    def _subtasks(self, pid: str, p: dict, now: int, r: TickReport) -> None:
+        """做完模型的子任务（体质修炼 011-5）：给了时限的，用到 90% 叫它收尾写回、到点终止（从领租约起算）；
+        这一轮已经交付的，在途的子任务同叫停一样：先叫收尾写回，HALT_GRACE_S 之后仍在就终止。"""
+        walls = {sp["id"]: int(sp["wall_s"]) for sp in p.get("spawns") or [] if "wall_s" in sp}
+        d, u = _last(p, "deliveries"), _last(p, "follow_ups")
+        done = d if d is not None and (u is None or d["seq"] > u["seq"]) else None
+        for l in self._active(pid):
+            if l["kind"] != "solve" or l.get("target") is None or "issued_ts" not in l:
+                continue
+            wall = walls.get(l["target"])
+            if done is not None:
+                self._soft(l["id"], r)
+                if now - int(done["ts"]) >= HALT_GRACE_S * 1000:
+                    self._halt(l["id"], "delivered", r)
+            elif wall is not None and now - int(l["issued_ts"]) >= wall * 1000:
+                self._halt(l["id"], "wall_s", r)
+            elif wall is not None and now - int(l["issued_ts"]) >= SOFT_LINE * wall * 1000:
+                self._soft(l["id"], r)
+
+    def _soft(self, lid: str, r: TickReport) -> None:
+        if lid in self._soft_sent:
+            return
+        self._soft_sent.add(lid)
+        if self.control is not None:
+            self.control.soft_line(lid)
+        r.soft.append(lid)
 
     def _limit(self, pid: str, p: dict, why: str, r: TickReport) -> None:
         """做完模型的题到了界限而这一轮没有交付：不关题。墙钟到点记一条标记，内核据此把题交给人（exhausted）；

@@ -225,3 +225,57 @@ def test_the_shift_model_still_closes_at_the_wall(tmp_path):
     r.clock.t = r.p["opened_ts"] + 101_000
     rep = r.dog.tick()
     assert rep.closed == ["p1"] and rep.limits == [] and r.p["closed"] and "limits" not in r.p
+
+
+# ---------------------------------------------------------------- 子任务（体质修炼 011-5）
+
+
+def _with_subtask(r: Rig, wall_s: int | None = 60) -> str:
+    """主循环列两项计划、把第 2 项交给子任务（200 毫美元，可选时限），司南为它领租约。返回子任务的租约。"""
+    items = [{"title": "第 1 道", "state": "doing"}, {"title": "第 2 道", "state": "todo"}]
+    assert r.solver("plan", {"items": items})["ok"]
+    body = {"item": 2, "brief": "把第 2 道做出来", "usd_milli": 200, **({"wall_s": wall_s} if wall_s else {})}
+    sp = r.solver("spawn", body)
+    assert sp["ok"], sp
+    lease = {"kind": "solve", "target": sp["id"], "holder": "sn1", "reserve": {"usd_milli": 200, "wall_s": 100}}
+    out = r.op("s", "lease", {**lease, "ttl_s": 10**6})
+    assert out["ok"], out
+    r.g.tokens.issue({"kind": "adapter", "id": "ad1", "session": out["id"], "role": "solve"}, "a:" + out["id"])
+    return out["id"]
+
+
+def test_a_subtask_with_a_time_box_is_told_to_wrap_up_and_then_stopped(tmp_path):
+    r = Rig(tmp_path)
+    sub = _with_subtask(r, wall_s=60)
+    t0 = r.g.state["leases"][sub]["issued_ts"]
+    r.clock.t = t0 + 53_000
+    assert r.dog.tick().soft == []
+    r.clock.t = t0 + 54_000  # 给它的时限用到 90%：叫它收尾写回；主循环不受影响
+    assert r.dog.tick().soft == [sub]
+    r.clock.t = t0 + 60_000
+    rep = r.dog.tick()
+    assert rep.killed == [(sub, "wall_s")] and r.rec.kills == [(sub, "wall_s")]
+    assert rep.closed == [] and rep.limits == [] and r.state() == "working"
+
+
+def test_a_subtask_without_a_time_box_follows_the_task_wall(tmp_path):
+    r = Rig(tmp_path)
+    sub = _with_subtask(r, wall_s=None)
+    r.clock.t = r.p["opened_ts"] + 80_000
+    assert r.dog.tick().soft == []
+    r.clock.t = r.p["opened_ts"] + 90_000  # 题的墙钟到 90%：主循环与子任务都叫收尾
+    assert set(r.dog.tick().soft) == {r.lid, sub}
+
+
+def test_after_delivery_subtasks_are_told_to_wrap_up_and_stopped_after_the_grace(tmp_path):
+    r = Rig(tmp_path)
+    sub = _with_subtask(r, wall_s=None)
+    blocked = {"outcome": "blocked", "claims": [], "self_check": [], "unverified": [], "needs": ["一个账号"]}
+    assert r.solver("deliver", blocked)["ok"]
+    r.release("done")
+    at = r.p["deliveries"][-1]["ts"]
+    r.clock.t = at + 1_000
+    rep = r.dog.tick()
+    assert rep.soft == [sub] and rep.killed == []
+    r.clock.t = at + 60_000
+    assert r.dog.tick().killed == [(sub, "delivered")]

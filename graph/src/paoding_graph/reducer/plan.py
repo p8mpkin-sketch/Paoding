@@ -89,6 +89,13 @@ def _v_plan(state: State, actor: Actor, pid: str, body: Obj, cfg: Config) -> Ok 
     ids = [x["id"] for x in items]
     if len(set(ids)) != len(ids):
         return Reject("schema_error", "同一次提交里一项只能出现一次")
+    if wk.sub_solve(lease):  # 子任务（体质修炼 011）：只改交给它的那一项，不加项、不改标题
+        sp = wk.spawn_of(state, pid, str(lease["target"]))
+        assert sp is not None
+        if ids != [sp["item"]] or "title" in items[0]:
+            return Reject(
+                "forbidden_op", f"子任务只改交给它的第 {sp['item']} 项（state、note、refs），不加项、不改标题"
+            )
     if max(ids) > ITEMS_MAX:
         return Reject("quota_exceeded", f"计划至多 {ITEMS_MAX} 项：合并相近的项，或把做完的项改写成下一步")
     return Ok({"lease": lease["id"], "items": items})

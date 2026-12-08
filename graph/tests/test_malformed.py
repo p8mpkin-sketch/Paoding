@@ -398,6 +398,8 @@ def world():
                 ]
             },
         ),
+        # 体质修炼 011：主循环把第 1 项交给子任务
+        (solve10, "p10", "spawn", {"item": 1, "brief": "找出能登录的账号", "usd_milli": 50, "wall_s": 60}),
         (HUMAN, "p10", "hint", {"text": "用 admin", "answers": [q10]}),
         (WATCHDOG, "p10", "budget_mark", {"mark": 100, "axis": "wall_s"}),  # 要等墙钟用完，同 expire_lease
         (HUMAN, "p11", "follow_up", {"text": "接着做", "seen": {"seq": k.state["seq"]}}),

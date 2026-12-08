@@ -13,7 +13,7 @@ JCSError）转成 schema_error。校验函数里其余的异常是内核自己�
 按事件族分成子模块，每个子模块里校验（`_v_*`）与应用（`_a_*`）分开写：
 `problem`（开题、登记、画像覆盖、外部时限的 bind_deadline）、`fact`（论断）、`intent`（Intent、审批、Hint）、
 `judge`（判官请求与裁决）、`lease`（租约四操作与用量）、`close`（关题与预算标记）、`grants`（运行时扩权）、
-`deliver`（开放道的交付、追问与叫停）、`ask`（做完模型的求助）、`plan`（做完模型的计划）、`curate`（人整理任务：归档、回收站、改名、置顶）；
+`deliver`（开放道的交付、追问与叫停）、`ask`（做完模型的求助）、`plan`（做完模型的计划）、`spawn`（做完模型的子任务）、`curate`（人整理任务：归档、回收站、改名、置顶）；
 共用的结果类型、配置与解析在 `common`。
 本模块只做分派：谁能提交什么、题目与令牌的前置检查、异常到 schema_error 的转换。
 IO 前置条件不在这里：Blob 是否存在、哈希是否相符由服务层在调用 validate 之前检查。
@@ -43,6 +43,7 @@ from . import (
     problem,
     recall,
     review,
+    spawn,
 )
 from .common import Applier, Config, Ok, ReadonlyAllow, Reject, TimedValidator, Validator, empty_state
 from .fact import content_key
@@ -114,6 +115,8 @@ def _who(actor: Actor, kind: str) -> bool:
         return k == "adapter" and role == "solve"
     if kind == "plan":  # 做完模型的计划（体质修炼 010-1）：只由求解会话提交，在途与归属另查
         return k == "adapter" and role == "solve"
+    if kind == "spawn":  # 做完模型的子任务（体质修炼 011-1）：只由主循环提交，在途与归属另查
+        return k == "adapter" and role == "solve"
     if kind == "kb_query":  # 会话查资料的记录（资料库第二期）：书库替会话记，令牌另查
         return k == "graph"
     return False
@@ -151,6 +154,7 @@ KINDS = (
     "repin",
     "ask",
     "plan",
+    "spawn",
 )
 AFTER_CLOSE = ("cost", "release", "curate")  # 关题后在途任务仍可交回用量与释放租约；人仍可整理
 
@@ -201,6 +205,7 @@ _VALIDATORS: dict[str, Validator] = {
     "repin": pin._v_repin,
     "ask": ask._v_ask,
     "plan": plan._v_plan,
+    "spawn": spawn._v_spawn,
 }
 
 _APPLIERS: dict[str, Applier] = {
@@ -235,6 +240,7 @@ _APPLIERS: dict[str, Applier] = {
     "repin": pin._a_repin,
     "ask": ask._a_ask,
     "plan": plan._a_plan,
+    "spawn": spawn._a_spawn,
 }
 assert set(_VALIDATORS) | set(_TIMED) == set(KINDS) == set(_APPLIERS)
 
@@ -302,6 +308,7 @@ def result_id(ev: Event) -> str | None:
         "request_scope": "r",
         "deliver": "d",
         "ask": "q",
+        "spawn": "sp",
     }.get(ev["kind"])
     if ev["kind"] == "hint" and "close" not in ev["body"]:
         prefix = "h"
