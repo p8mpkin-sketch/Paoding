@@ -99,6 +99,8 @@ def test_the_main_loop_hands_an_item_to_a_subtask_and_cannot_deliver_before_it_w
     assert refused["code"] == "not_final"
     assert f"子任务 {sp['id']}（第 1 项）还没写回" in refused["detail"]
     assert rec.release["outcome"] == "nothing" and not g.state["problems"]["p1"].get("deliveries")
+    record = json.loads(r.blobs.get(g.state["artifacts"][rec.transcript_ref]["hash"]))
+    assert record["gate_refusals"] == {"subtasks": 1}  # 交付闸按缘由计数（子任务没写回）
 
 
 def test_the_main_loop_hears_once_when_a_subtask_writes_back_and_the_money_comes_back(rig):

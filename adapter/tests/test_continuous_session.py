@@ -429,6 +429,33 @@ def test_a_partial_or_blocked_delivery_before_the_closing_line_is_sent_back(rig,
     assert [d["outcome"] for d in _deliveries(g)] == ["answered"]
 
 
+def test_each_gate_refusal_is_counted_in_the_record_and_logged(rig, caplog):
+    """交付闸退回几次要数得出来（第四轮评测的缺口）：会话记录按缘由计数，日志每次一行，只有租约、缘由与
+    outcome，不带交付的内容；交了 answered 不算。"""
+    g, r = rig
+    lease = lease_solve(g)
+    r.script([PARTIAL, BLOCKED, ANSWER])
+    with caplog.at_level("INFO", logger="adapter"):
+        rec = r.run(lease)
+    assert [x["ok"] for x in results(rec)] == [False, False, True]
+    record = json.loads(r.blobs.get(g.state["artifacts"][rec.transcript_ref]["hash"]))
+    assert record["gate_refusals"] == {"not_final": 2}
+    lines = [m.getMessage() for m in caplog.records if "交付闸" in m.getMessage()]
+    assert lines == [
+        f"会话 {lease} 的交付被交付闸退回（not_final，partial），本会话第 1 次",
+        f"会话 {lease} 的交付被交付闸退回（not_final，blocked），本会话第 2 次",
+    ]
+    assert not any("做了一半" in m.getMessage() or "测试账号" in m.getMessage() for m in caplog.records)
+
+
+def test_a_session_the_gate_never_refused_has_no_count_in_its_record(rig):
+    g, r = rig
+    r.script([ANSWER])
+    rec = r.run(lease_solve(g))
+    record = json.loads(r.blobs.get(g.state["artifacts"][rec.transcript_ref]["hash"]))
+    assert "gate_refusals" not in record
+
+
 def test_the_closing_round_takes_a_partial_delivery(rig):
     """软线到了（哮天犬叫收尾）：收尾轮里交部分完成照收。"""
     g, r = rig

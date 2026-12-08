@@ -543,6 +543,7 @@ class SessionRunner:
                 "package_ref": rec.package_ref,
                 "proxy": {"requests": t.requests if t else 0, "usd_milli": t.spent_usd_milli if t else 0},
                 **({"tools_missing": rec.tools_missing} if rec.tools_missing else {}),
+                **({"gate_refusals": dict(s.gate_refusals)} if s.gate_refusals else {}),
             }
             data = json.dumps(transcript, ensure_ascii=False, sort_keys=True).encode()
             body = {"lease": lease_id, "outcome": outcome}

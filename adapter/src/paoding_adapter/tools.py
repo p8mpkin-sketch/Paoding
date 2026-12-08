@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import secrets
 import threading
 import time
@@ -52,6 +53,8 @@ from paoding_graph.contract import (
 
 from . import creds, tunshi
 from . import situation as sit
+
+LOG = logging.getLogger("adapter")
 
 MAX_SAME_REJECT = 3
 KB_SEARCH_MAX = 40  # 每个会话至多检索 40 次、读 200 段（资料库设计“执行中检索”：检索不花钱，但占上下文）
@@ -100,6 +103,9 @@ class Session:
     # 有它时会话不交付、不求助、不再分，做完用 writeback 写回那一项；exec 缺省在 /workspace/sub/<项> 里跑
     sub: dict[str, Any] | None = None
     written: str | None = None  # 子任务写回时的状态（done | stuck）：会话运行器据此结束、释放租约
+    # 交付闸退回了几次，按缘由分（subtasks：子任务没写回；not_final：没到收尾线）。只计数，进会话记录与日志，
+    # 给评测与运维数闸的效果用（19 YH1）；不进事件账，不改会话看到的任何东西
+    gate_refusals: dict[str, int] = field(default_factory=dict)
 
 
 class EnvPort(TaskEnvPort, Protocol):
@@ -891,8 +897,19 @@ class ToolHost:
         extra = a.keys() - allowed
         if extra:
             raise BadBody(f"deliver 只收 {sorted(allowed)}，多了 {sorted(extra)}")
-        early = self._subtasks_busy() or self._not_final_yet(a.get("outcome"))
+        busy = self._subtasks_busy()
+        early = busy or self._not_final_yet(a.get("outcome"))
         if early is not None:
+            why = "subtasks" if busy is not None else "not_final"
+            self.s.gate_refusals[why] = self.s.gate_refusals.get(why, 0) + 1
+            said = a.get("outcome")  # 模型写的：只认三种取值，别的不照抄进日志
+            LOG.info(
+                "会话 %s 的交付被交付闸退回（%s，%s），本会话第 %d 次",
+                self.s.lease_id,
+                why,
+                said if said in ("answered", "partial", "blocked") else "其他",
+                sum(self.s.gate_refusals.values()),
+            )
             return early
         products = tunshi.gate(self, a.get("artifacts")) if a.get("artifacts") is not None else []
         keys = ("outcome", "claims", "self_check", "unverified", "needs")
