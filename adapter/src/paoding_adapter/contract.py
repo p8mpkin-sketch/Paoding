@@ -25,6 +25,9 @@ from .keyring import KeyRing  # noqa: F401
 from .mcp import ToolEndpoint  # noqa: F401
 from .proxy import EndpointProxy, PriceTable, ProxyConfig  # noqa: F401
 from .session import AdapterConfig, SessionRecord, SessionRunner, local_launcher  # noqa: F401
+from .telemetry import FIELDS as TELEMETRY_FIELDS  # noqa: F401
+from .telemetry import STACK as TELEMETRY_STACK  # noqa: F401
+from .telemetry import Telemetry  # noqa: F401
 from .tools import KB_READ_MAX, KB_SEARCH_MAX, KnowledgePort  # noqa: F401
 
 
