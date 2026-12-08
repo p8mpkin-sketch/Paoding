@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import re
 
 import pytest
 from adapter_rig import upstream  # noqa: F401  fixture
@@ -365,3 +366,91 @@ def test_the_overlay_adds_the_sub_layer_only_for_a_subtask(sub):
     out = overlay(form, True, sub)
     assert out["ends_on"] == ("writeback" if sub else "deliver")
     assert out["prompt"]["files"] == (["solve-sub.md"] if sub else ["solve-continuous.md"])
+
+
+# ---------------------------------------------------------------- 先广后深（h2.sinan@4 的 broad_first，19 YH5）
+
+BROAD = {"on": True, "pass_share": 0.35, "item_min_s": 300, "item_cap_s": 1800}
+
+
+@pytest.fixture
+def broad(monkeypatch):
+    """把这道题的编排换成先广后深开着的那一版（功法里缺省关；开它是换一版火，这里只换会话运行器读到的值）。"""
+    from paoding_adapter import session as ses
+
+    monkeypatch.setattr(ses, "broad_first_of", lambda gf, pid: dict(BROAD))
+
+
+def test_broad_first_is_off_by_default_and_on_only_when_the_pinned_orchestration_says_so():
+    from paoding_adapter.session import broad_first_of
+    from paoding_fenjue.contract import current
+
+    assert current().params("H2", "h2.sinan")["broad_first"]["on"] is False  # 功法里缺省关
+    assert broad_first_of(current(), "p1") is None
+
+    class Pinned:
+        def __init__(self, p):
+            self.p = p
+
+        def params(self, slot, fid=None, pid=None):
+            if self.p is None:
+                raise KeyError("H2 上没有火 h2.sinan")
+            return self.p
+
+    assert broad_first_of(Pinned({"broad_first": BROAD}), "p1") == BROAD
+    assert broad_first_of(Pinned({}), "p1") is None  # 开在没有这一项的旧版本下
+    assert broad_first_of(Pinned(None), "p1") is None  # H2 上不是 h2.sinan
+
+
+def test_first_pass_splits_the_time_to_close_and_the_unspent_reserve():
+    x = dataclasses.replace(_some_situation(), reserve=2000, broad_first=dict(BROAD))
+    # 离收尾 3600×0.9 = 3240 秒；35% 是 1134 秒，两项各 567 秒；钱 2000×35% 两项各 350
+    assert x.first_pass(2) == (567, 350)
+    assert x.first_pass(10)[0] == 300  # 至少 5 分钟
+    assert dataclasses.replace(x, wall_cap_s=40000).first_pass(1)[0] == 1800  # 至多 30 分钟
+    assert dataclasses.replace(x, wall_used_s=3200).first_pass(1) is None  # 离收尾不到一分钟：不给时限
+    assert x.first_pass(0) is None and dataclasses.replace(x, broad_first=None).first_pass(2) is None
+
+
+def test_the_situation_says_how_the_first_pass_is_split(rig, broad):
+    g, r = rig
+    r.script([{"tool": PLAN, "input": {"items": TWO}}])
+    first = lease_solve(g)
+    r.run(first)
+    assert "- 先广后深：列好计划后先走一遍：每一项没开始的各交给一个子任务" in system_md(r, first)
+    r.script([{"tool": SPAWN, "input": {}}])
+    nxt = lease_solve(g, key="s2")
+    r.run(nxt)
+    text = system_md(r, nxt)
+    m = re.search(
+        r"- 先广后深：计划里还有 2 项没开始、也没交出去。先走一遍：每项交给一个子任务，各给约 (\d+) 分钟、", text
+    )
+    assert m and 8 <= int(m[1]) <= 9, text  # 离收尾不到 54 分钟的 35% 两项均分
+    assert "spawn 不给 minutes 时，系统就按这一份给时限。" in text
+
+
+def test_spawn_without_minutes_gets_the_first_pass_time_box(rig, broad):
+    g, r = rig
+    r.script(
+        [
+            {"tool": PLAN, "input": {"items": TWO}},
+            {"tool": SPAWN, "input": {"item": 1, "brief": "把子题甲做出来", "usd": 0.3}},
+            {"tool": SPAWN, "input": {"item": 2, "brief": "把子题乙做出来", "usd": 0.3, "minutes": 20}},
+        ]
+    )
+    _, boxed, given = results(r.run(lease_solve(g)))
+    one, two = spawns(g.state, "p1")
+    assert 500 <= one["wall_s"] <= 570  # 两项（正要交的算在里面）均分离收尾的 35%
+    assert boxed["time_box"].startswith("没给 minutes：按先广后深第一遍每项的那一份，给了 ")
+    assert two["wall_s"] == 1200 and "time_box" not in given  # 给了 minutes 照给的
+
+
+def test_without_broad_first_a_spawn_follows_the_task_wall(rig):
+    g, r = rig
+    r.script(
+        [{"tool": PLAN, "input": {"items": TWO}}, {"tool": SPAWN, "input": {"item": 1, "brief": "甲", "usd": 0.3}}]
+    )
+    lease = lease_solve(g)
+    _, out = results(r.run(lease))
+    assert "wall_s" not in spawns(g.state, "p1")[0] and "time_box" not in out
+    assert "- 先广后深" not in system_md(r, lease)
