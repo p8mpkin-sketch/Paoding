@@ -461,6 +461,17 @@ span.tk-vstat { cursor: default; }
 .plan-hist li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; }
 .plan-hist li > .t2:first-child { min-width: 5em; }
 .plan-fold, .plan-none { margin: 0; }
+/* 交给子任务的项（焚决 19 YH4）：行尾一个记号，图形加文字；在做的用黛色，没写回的用朱色，其余淡 */
+.plan-sub { flex: none; display: inline-flex; align-items: center; gap: 4px; padding: 1px 8px; border: 1px solid var(--rule-2); border-radius: 999px; white-space: nowrap; font-size: var(--fs-xs); color: var(--ink-2); }
+.plan-sub svg { flex: none; width: 12px; height: 12px; }
+.plan-sub[data-spawn-state="running"], .plan-sub[data-spawn-state="pending"] { color: var(--dai); border-color: currentColor; }
+.plan-sub[data-spawn-state="failed"] { color: var(--zhu-ink); border-color: currentColor; }
+.plan-sub[data-spawn-state="done"] { color: var(--qing); }
+.plan-subs ol { display: grid; gap: 8px; margin: 4px 0 0; padding: 0; list-style: none; }
+.plan-subs li { display: grid; gap: 4px; padding-left: 8px; border-left: 2px solid var(--rule); }
+.plan-sub-h { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; }
+.plan-sub-go { display: flex; flex-wrap: wrap; gap: 4px 14px; }
+.rb-subs { margin: 0; overflow-wrap: anywhere; }
 .rb-item { margin: 0; overflow-wrap: anywhere; }
 
 /* 窄于 1100：有状态条的任务，正文那一块（.tk-scroll）不成盒子，整页一个滚动区：吸顶的范围是整页，
