@@ -81,5 +81,9 @@ class MemoryHub:
         """一轮：先领走待做的召回，再封存已关的题。"""
         return {"recalled": self.recaller.tick(), "sealed": self.tj.sweep()}
 
+    def seal_closed(self) -> list[str]:
+        """只封存已关的题（不领召回）：停机前用。返回封存了的题。"""
+        return self.tj.sweep()
+
     def close(self) -> None:
         self.tj.close()
