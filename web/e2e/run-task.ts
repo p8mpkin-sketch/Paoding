@@ -26,12 +26,16 @@ export async function runTask(request: APIRequestContext, pid: string, scene: Ru
     ...(long ? Array.from({ length: 16 }, (_, i) => ({ actor: HUMAN, kind: "hint", body: { text: `第 ${i + 1} 条指导：${TEXT.slice(0, 40)}` } })) : []),
   ];
   const cost = (usd: number) => ({ actor: solver(2), kind: "cost", body: { task_id: "$id:l:2", source: "proxy", model: "m", tokens_in: 9000, tokens_cached: 0, tokens_out: 600, usd_milli: usd, wall_s: 40, price_table: "prices@1" } });
+  // 计划（体质修炼 010）：会话列了三项；在做与求助两种局面各带一份，进度板（17 §9.3）跟着被扫
+  const plan = (items: Record<string, unknown>[]) => ({ actor: solver(2), kind: "plan", body: { lease: "$id:l:2", items } });
+  const listed = plan([{ id: 1, title: "跑通 /a 与 /b", state: "todo" }, { id: 2, title: "连数据库，跑通 /c", state: "todo" }, { id: 3, title: "整理说明", state: "todo" }]);
   switch (scene) {
     case "working":
-      events.push(cost(320));
+      events.push(cost(320), listed, plan([{ id: 1, state: "done", note: "两个接口都返回 200，返回体与文档一致" }, { id: 2, state: "doing", note: "在找数据库的连接串" }]));
       break;
     case "asked":
-      events.push(cost(320), { actor: solver(2), kind: "ask", body: { question: "数据库的只读账号是哪一个？", tried: ["读了 README 与 .env.example，没有写", "用默认账号连，被拒"], needs: ["一个只读账号的名字"], wait: true } });
+      events.push(cost(320), listed, plan([{ id: 1, state: "done", note: "两个接口都返回 200" }, { id: 2, state: "stuck", note: "没有只读账号，问了你" }]),
+        { actor: solver(2), kind: "ask", body: { question: "数据库的只读账号是哪一个？", tried: ["读了 README 与 .env.example，没有写", "用默认账号连，被拒"], needs: ["一个只读账号的名字"], wait: true } });
       break;
     case "halted": // 人叫停，在途的会话已收尾：条上是“继续”与“关闭”
       events.push(cost(320), { actor: HUMAN, kind: "halt", body: {} }, { actor: SINAN, kind: "release", body: { lease: "$id:l:2", outcome: "done" } });

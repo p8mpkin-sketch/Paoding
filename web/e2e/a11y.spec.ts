@@ -542,12 +542,21 @@ for (const theme of THEMES) {
         await page.locator('[data-field="ask-answer"]').fill("用 reader");
         await scan("写了回答");
       }
+      // 进度板（17 §9.3）：在做与求助两种局面都列了计划；点开一行看全文与历次更新
+      if (scene === "working" || scene === "asked") {
+        await expect(page.locator("section[data-plan]")).toBeVisible();
+        await page.locator('[data-plan-item="2"] [data-action="plan-open"]').click();
+        await expect(page.locator('[data-plan-more="2"] [data-plan-history="ok"]')).toBeVisible();
+        await scan(`${scene} 进度板点开一行`);
+      }
     }
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto("/p/run-asked");
     await expect(page.locator("section[data-runbar]")).toHaveAttribute("data-runbar", "asked");
     await page.mouse.wheel(0, 600);
     await scan("手机上吸顶");
+    await page.locator('[data-plan-item="2"] [data-action="plan-open"]').click();
+    await scan("手机上的进度板");
     // 宽屏（cz 2026-12-06）：条吸在正文滚动盒的顶上；滚到底再点“回答”，回话的输入框露在条下面
     await runTask(request, "run-wide-a11y", "asked", { long: true });
     await page.setViewportSize({ width: 1440, height: 900 });

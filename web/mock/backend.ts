@@ -43,7 +43,7 @@ const LEVEL_WORDS: Record<Level, string> = { E3: "判定通过", E3d: "相符", 
 const REGISTER: Record<string, RegisterName> = {
   "artifact:exec": "证据", "artifact:judge": "证据", "artifact:input": "证据", "artifact:authored": "叙述", "artifact:knowledge": "人",
   title: "叙述", summary: "叙述", hint: "人", human_reason: "人", statement: "人", estimate: "估",
-  delivery: "叙述", follow_up: "人", review: "叙述", ask: "叙述",
+  delivery: "叙述", follow_up: "人", review: "叙述", ask: "叙述", plan: "叙述",
 };
 const tag = <T>(src: string, value: T): Tagged<T> => ({ src, register: REGISTER[src], value });
 
@@ -70,6 +70,8 @@ type Hint = { id: string; seq: number; ts: number; author: string; text: string;
 type Lease = { id: string; kind: string; target?: string; holder: string; reserve: Budget; issued_seq: number; issued_ts: number; expires_at: number; ended_seq?: number; ended_ts?: number; outcome?: string; why?: string };
 /** 做完模型的求助（体质修炼 006-5）：与图服务 reducer/ask.py 同形。 */
 type MockAsk = { id: string; seq: number; ts: number; lease: string; question: string; tried: string[]; needs: string[]; wait: boolean; answered?: { hint: string; seq: number; ts: number } };
+/** 计划的一项（体质修炼 010）：与图服务 reducer/plan.py 同形；seq、ts、lease 是最后一次更新它的那条 plan 事件。 */
+type MockPlanItem = { id: number; title: string; state: "todo" | "doing" | "done" | "stuck"; note: string; refs: string[]; seq: number; ts: number; lease: string };
 type Req = { id: string; seq: number; target: string; judge_id: string; candidate?: string; verdict_seq?: number };
 type Verdict = { seq: number; request: string; target: string; result: "pass" | "fail" | "inconclusive"; evidence: string[]; judge: string; version: string; grade: Predicate["grade"]; candidate?: string };
 /** 运行时扩权的申请（runtime-grants §4.1）；风险已由“图服务”查表填好，riskRows 是命中的行号（从 1 起）。 */
@@ -104,13 +106,14 @@ type State = {
   halted: { seq: number } | null; feedback: "adopted" | "rejected" | "none" | null;
   /** 做完模型（体质修炼 006）：求助与墙钟到点的标记 */
   asks: MockAsk[]; limits: { seq: number; ts: number; axis: "wall_s" }[];
+  plan: MockPlanItem[];
 };
 
 function project(events: Event[], pid: string, asOf: number): State {
   const s: State = {
     seq: asOf, now: 0, overrides: [], artifacts: new Map(), facts: new Map(), intents: new Map(), hints: new Map(), leases: new Map(),
     requests: new Map(), verdicts: [], decisions: new Map(), costs: [], capAdd: 0, tokensAdd: 0, marks: [], extendedSeq: 0, scopeReqs: new Map(),
-    acceptLog: [], accepted: false, deliveries: [], followUps: [], halted: null, feedback: null, asks: [], limits: [],
+    acceptLog: [], accepted: false, deliveries: [], followUps: [], halted: null, feedback: null, asks: [], limits: [], plan: [],
   };
   for (const ev of events) {
     if (ev.seq > asOf) break;
@@ -131,6 +134,16 @@ function project(events: Event[], pid: string, asOf: number): State {
           for (const a of s.asks) if ((b.answers ?? []).includes(a.id)) a.answered = { hint: `h_${ev.seq}`, seq: ev.seq, ts: ev.ts };
         }
         break;
+      case "plan": {
+        // 剧本直接追加事件、不过校验：事件体里每项都带 id（新项的编号由图服务写进事件，这里照抄）
+        const at = { seq: ev.seq, ts: ev.ts, lease: b.lease ?? ev.actor.session ?? "" };
+        for (const it of b.items ?? []) {
+          const k = s.plan.findIndex((x) => x.id === it.id);
+          if (k >= 0) s.plan[k] = { ...s.plan[k], ...it, ...at };
+          else s.plan.push({ note: "", refs: [], ...it, ...at });
+        }
+        break;
+      }
       case "ask": s.asks.push({ id: `q_${ev.seq}`, seq: ev.seq, ts: ev.ts, lease: b.lease ?? ev.actor.session ?? "", question: b.question, tried: b.tried ?? [], needs: b.needs ?? [], wait: !!b.wait }); break;
       case "lease": s.leases.set(`l_${ev.seq}`, { id: `l_${ev.seq}`, kind: b.kind, target: b.target, holder: b.holder, reserve: b.reserve, issued_seq: ev.seq, issued_ts: ev.ts, expires_at: ev.ts + b.ttl_s * 1000 }); break;
       case "release": case "expire_lease": { const l = s.leases.get(b.lease); if (l) { l.ended_seq = ev.seq; l.ended_ts = ev.ts; l.outcome = b.outcome ?? "expired"; if (b.why) l.why = b.why; } break; }
@@ -472,6 +485,7 @@ function statusView(s: State, pid: string): Omit<StatusView, "as_of" | "head" | 
         follow_ups: s.followUps.map((u) => ({ id: u.id, seq: u.seq, text: tag("follow_up", u.text), after_delivery: u.after_delivery, ...(u.resume ? { resume: u.resume } : {}) })),
         ...(haltedNow(s) ? { halted: s.halted! } : {}), ...(s.feedback ? { feedback: s.feedback } : {}),
         ...(s.asks.length ? { asks: s.asks.map(askView) } : {}),
+        ...(s.plan.length ? { plan: s.plan.map((x) => ({ id: x.id, title: tag("plan", x.title), state: x.state, note: tag("plan", x.note), refs: x.refs.map(brief), seq: x.seq, ts: x.ts, lease: x.lease })) } : {}),
         self_checks: (p.goal.self_checks ?? []).map((c, k) => ({ ...c, id: `c${k + 1}` })),
       } : {}),
     },
