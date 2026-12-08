@@ -279,6 +279,9 @@ def test_the_subtask_reads_its_own_prompt_brief_and_situation(rig):
     assert "- 时间：给这个子任务 10 分钟，还剩 10 分钟" in text or "- 时间：给这个子任务 10 分钟，还剩 9 分钟" in text
     assert "你的工作目录是 /workspace/sub/1（exec 缺省在这里跑）" in text
     assert "- 交付：" not in text and "- 计划：" not in text  # 子任务不交付，不看整份计划的节奏
+    assert "3. 对外的提交要有依据，先弄清对方的规矩。" in text  # h1.solo@8（19 YH6 补）
+    assert "对方写明错交不扣分、也不限次数的，有了有依据的候选就交上去看判定" in text
+    assert "就别再拿提交去试" not in text
     assert g.state["problems"]["p1"]["plan"][0]["state"] == "stuck"  # 卡住也是写回：主循环决定下一步
 
 
