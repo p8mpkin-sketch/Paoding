@@ -48,6 +48,19 @@ REVIEW_CLOSING = (
 )
 
 
+# CLI 自己认得、按自己的价目估得准花费的模型名：空（CLI 缺省）、别名、带 claude- 的 id（含云厂商前缀的写法）。
+# 别的名字（Anthropic 兼容端点上的别家模型）CLI 不认，按替代价目估，比代理的实计高出一个数量级，
+# --max-budget-usd 会在实际只花了预留的零头时就把会话停掉（第三轮评测里会话这样被提前停过）。
+CLIENT_PRICED_ALIASES = frozenset({"default", "sonnet", "opus", "haiku", "opusplan"})
+
+
+def client_priced(model: str) -> bool:
+    """CLI 能不能按自己的价目估这个模型的花费。估不准的不给 --max-budget-usd：硬顶本来就在端点代理（I6），
+    CLI 这一道只是进程内的第二道线，估不准时它不是第二道线，是一道错的线。"""
+    m = model.strip().lower()
+    return not m or m in CLIENT_PRICED_ALIASES or "claude-" in m
+
+
 def session_uuid(lease_id: str) -> str:
     """--session-id 取租约派生的 UUID：同一租约恒得同一 UUID，收尾轮据此 --resume。"""
     return str(uuid.uuid5(uuid.NAMESPACE_URL, f"paoding:lease:{lease_id}"))
@@ -107,10 +120,11 @@ class CliBinding:
             str(plan.system_prompt_file),  # 6 注入任务包
             *(["--resume", sid] if plan.resume else ["--session-id", sid]),  # 7 会话标识与续接
         ]
-        if plan.max_budget_usd:  # 8 花费上限（客户端估算，可能略超）
+        model = plan.model or self.model
+        if plan.max_budget_usd and client_priced(model):  # 8 花费上限（客户端估算，可能略超）
             argv += ["--max-budget-usd", f"{plan.max_budget_usd:.2f}"]
-        if plan.model or self.model:
-            argv += ["--model", plan.model or self.model]
+        if model:
+            argv += ["--model", model]
         if plan.max_turns and self.max_turns_flag:
             argv += ["--max-turns", str(plan.max_turns)]
         env = {

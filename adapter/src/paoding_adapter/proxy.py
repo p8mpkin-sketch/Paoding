@@ -283,13 +283,16 @@ class EndpointProxy:
                 auth = self.headers.get("authorization", "")
                 return auth[7:] if auth.lower().startswith("bearer ") else None
 
-            def _reject(self, code: int, why: str) -> None:
-                self._reply(code, json.dumps({"type": "error", "error": {"type": why, "message": why}}).encode())
+            def _reject(self, code: int, why: str, *, final: bool = False) -> None:
+                body = json.dumps({"type": "error", "error": {"type": why, "message": why}}).encode()
+                self._reply(code, body, {"x-should-retry": "false"} if final else {})
 
-            def _reply(self, code: int, body: bytes) -> None:
+            def _reply(self, code: int, body: bytes, headers: dict[str, str] | None = None) -> None:
                 self.send_response(code)
                 self.send_header("content-type", "application/json")
                 self.send_header("content-length", str(len(body)))
+                for k, v in (headers or {}).items():
+                    self.send_header(k, v)
                 self.end_headers()
                 self.wfile.write(body)
 
@@ -308,7 +311,9 @@ class EndpointProxy:
                 status, why, task, n = proxy.admit(self._token())
                 if status != 200:
                     LOG.warning("代理：%s %s → %d %s", self.command, self.path, status, why)
-                    return self._reject(status, why)
+                    # 预算三道 429 与令牌 401 都是定论，重试也不会变：叫 CLI 别退避重试（SDK 认 x-should-retry），
+                    # 当场结束，会话按“花完”或“令牌作废”收场，而不是在退避里空等
+                    return self._reject(status, why, final=True)
                 assert task is not None  # admit 放行（200）时必给任务
                 slot = task.key_slot or proxy.cfg.key_slot
                 key = proxy.keyring.get(slot)

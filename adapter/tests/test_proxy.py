@@ -37,6 +37,7 @@ def call(p, token, stream=False, auth="x-api-key"):
     r = c.getresponse()
     data = r.read()
     c.close()
+    call.headers = {k.lower(): v for k, v in r.getheaders()}  # 最近一次回应的头（只给断言头的测试看）
     return r.status, data
 
 
@@ -85,6 +86,16 @@ def test_reserve_exhausted_429(proxy, graph, upstream):
     st, body = call(proxy, "t")
     assert st == 429 and json.loads(body)["error"]["type"] == "task_reserve_exhausted"
     assert len(upstream.seen) == 2
+
+
+def test_a_refusal_that_retrying_cannot_change_tells_the_cli_not_to_retry(proxy, graph, upstream):
+    """预算 429 与令牌 401 是定论：回应带 x-should-retry: false（SDK 认这个头），CLI 当场收场，
+    不在 429 的退避重试里空等；放行的回应不带这个头，上游自己的错误照旧交给 CLI 按常规判断要不要重试。"""
+    lid = lease_bootstrap(graph)
+    proxy.register_task("t", lid, "p1", 4)
+    assert call(proxy, "t")[0] == 200 and "x-should-retry" not in call.headers
+    assert call(proxy, "t")[0] == 429 and call.headers["x-should-retry"] == "false"
+    assert call(proxy, "no-such-token")[0] == 401 and call.headers["x-should-retry"] == "false"
 
 
 def test_problem_and_global_caps(graph, upstream):

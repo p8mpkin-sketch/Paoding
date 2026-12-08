@@ -147,7 +147,7 @@ def test_no_timestamps_in_prefix(graph):
 # ---------- CLI 绑定：十项表 ----------
 
 
-def _plan(tmp_path, tools=be.PROXY_TOOLS, resume=False):
+def _plan(tmp_path, tools=be.PROXY_TOOLS, resume=False, model=""):
     return be.LaunchPlan(
         "l_7",
         tmp_path / "workspace",
@@ -160,6 +160,7 @@ def _plan(tmp_path, tools=be.PROXY_TOOLS, resume=False):
         max_budget_usd=1.5,
         max_turns=40,
         resume=resume,
+        model=model,
     )
 
 
@@ -190,6 +191,22 @@ def test_binding_ten_items(tmp_path):
         "LANG": "C.UTF-8",
         "MCP_TOOL_TIMEOUT": "720000",  # 等一次工具调用至多 600 秒，再留两分钟
     }
+
+
+@pytest.mark.parametrize("model", ["claude-sonnet-5-5", "us.anthropic.claude-haiku-5-5", "sonnet", "Opus"])
+def test_the_cli_budget_line_is_kept_for_models_the_cli_can_price(tmp_path, model):
+    argv, _ = be.CliBinding().command(_plan(tmp_path, model=model))
+    assert _flag(argv, "--max-budget-usd") == "1.50" and _flag(argv, "--model") == model
+
+
+@pytest.mark.parametrize("model", ["vendor-x-chat", "some-model-v4"])
+def test_the_cli_budget_line_is_left_out_for_models_the_cli_does_not_know(tmp_path, model):
+    """CLI 不认的模型名按替代价目估花费，估得比代理实计高一个数量级，会在只花了预留零头时就停会话。
+    这种模型不给 --max-budget-usd，硬顶照旧是端点代理的三道 429（I6）。模型名照传。"""
+    argv, _ = be.CliBinding().command(_plan(tmp_path, model=model))
+    assert "--max-budget-usd" not in argv and _flag(argv, "--model") == model
+    argv, _ = be.CliBinding(model=model).command(_plan(tmp_path))  # 绑定上的缺省模型同样算
+    assert "--max-budget-usd" not in argv and _flag(argv, "--model") == model
 
 
 def test_binding_resume_and_reason(tmp_path):
