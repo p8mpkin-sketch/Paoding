@@ -159,11 +159,13 @@ def _deadline(state: State, pid: str, d: Obj) -> Body | Reject:
 
 
 def _prefs(pr: Obj, cfg: Config) -> Body | Reject:
-    """任务级偏好（宪章 03 §3.1）：model，一个已登记的模型档案名（端点与密钥不能在任务里填）；
-    knowledge 见 knowledge.prefs（资料库第二期，K3）。"""
-    if not pr.keys() <= {"model", "knowledge"}:
-        return Reject("schema_error", "prefs 只有 model 与 knowledge 两项：端点、密钥等只能在设置页改")
-    out: Body = {}
+    """任务级偏好（宪章 03 §3.1）：model，一个已登记的模型档案名（端点与密钥不能在任务里填）；knowledge 见
+    knowledge.prefs（资料库第二期，K3）；unattended 无人值守，要等的求助一律拒（reducer.ask，体质修炼 013）。"""
+    if not pr.keys() <= {"model", "knowledge", "unattended"}:
+        return Reject("schema_error", "prefs 只有 model、knowledge、unattended 三项：端点、密钥等只能在设置页改")
+    if "unattended" in pr and type(pr.get("unattended")) is not bool:
+        return Reject("schema_error", "prefs.unattended 取 true 或 false")
+    out: Body = {"unattended": pr.get("unattended")} if "unattended" in pr else {}
     if "knowledge" in pr:
         kp = knowledge.prefs(pr.child("knowledge"))
         if isinstance(kp, Reject):

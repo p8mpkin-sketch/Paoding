@@ -69,6 +69,11 @@ def add_parser(sp: Any) -> None:
         help="命令判据有外发的形状时，确认这条命令只检查、不提交（记进出处账，来源记人）",
     )
     k.add_argument(
+        "--unattended",
+        action="store_true",
+        help="无人值守（体质修炼 013）：没有人会答智能体的求助，要等的求助一律拒，它接着做；评测台这类跑法用",
+    )
+    k.add_argument(
         "--yes-defaults",
         action="store_true",
         help="起草不可用时，确认按原话与缺省值开题（记进出处账，来源记人）；不加就不开（体质修炼 012-2）",
@@ -156,6 +161,10 @@ def cmd_kaiti(local: Any, a: Any, w: Any, read: Any, model: ModelPort | None = N
         return 1
     ref = write_answer(Path(a.home) / "vault", v.secret) if v.secret is not None else None
     ops = batch(v, local.blobs.put, ref)
+    if getattr(a, "unattended", False):  # 无人值守写进开题的任务级偏好（体质修炼 013）：内核据它拒要等的求助
+        for op in ops:
+            if op["op"] == "open_problem":
+                op["body"] = {**op["body"], "prefs": {**(op["body"].get("prefs") or {}), "unattended": True}}
     out = local.submit(v.pid, f"pd-kaiti:{v.pid}", ops)
     if not out["ok"]:
         bad = [r for r in out["results"] if not r.get("ok")]

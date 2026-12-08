@@ -5,6 +5,7 @@
 这时 /work 不再给 solve，给人一条 asked 项，墙钟在等人时不走（work.wall_used_ms）。
 
 人的答复走 hint 的 answers（reducer.intent）：答了之后 /work 重新给 solve，会话带着这句话续上。
+开题时标了无人值守（prefs.unattended，体质修炼 013）的题没有人会答：要等的求助一律拒，不等的照收（留给事后看的人）。
 内核对求助只做机械检查：字段、字数、条数；内容是会话写的（authored 的同类），不能当依据，不进等级、不影响终态。
 凭据遮盖在提交之前由适配层做（与 request_scope、deliver 同一个做法）。
 """
@@ -54,6 +55,12 @@ def _v_ask(state: State, actor: Actor, pid: str, body: Obj, cfg: Config) -> Ok |
         if isinstance(xs, Reject):
             return xs
         lists[key] = xs
+    if wait and (p.get("prefs") or {}).get("unattended") is True:
+        return Reject(
+            "forbidden_op",
+            "这道题开题时标了无人值守：不会有人答复，不能停下等。wait 取 false 把问题记下、接着做；"
+            "拿不到的东西换一条路，或者在交付里写明缺什么",
+        )
     if wait and not lists["needs"]:
         return Reject("schema_error", "停下等人的求助要写明需要人提供什么（needs）")
     if len(wk.open_asks(state, pid)) >= OPEN_MAX:

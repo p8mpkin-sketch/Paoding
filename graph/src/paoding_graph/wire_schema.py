@@ -224,7 +224,11 @@ define(
     "TaskPrefs",
     obj(
         {},
-        {"model": STR, "knowledge": ref("KnowledgePref")},
+        {
+            "model": STR,
+            "knowledge": ref("KnowledgePref"),
+            "unattended": doc(BOOL, "无人值守（体质修炼 013）：没有人会答求助，要等的求助一律拒"),
+        },
         doc="任务级偏好（宪章 03 §3.1）：model 为设置页已登记的模型档案名；knowledge 见 KnowledgePref。",
     ),
 )

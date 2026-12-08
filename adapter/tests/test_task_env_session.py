@@ -127,11 +127,11 @@ class FakeEnvs:
         self.destroyed.append(pid)
 
 
-def make(tmp_path, upstream, statement="算一下 6 乘 7。", cfg=CONT, wire=True, env=None):  # noqa: F811
+def make(tmp_path, upstream, statement="算一下 6 乘 7。", cfg=CONT, wire=True, env=None, prefs=None):  # noqa: F811
     g = make_graph(tmp_path, cfg)
     r = Rig(tmp_path, g, upstream)
     r.statement = statement
-    open_lane(g, statement=statement, env=env)
+    open_lane(g, statement=statement, env=env, prefs=prefs)
     r.envs = FakeEnvs(g, r.blobs)
     if wire:
         r.cfg.task_envs = r.envs
