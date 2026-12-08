@@ -563,6 +563,7 @@ define(
                         "idle_close_at": null(INT),
                         "asks": doc(arr(ref("Ask")), "做完模型的求助（体质修炼 006-5）；有过求助才给"),
                         "plan": doc(arr(ref("PlanItem")), "做完模型的计划（体质修炼 010）；列过计划才给"),
+                        "spawns": doc(arr(ref("Spawn")), "做完模型交给子任务的项（体质修炼 011）；分过才给"),
                     },
                 ),
                 "facts": arr(ref("FactNode")),
@@ -646,6 +647,32 @@ define(
         },
         doc="计划的一项（体质修炼 010，17 §9.2）。会话写的，不是证据，不进等级、不影响终态；"
         "历次更新在账里，按 as_of 回放看得到每一项什么时候改成了什么。",
+    ),
+)
+define(
+    "Spawn",
+    obj(
+        {
+            "id": doc(STR, "子任务编号 sp_<seq>"),
+            "item": doc(INT, "交给它的计划项"),
+            "brief": doc(ref("Tagged"), "主循环写的交代"),
+            "usd_milli": doc(INT, "从主循环的预留里分给它的钱"),
+            "state": doc(
+                lit("pending", "running", "done", "failed", "dropped"),
+                "等着派、在做、写回了、没写回就结束了、没派出去这一轮就过去了",
+            ),
+            "seq": doc(INT, "分出它的那条 spawn 事件"),
+            "ts": INT,
+            "lease": doc(STR, "分出它的主循环租约"),
+        },
+        {
+            "wall_s": doc(INT, "给它的时限（秒）；没给就跟题的时限走"),
+            "sub_lease": doc(STR, "为它领的那条租约；还没领没有"),
+            "spent_usd_milli": doc(INT, "那条租约记下的花费"),
+            "outcome": doc(STR, "那条租约结束时的结局"),
+        },
+        doc="主循环交给子任务的一项（体质修炼 011，17 §8.5）。子任务各自的上下文与花费，不交付、不求助、"
+        "不再分，只写回它那一项计划；没花完的钱回到主循环。",
     ),
 )
 define(

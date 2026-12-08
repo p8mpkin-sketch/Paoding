@@ -291,6 +291,8 @@ export type StatusView = Envelope & {
     asks?: Ask[];
     /** 做完模型的计划（体质修炼 010）；列过计划才给 */
     plan?: PlanItem[];
+    /** 做完模型交给子任务的项（体质修炼 011）；分过才给 */
+    spawns?: Spawn[];
   };
   facts: FactNode[];
   intents: IntentNode[];
@@ -362,6 +364,32 @@ export type PlanItem = {
   ts: number;
   /** 写这次更新的求解租约 */
   lease: string;
+};
+/** 主循环交给子任务的一项（体质修炼 011，17 §8.5）。子任务各自的上下文与花费，不交付、不求助、不再分，只写回它那一项计划；没花完的钱回到主循环。 */
+export type Spawn = {
+  /** 子任务编号 sp_<seq> */
+  id: string;
+  /** 交给它的计划项 */
+  item: number;
+  /** 主循环写的交代 */
+  brief: Tagged;
+  /** 从主循环的预留里分给它的钱 */
+  usd_milli: number;
+  /** 等着派、在做、写回了、没写回就结束了、没派出去这一轮就过去了 */
+  state: "pending" | "running" | "done" | "failed" | "dropped";
+  /** 分出它的那条 spawn 事件 */
+  seq: number;
+  ts: number;
+  /** 分出它的主循环租约 */
+  lease: string;
+  /** 给它的时限（秒）；没给就跟题的时限走 */
+  wall_s?: number;
+  /** 为它领的那条租约；还没领没有 */
+  sub_lease?: string;
+  /** 那条租约记下的花费 */
+  spent_usd_milli?: number;
+  /** 那条租约结束时的结局 */
+  outcome?: string;
 };
 /** 开放道的一次交付（open-lane §3.4）。内核只校验依据真实存在、类别可采信，不校验结论对不对；supported=false 即这条主张没有任何留档支撑。 */
 export type Delivery = {

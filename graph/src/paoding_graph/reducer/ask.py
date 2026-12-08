@@ -37,6 +37,8 @@ def _v_ask(state: State, actor: Actor, pid: str, body: Obj, cfg: Config) -> Ok |
     lease = state["leases"].get(actor.get("session") or "")
     if lease is None or lease["problem_id"] != pid or not lease["active"] or lease["kind"] != "solve":
         return Reject("forbidden_op", "求助只由本题在途的求解会话提交")
+    if not wk.main_solve(lease):  # 体质修炼 011：子任务只写回它那一项计划
+        return Reject("forbidden_op", "子任务不能求助：做完把结果写回它那一项计划，由主循环求助")
     allowed = {"question", "tried", "needs", "wait"}
     if not body.keys() <= allowed or "question" not in body:
         return Reject("schema_error", f"ask 的字段为 {sorted(allowed)}，question 必填")
