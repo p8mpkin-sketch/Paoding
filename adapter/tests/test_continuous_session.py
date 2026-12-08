@@ -493,7 +493,7 @@ def test_the_run_log_has_each_tool_call_and_one_line_for_how_the_session_ended(r
     assert end["calls"] == 3 and end["rounds"] == rec.rounds and end["cli_end"] == "success"
     assert end["usd_milli"] == rec.usd_milli and isinstance(end["ms"], int)
     text = (tmp_path / "telemetry" / "p1.jsonl").read_text()
-    assert "做了" not in text and "做了一半" not in text and "42" not in text  # 命令、答案都不进流水
+    assert "做了" not in text and "后一半" not in text  # 命令（echo 做了）与交付的内容（做了一半、后一半）都不进流水
 
 
 def test_a_session_the_gate_never_refused_has_no_count_in_its_record(rig):
