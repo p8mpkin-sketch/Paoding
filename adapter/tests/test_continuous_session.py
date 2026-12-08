@@ -96,6 +96,20 @@ def test_the_prompt_tells_the_situation_from_the_values_the_system_runs_with(rig
     assert "本任务开始时没有任何出站权限" not in text  # 开题即批：不再说“没有任何出站权限”
 
 
+def test_the_prompt_asks_for_evidence_before_an_external_submission(rig):
+    """h1.solo@5（19 YH6，P11）：交给外部判定的提交先在本地验证、留档编号写进计划那一行；判错先查原因，
+    同一子问题连续判错 2 次就标卡住、换路，不再拿提交去试。"""
+    g, r = rig
+    r.script([ANSWER])
+    lease = lease_solve(g)
+    r.run(lease)
+    text = system_md(r, lease)
+    assert "3. 对外的提交，先验证再交。" in text
+    assert "验证那次执行的留档编号写进 PLAN.md 对应那一行" in text
+    assert "同一个子问题连续判错 2 次，就把它标成“卡住”，换一种做法，不再拿提交去试。" in text
+    assert "4. 环境出了问题" in text and "5. 原话里如果有密码" in text  # 后面两步顺延
+
+
 def test_changing_a_value_the_system_runs_with_changes_what_the_agent_reads(rig):
     g, r = rig
     r.cfg.stall_s = 600
@@ -389,3 +403,86 @@ def test_a_manifest_that_cannot_be_taken_does_not_fail_the_delivery(rig):
     r.script([ANSWER])
     (delivered,) = results(r.run(lease_solve(g)))
     assert delivered["ok"] and "environment" not in delivered
+
+
+# ---------------------------------------------------------------- 交付闸（19 YH1；17 §8.3 交付只用于最终答案）
+
+PARTIAL = {"tool": DELIVER, "input": {"outcome": "partial", "answer": "做了一半", "unverified": ["后一半"]}}
+BLOCKED = {"tool": DELIVER, "input": {"outcome": "blocked", "needs": ["测试账号"], "unverified": ["全部"]}}
+
+
+def _deliveries(g) -> list:
+    return list(g.state["problems"]["p1"].get("deliveries") or [])
+
+
+@pytest.mark.parametrize("early", [PARTIAL, BLOCKED], ids=["partial", "blocked"])
+def test_a_partial_or_blocked_delivery_before_the_closing_line_is_sent_back(rig, early):
+    """钱和时间都还没到收尾线：部分完成与受阻不收，账里不记交付；退回的话说清还剩多少、怎么做；会话接着做，
+    做完了交 answered 照收。"""
+    g, r = rig
+    r.script([early, ANSWER])
+    first, second = results(r.run(lease_solve(g)))
+    assert first["ok"] is False and first["code"] == "not_final"
+    assert "还剩" in first["detail"] and "ask_human" in first["detail"] and "answered" in first["detail"]
+    assert second["ok"]
+    assert [d["outcome"] for d in _deliveries(g)] == ["answered"]
+
+
+def test_the_closing_round_takes_a_partial_delivery(rig):
+    """软线到了（哮天犬叫收尾）：收尾轮里交部分完成照收。"""
+    g, r = rig
+    lease = lease_solve(g)
+    r.envs.hooks["soft"] = lambda: r.runner.soft_line(lease)
+    r.script([{"tool": EXEC, "input": {"cmd": "echo soft"}}], resumes=[[PARTIAL]])
+    rec = r.run(lease)
+    assert prompts(r)[1] == be.SOLVE_CLOSING_BUDGET
+    assert [d["outcome"] for d in _deliveries(g)] == ["partial"], rec.release
+
+
+def test_spending_up_to_the_closing_line_lets_a_partial_delivery_through(rig):
+    """用量到收尾线（与处境、哮天犬同一个比例与分母）：不等系统叫，部分完成也收。"""
+    g, r = rig
+    r.cfg.soft_line = 0.0  # 收尾线压到 0：一开起就算到了
+    r.script([PARTIAL])
+    (out,) = results(r.run(lease_solve(g)))
+    assert out["ok"] and [d["outcome"] for d in _deliveries(g)] == ["partial"]
+
+
+def test_after_a_halt_a_partial_delivery_is_taken(rig):
+    g, r = rig
+    r.envs.hooks["halt"] = lambda: g.submit("tok-human", "p1", "halt", [{"op": "halt", "body": {}}])
+    r.script([{"tool": EXEC, "input": {"cmd": "echo halt"}}, PARTIAL])
+    results(r.run(lease_solve(g)))
+    assert [d["outcome"] for d in _deliveries(g)] == ["partial"]
+
+
+def test_blocked_is_taken_once_a_human_has_answered_an_ask_this_round(rig):
+    """人答复过求助（说给不了）之后，受阻当场收（17 §4.5）；部分完成照样要等收尾线。"""
+    g, r = rig
+
+    def answer():
+        (ask,) = g.state["problems"]["p1"]["asks"]
+        g.submit("tok-human", "p1", "ans", [{"op": "hint", "body": {"text": "给不了", "answers": [ask["id"]]}}])
+
+    r.envs.hooks["answer"] = answer
+    r.script(
+        [
+            {"tool": ASK, "input": {"question": "要哪个账号？", "needs": ["测试账号"]}},
+            {"tool": EXEC, "input": {"cmd": "echo answer"}},
+            PARTIAL,
+            BLOCKED,
+        ]
+    )
+    *_, partial, blocked = results(r.run(lease_solve(g)))
+    assert partial["ok"] is False and partial["code"] == "not_final"
+    assert blocked["ok"] and [d["outcome"] for d in _deliveries(g)] == ["blocked"]
+
+
+def test_the_situation_says_the_same_closing_line_the_gate_uses(rig):
+    g, r = rig
+    r.cfg.soft_line = 0.8
+    r.script([ANSWER])
+    lease = lease_solve(g)
+    r.run(lease)
+    text = system_md(r, lease)
+    assert "部分完成（partial）与受阻（blocked）要等钱或时间用到 80%" in text
