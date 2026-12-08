@@ -14,6 +14,7 @@ import type { KaitiAcceptance, KaitiExtract, KaitiOverrides, KaitiVetted, Platfo
 import { HUMAN_OPS } from "./ops";
 import type { SessionActivity } from "./activity-types";
 import type { RetryView } from "./run-types";
+import type { AlertRow, TelemetryPage } from "./telemetry-types";
 import type { EvoTrialRecord, Evolution } from "./evolution-types";
 import type { AnArtifactView, AnDecideBody, AnSubmitted, AnalysesView, AnalysisDetail, BangView } from "./analysis-types";
 import type { KeySlot, KeysView, ModelProbe, ModelProfile, Settings, SettingsDoc, SettingsLogEntry, SettingsSources } from "./settings-types";
@@ -146,6 +147,8 @@ export function createApi(cfg: ApiConfig) {
     // ---- 记忆（通鉴，v5 第四期知识页）----
     /** 司南此刻是否在故障退避（17 §4.6）：第几次重试、还要等多久、原因。运行时事实，不在事件账里，所以没有 as_of。 */
     retryView: (pid: string) => get<RetryView>(`/v1/problems/${enc(pid)}/retry`),
+    /** 运行流水里的告警（19 YH12）：after 之后的，按种类读（服务端只回 alert，游标照样往前走）。 */
+    alerts: (pid: string, after = 0) => get<TelemetryPage<AlertRow>>(`/v1/problems/${enc(pid)}/telemetry?after=${after}&kind=alert&limit=500`),
     /** 人点了“立即重试”：这一次不用等。没在退避时 409 not_backing_off。只认人的令牌。 */
     retryNow: (pid: string) => post<RetryView>(`/v1/problems/${enc(pid)}/retry`, {}),
     activity: (lease: string, after = 0, asOf: number | null = null) =>

@@ -431,14 +431,8 @@ class SessionRunner:
             situation=sit,
             wall_clock=self.cfg.wall_clock,
             on_reserve=lambda r: self.proxy.resize(task_token, r),
-            on_call=lambda name, out, ms: (self.cfg.telemetry or NO_TELEMETRY).emit(
-                pid,
-                "tool",
-                lease=lease_id,
-                tool=name if name in tools else "?",  # 工具面以外的名字是模型写的：不照抄
-                ok=out.get("ok") is not False,
-                code=out.get("code") if out.get("ok") is False else None,
-                ms=ms,
+            on_call=lambda name, out, ms, meta: _tool_rows(
+                self.cfg.telemetry or NO_TELEMETRY, pid, lease_id, name if name in tools else "?", out, ms, meta
             ),
         )
         url = self.endpoint.mount(host)
@@ -523,6 +517,15 @@ class SessionRunner:
                 program=(self.cfg.drivers.get(driver) or be.driver_program(driver)) if driver else None,
             )
             rec.status = "running"
+            (self.cfg.telemetry or NO_TELEMETRY).emit(
+                pid,
+                "session",
+                event="launch",
+                lease=lease_id,
+                role=role,
+                model=rec.model or None,
+                window=plan.context_window or None,  # 模型档案登记的上下文窗口（YH2）；告警据此看上下文快满了
+            )
             exit_status = self._round(plan, rec, pid, token)
             delivers = shape["ends_on"] == "deliver"
             reviews = shape["ends_on"] == "review"
@@ -1206,6 +1209,18 @@ class SessionRunner:
             raise RegisterRefused(f"登记失败：{out['results']}")
         aid: str = out["results"][0]["id"]
         return aid
+
+
+def _tool_rows(
+    tel: Telemetry, pid: str, lease_id: str, name: str, out: Mapping[str, Any], ms: int, meta: Mapping[str, Any]
+) -> None:
+    """一次工具调用进运行流水（19 YH12）：一条 tool（工具面以外的名字调用方已换成 ?，模型写的不照抄）；做完模型的
+    exec 连过的目标各一条 net。"""
+    failed = out.get("ok") is False
+    tel.emit(pid, "tool", lease=lease_id, tool=name, ok=not failed, code=out.get("code") if failed else None, ms=ms)
+    code = out.get("exit_code")
+    for target in meta.get("net") or ():
+        tel.emit(pid, "net", lease=lease_id, target=target, exit=code if type(code) is int else None, ms=ms)
 
 
 def _tally(rec: SessionRecord, s: Session, t: Any) -> None:

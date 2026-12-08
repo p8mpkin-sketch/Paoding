@@ -127,3 +127,25 @@ def test_the_watchdog_actions_go_into_the_run_log_once_each(tmp_path):
     p2 = [(x["action"], x.get("lease")) for x in tel.read("p2")["items"]]
     assert p2 == [("expired", "l_4"), ("closed", None)]
     assert [(x["action"], x["why"]) for x in tel.read("_stack")["items"]] == [("unhealthy", "default")]
+
+
+def test_the_run_log_endpoint_reads_one_kind_and_refuses_what_it_does_not_know(tmp_path):
+    """GET /v1/problems/<题>/telemetry 的 kind（任务页的告警条只读 alert）：不认得的种类、不是整数的游标回 400，
+    没有的题回 404；_stack 那一份不算题，照读。"""
+    from stack import BadBody, MountError
+
+    tel = Telemetry(tmp_path)
+    tel.emit("p1", "tool", tool="exec", ok=True)
+    tel.emit("p1", "alert", alert="no_session", level="warn", key="1")
+    me = SimpleNamespace(telemetry=tel, graph=SimpleNamespace(state={"problems": {"p1": {}}}))
+    got = Stack._telemetry(me, {"pid": "p1", "kind": "alert"}, None)
+    assert [x["alert"] for x in got["items"]] == ["no_session"] and got["next_after"] == 2
+    assert len(Stack._telemetry(me, {"pid": "p1"}, None)["items"]) == 2
+    with pytest.raises(BadBody):
+        Stack._telemetry(me, {"pid": "p1", "kind": "nonsense"}, None)
+    with pytest.raises(BadBody):
+        Stack._telemetry(me, {"pid": "p1", "after": "x"}, None)
+    with pytest.raises(MountError) as e:
+        Stack._telemetry(me, {"pid": "p9"}, None)
+    assert e.value.status == 404
+    assert Stack._telemetry(me, {"pid": "_stack", "kind": "dog"}, None)["items"] == []

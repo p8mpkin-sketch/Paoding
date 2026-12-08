@@ -228,3 +228,64 @@ def test_restore_counts_closed_problems_and_survives_log_replay(proxy, graph, up
     assert g2.state["problems"]["p1"]["closed"]
     p2 = EndpointProxy(ProxyConfig(upstream.url, REAL_KEY, "tok-adapter"), PriceTable.load(PRICES), g2, reader=g2)
     assert p2.global_spent == 5 and p2.restored == {"seq": g2.head(), "global": 5, "problems": {"p1": 5}}
+
+
+# ---------------------------------------------------------------- 运行流水（19 YH12 ②）
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_each_model_request_is_a_turn_line_with_usage_and_timing(proxy, graph, upstream, tmp_path, stream):
+    """每次模型请求一条 turn：状态码、首字节与总耗时、token 四段、花费；预算挡下的也记，why 是理由码；
+    令牌不认得的没有题可记。请求与响应的内容不进流水。"""
+    from paoding_adapter.telemetry import Telemetry
+
+    proxy.telemetry = tel = Telemetry(tmp_path)
+    lid = lease_bootstrap(graph)
+    proxy.register_task("t", lid, "p1", 6)
+    assert call(proxy, "t", stream=stream)[0] == 200
+    assert call(proxy, "t", stream=stream)[0] == 200  # 10：越过预留
+    assert call(proxy, "t", stream=stream)[0] == 429
+    assert call(proxy, "nobody")[0] == 401
+    ok, again, refused = tel.read("p1")["items"]
+    assert ok["kind"] == "turn" and ok["lease"] == lid and ok["status"] == 200 and ok["req"] == 1
+    assert (ok["in"], ok["out"], ok["cache_read"], ok["cache_write"], ok["usd_milli"]) == (1000, 200, 5000, 100, 5)
+    assert ok["model"] == "claude-sonnet-5-5" and 0 <= ok["first_ms"] <= ok["ms"]
+    assert again["req"] == 2 and refused["status"] == 429 and refused["why"] == "task_reserve_exhausted"
+    assert "usd_milli" not in refused
+    text = (tmp_path / "p1.jsonl").read_text()
+    assert "messages" not in text and "content" not in text
+
+
+def test_a_key_that_is_not_set_is_a_turn_with_a_reason(graph, upstream, tmp_path):
+    from paoding_adapter.contract import KeyRing
+    from paoding_adapter.telemetry import Telemetry
+
+    open_problem(graph)
+    p = EndpointProxy(
+        ProxyConfig(upstream.url, "", "tok-adapter", keyring=KeyRing({"default": ""})), PriceTable.load(PRICES), graph
+    )
+    p.telemetry = tel = Telemetry(tmp_path)
+    p.serve()
+    try:
+        p.addr = (p.url.split("//")[1].split(":")[0], int(p.url.rsplit(":", 1)[1]))
+        lid = lease_bootstrap(graph)
+        p.register_task("t", lid, "p1", 1000)
+        assert call(p, "t")[0] == 503
+        (row,) = tel.read("p1")["items"]
+        assert (row["status"], row["why"]) == (503, "key_not_set")
+    finally:
+        p.close()
+
+
+def test_a_broken_run_log_never_holds_up_the_response(proxy, graph, upstream, caplog):
+    """流水出错（这里让它抛）只记一行日志：模型请求照常收尾、照常计费。"""
+
+    class Broken:
+        def emit(self, *a, **k):
+            raise ValueError("坏了")
+
+    proxy.telemetry = Broken()
+    lid = lease_bootstrap(graph)
+    proxy.register_task("t", lid, "p1", 1000)
+    assert call(proxy, "t")[0] == 200 and proxy.task("t").spent_usd_milli == 5
+    assert any("运行流水" in r.getMessage() for r in caplog.records)

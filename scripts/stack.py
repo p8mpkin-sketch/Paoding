@@ -46,6 +46,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 
+from alerts import Alerts, alerts_config  # noqa: E402
 from analysis_hub import AnalysisHub, default_bang  # noqa: E402
 from connector_hub import ConnectorHub  # noqa: E402
 from image_registry import CONTINUOUS_BASE, DEFAULT_BASES, Images  # noqa: E402
@@ -73,6 +74,7 @@ from settings_hub import defaults as settings_defaults  # noqa: E402
 from paoding_adapter.contract import (  # noqa: E402
     DRIVER_LIB_IN_CONTAINER,
     FAKE_CLI,
+    TELEMETRY_FIELDS,
     TELEMETRY_STACK,
     AdapterConfig,
     ChainBroken,
@@ -192,6 +194,8 @@ class StackConfig:
     kaiti: dict = field(default_factory=dict)  # 一句话开题的起草服务（scripts/kaiti_hub.py）
     # 方案分析实例（焚决 13 §7）：开着时 solve 席位换成固定流程的分析会话（分析实例的功法），见 analysis_config
     analysis: dict = field(default_factory=lambda: analysis_config(None))
+    # 运行告警（19 YH12 ③，scripts/alerts.py）：各规则的阈值与收告警的命令；缺省只写进运行流水
+    alerts: dict = field(default_factory=lambda: alerts_config(None))
     judges_dir: Path | None = None  # 判官注册表；缺省 judgebox/judges.d
     connectors_dir: Path | None = None  # 外部平台的连接器档案；缺省 judgebox/connectors.d（测试另给目录）
     analyses_dir: Path | None = None  # 方案分析：引擎工作区的根目录（一个运行一个目录）；缺省 <home>/analyses
@@ -283,6 +287,7 @@ class StackConfig:
                 raise ValueError("trial_records_dir 在仓库里面：试火记录的原件不进仓库（异议 2 甲），换一个本机目录")
             cfg.trial_records_dir = where
         cfg.analysis = analysis_config(raw.get("analysis"))
+        cfg.alerts = alerts_config(raw.get("alerts"))
         for k, v in over.items():
             if v is not None:  # 参数给的 bases 与配置文件里写的一个规矩：逐项盖上去，缺省的 full 不会被丢
                 setattr(cfg, k, {**cfg.bases, **v} if k == "bases" else v)
@@ -708,6 +713,10 @@ class Stack:
             self.launcher = local_launcher
         # 运行流水（19 YH12）：工具调用、会话起止、司南的决定、哮天犬的动作，只记元数据，一题一份
         self.telemetry = Telemetry(home / "telemetry")
+        self.proxy.telemetry = self.telemetry  # 每次模型请求一条 turn（19 YH12 ②）
+        # 运行告警（19 YH12 ③）：哮天犬每一轮之后跑一次规则；重启后流水里已有的告警认作报过
+        self.alerts = Alerts(self.telemetry, lambda: self.graph.state, cfg.alerts)
+        self.alerts.seed(sorted(pid for pid, p in self.graph.state["problems"].items() if not p.get("closed")))
         self._limits_said: set[tuple[str, str]] = set()  # 哮天犬每轮都报“到了界限”：流水里一题一种只记一次
         self.adapter_cfg = AdapterConfig(
             root=home / "sessions",
@@ -980,17 +989,20 @@ class Stack:
         return {"problem": q["pid"], "backoff": s.backoff(q["pid"])}
 
     def _telemetry(self, q: dict, body: object) -> dict:
-        """GET /v1/problems/{pid}/telemetry?after=N[&limit=M]：运行流水第 N 条之后的条目（19 YH12）。
+        """GET /v1/problems/{pid}/telemetry?after=N[&limit=M][&kind=K]：运行流水第 N 条之后的条目（19 YH12）。
 
-        pid 取 _stack 是不属于哪一道题的那一份（后端不健康之类）。"""
+        pid 取 _stack 是不属于哪一道题的那一份（后端不健康之类）；kind 只要这一种（任务页的告警条读 alert）。"""
         try:
             after = int(q.get("after") or 0)
             limit = int(q.get("limit") or 2000)
         except ValueError:
             raise BadBody("after、limit 是整数") from None
+        kind = q.get("kind") or None
+        if kind is not None and kind not in TELEMETRY_FIELDS:
+            raise BadBody(f"kind 取 {', '.join(sorted(TELEMETRY_FIELDS))} 之一")
         if q["pid"] != TELEMETRY_STACK and q["pid"] not in self.graph.state["problems"]:
             raise MountError(404, "unknown_ref", f"没有题 {q['pid']}")
-        return self.telemetry.read(q["pid"], after, max(1, min(limit, 5000)))
+        return self.telemetry.read(q["pid"], after, max(1, min(limit, 5000)), kind)
 
     def _activity(self, q: dict, body: object) -> dict:
         """GET /v1/leases/{id}/activity?after=N[&as_of=seq]：会话的工具调用、自述、耗时与花费。
@@ -1394,6 +1406,7 @@ class Stack:
                     if getattr(r, k):
                         L.info("%s: %s", k, getattr(r, k))
                 self._dog_telemetry(r)
+                self.alerts.tick()
                 # 回收站过期（软删 30 天）：清会话目录，账与留档不动
                 gone = purge_workspaces(self.graph.state, self.runner.cfg.root, int(time.time() * 1000))
                 if gone:

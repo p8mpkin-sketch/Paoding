@@ -51,7 +51,7 @@ import yaml
 
 from paoding_graph.contract import BlobStore, Config, GraphService, TokenRegistry, closeout_items, seen_card, views
 
-from . import connector, kaiti, live, render
+from . import connector, kaiti, live, render, watch
 
 HUMAN_TOKEN = "pd-local-human"
 
@@ -735,6 +735,7 @@ def parser() -> argparse.ArgumentParser:
             x.add_argument("--risk", help="逐条上调风险，逗号分隔（只可上调）")
     kaiti.add_parser(sp)
     connector.add_parser(sp)
+    watch.add_parser(sp)
     st = sp.add_parser("settings").add_subparsers(dest="sub", required=True)
     st.add_parser("show")
     ss = st.add_parser("set")
@@ -762,6 +763,8 @@ def main(
         return connector.cmd_connector(_remote(a), a, w, read)
     if a.cmd == "repin":
         return cmd_repin(_remote(a), a, w)
+    if a.cmd == "watch":  # 只读：跟着运行中的全栈的运行流水（19 YH12）
+        return watch.cmd_watch(_remote(a), a, w)
     local = Local(Path(a.home), {"kind": "human", "id": a.actor}, judges, a.token_file)
     code = _dispatch(local, a, w, read, model)
     if local.via:  # 写是运行中的全栈做的：告诉用的人，事件上的身份是它的那一个人，不一定是 --actor
