@@ -61,6 +61,23 @@ def client_priced(model: str) -> bool:
     return not m or m in CLIENT_PRICED_ALIASES or "claude-" in m
 
 
+def context_env(model: str, window: int, compact_at: int) -> dict[str, str]:
+    """告诉 CLI 上下文的真话（19 YH2）。CLI 不认的模型名按它猜的窗口压缩：猜大了就一直不压、越来越慢直到超限，
+    猜小了就压得太勤。判法与 client_priced 同一个：CLI 认不准的模型，档案登记了窗口就照登记的给
+    （CLAUDE_CODE_MAX_CONTEXT_TOKENS），后台的小调用也指向同一个模型名（ANTHROPIC_DEFAULT_HAIKU_MODEL），免得它向端点
+    要一个对方不认的名字；CLI 认得的模型窗口由它自己定，登记的数不去盖它。登记了压缩比例（百分数）的，不论认不认得
+    都给（CLAUDE_AUTOCOMPACT_PCT_OVERRIDE）：上下文越长单次调用越慢，早点压是档案主人对快慢的选择。都没登记：什么都不加。"""
+    env: dict[str, str] = {}
+    unknown = bool(model) and not client_priced(model)
+    if window and unknown:
+        env["CLAUDE_CODE_MAX_CONTEXT_TOKENS"] = str(window)
+    if compact_at:
+        env["CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"] = str(compact_at)
+    if unknown:
+        env["ANTHROPIC_DEFAULT_HAIKU_MODEL"] = model
+    return env
+
+
 def session_uuid(lease_id: str) -> str:
     """--session-id 取租约派生的 UUID：同一租约恒得同一 UUID，收尾轮据此 --resume。"""
     return str(uuid.uuid5(uuid.NAMESPACE_URL, f"paoding:lease:{lease_id}"))
@@ -80,6 +97,8 @@ class LaunchPlan:
     max_turns: int = 0
     resume: bool = False
     model: str = ""  # 按任务解析出的模型 id（宪章 03 §3.2）；空即用 CliBinding.model
+    context_window: int = 0  # 模型档案登记的上下文窗口（token）；0 即没登记，CLI 按它自己认的
+    compact_at: int = 0  # 模型档案登记的压缩比例（百分数）；0 即 CLI 缺省
     program: list[str] | None = None  # 驱动程序的会话：代替 CliBinding.program，其余参数与环境照旧（焚决 13 §3）
 
 
@@ -134,6 +153,7 @@ class CliBinding:
             "PATH": ":".join([*self.path_prefix, "/usr/local/bin:/usr/bin:/bin"]),
             "LANG": "C.UTF-8",
             "MCP_TOOL_TIMEOUT": str(TOOL_TIMEOUT_MS),
+            **context_env(model, plan.context_window, plan.compact_at),
         }
         return argv, env  # 9 计量对照与 10 终止由运行器处理
 

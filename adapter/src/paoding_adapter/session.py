@@ -451,6 +451,8 @@ class SessionRunner:
                 max_budget_usd=lease["reserve"]["usd_milli"] / 1000,
                 max_turns=max_turns,
                 model=str(prof.get("model") or ""),
+                context_window=int(prof.get("context_window") or 0),
+                compact_at=int(prof.get("compact_at") or 0),
                 program=(self.cfg.drivers.get(driver) or be.driver_program(driver)) if driver else None,
             )
             rec.status = "running"
