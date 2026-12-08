@@ -176,3 +176,31 @@ def test_a_command_that_cannot_start_is_said_once(caplog):
 def test_the_watchdog_loop_runs_the_rules_every_round():
     src = inspect.getsource(Stack._dog_loop)
     assert "self._dog_telemetry(r)" in src and "self.alerts.tick()" in src
+
+
+def test_upstream_errors_raise_once_per_bad_stretch_and_budget_stops_do_not_count(setup):
+    clock, tel, state, runs, alerts, _ = setup
+    for _ in range(5):
+        tel.emit("p1", "turn", lease="l_2", status=429, why="task_reserve_exhausted")
+    for status in (200, 200, 200, 200, 200, 529, 502):
+        tel.emit("p1", "turn", lease="l_2", status=status)
+    assert rules(tel) == []  # 2/7 没过三成（预算挡下的 5 条不算样本）
+    tel.emit("p1", "turn", lease="l_2", status=502)  # 3/8
+    tel.emit("p1", "turn", lease="l_2", status=502)
+    assert [(r[0], r[2]) for r in rules(tel)] == [("upstream_errors", "3/8")]
+    for _ in range(10):
+        tel.emit("p1", "turn", lease="l_2", status=200)  # 好了：这一段了结
+    for _ in range(4):
+        tel.emit("p1", "turn", lease="l_2", status=502)
+    assert [r[0] for r in rules(tel)] == ["upstream_errors", "upstream_errors"]
+
+
+def test_context_close_to_the_registered_window_raises_once_per_lease(setup):
+    clock, tel, state, runs, alerts, _ = setup
+    tel.emit("p1", "session", event="launch", lease="l_2", role="solve", window=100_000)
+    tel.emit("p1", "session", event="launch", lease="l_3", role="solve")  # 没登记窗口：不看
+    tel.emit("p1", "turn", lease="l_2", status=200, **{"in": 20_000, "cache_read": 50_000})
+    tel.emit("p1", "turn", lease="l_2", status=200, **{"in": 10_000, "cache_read": 70_000, "cache_write": 1_000})
+    tel.emit("p1", "turn", lease="l_2", status=200, **{"in": 10_000, "cache_read": 80_000})
+    tel.emit("p1", "turn", lease="l_3", status=200, **{"in": 900_000})
+    assert rules(tel) == [("context_high", "l_2", "81%")]

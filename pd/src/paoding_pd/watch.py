@@ -29,6 +29,8 @@ RULE_WORD = {
     "closing": "会话被叫收尾",
     "gate_refusals": "交付被交付闸退回多次",
     "reviewed": "复核交回读数",
+    "upstream_errors": "模型端点出错多",
+    "context_high": "上下文快满了",
 }
 
 
@@ -60,6 +62,8 @@ def summarize(rows: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
     sched: Counter[str] = Counter()
     dog: Counter[str] = Counter()
     alerts: list[Mapping[str, Any]] = []
+    turns: Counter[str] = Counter()
+    net: Counter[str] = Counter()
     usd = 0
     for r in rows:
         k = r.get("kind")
@@ -79,6 +83,10 @@ def summarize(rows: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
             dog[str(r.get("action"))] += 1
         elif k == "alert":
             alerts.append(r)
+        elif k == "turn":
+            turns["ok" if r.get("status") == 200 else str(r.get("why") or r.get("status"))] += 1
+        elif k == "net":
+            net[str(r.get("target"))] += 1
     return {
         "started": started,
         "ended": dict(ended),
@@ -87,6 +95,8 @@ def summarize(rows: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
         "sched": dict(sched),
         "dog": dict(dog),
         "alerts": alerts,
+        "turns": dict(turns),
+        "net": dict(net),
         "usd_milli": usd,
     }
 
@@ -101,6 +111,11 @@ def summary_line(s: Mapping[str, Any], in_flight: int) -> str:
         f"开 {len(s['started'])}" + (f"、结束 {kv(s['ended'])}" if s["ended"] else ""),
         f"工具 {calls} 次" + (f"（出错 {kv(s['errors'])}）" if s["errors"] else ""),
     ]
+    if s["turns"]:
+        bad = {k: v for k, v in s["turns"].items() if k != "ok"}
+        parts.append(f"模型 {sum(s['turns'].values())} 次" + (f"（出错 {kv(bad)}）" if bad else ""))
+    if s["net"]:
+        parts.append(f"出站 {kv(s['net'])}")
     if s["sched"]:
         parts.append(f"司南 {kv(s['sched'])}")
     if s["dog"]:

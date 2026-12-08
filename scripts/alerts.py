@@ -17,6 +17,8 @@
 | closing | 会话被叫收尾（哮天犬的 soft） | 一个租约 |
 | gate_refusals | 一个会话的交付被交付闸退回到 gate_refusals 次 | 一个租约 |
 | reviewed | 复核会话交回读数 | 一次复核 |
+| upstream_errors | 一道题最近 10 次模型请求里出错（4xx/5xx，预算挡下的不算）过三成、至少 6 次样本 | 一段 |
+| context_high | 一次模型请求的输入（含缓存）过了模型档案登记的上下文窗口的 context_pct% | 一个租约 |
 
 同一 (题, 规则, key) 只报一次；全栈重启后从流水里已有的告警认回来，不重报。
 """
@@ -27,6 +29,7 @@ import json
 import logging
 import subprocess
 import threading
+from collections import deque
 from collections.abc import Callable, Mapping
 from typing import Any
 
@@ -41,10 +44,24 @@ DEFAULTS: dict[str, Any] = {
     "access_wait_s": 600,
     "fail_streak": 3,
     "gate_refusals": 3,
+    "context_pct": 80,
     "cmd": [],  # 收告警的命令（argv）：每条告警起一次，标准输入是这一行 JSON；不配即只写流水
 }
-WARN = frozenset({"waiting_human", "exhausted", "no_session", "fail_streak", "waiting_config", "access_pending"})
+WARN = frozenset(
+    {
+        "waiting_human",
+        "exhausted",
+        "no_session",
+        "fail_streak",
+        "waiting_config",
+        "access_pending",
+        "upstream_errors",
+        "context_high",
+    }
+)
 CONFIG_WAITS = frozenset({"no_backend", "no_key"})
+BUDGET_STOPS = frozenset({"task_reserve_exhausted", "problem_budget_exhausted", "global_cap_exhausted"})
+ERR_WINDOW, ERR_MIN, ERR_RATE = 10, 6, 0.3
 
 
 def alerts_config(raw: object) -> dict[str, Any]:
@@ -82,6 +99,9 @@ class Alerts:
         self._since: dict[tuple[str, str], int] = {}  # (题, 情形) → 这一段从什么时候起（毫秒）
         self._config_wait: dict[str, tuple[str, int]] = {}  # 题 → (等的是什么, 从什么时候起)
         self._gate: dict[str, int] = {}  # 租约 → 交付闸退回了几次
+        self._window: dict[str, int] = {}  # 租约 → 模型档案登记的上下文窗口
+        self._turns: dict[str, deque[bool]] = {}  # 题 → 最近几次模型请求出没出错
+        self._erring: set[str] = set()  # 正处在“上游出错多”这一段的题
         tel.listen(self._seen)
 
     # ---------- 认回已报过的 ----------
@@ -109,6 +129,11 @@ class Alerts:
                 n = self._gate[lease] = self._gate.get(lease, 0) + 1
             if n == self.cfg["gate_refusals"]:
                 self._raise(pid, "gate_refusals", lease, lease=lease, why=str(n))
+        elif kind == "session" and row.get("event") == "launch" and row.get("window"):
+            with self._lock:
+                self._window[str(row["lease"])] = int(row["window"])
+        elif kind == "turn":
+            self._turn(pid, row)
         elif kind == "dog" and row.get("action") == "soft" and row.get("lease"):
             self._raise(pid, "closing", str(row["lease"]), lease=str(row["lease"]))
         elif kind == "sched" and row.get("event") in ("started", "wait", "stop", "closed"):
@@ -117,6 +142,27 @@ class Alerts:
                     self._config_wait.setdefault(pid, (str(row["why"]), int(row["ts"])))
                 else:
                     self._config_wait.pop(pid, None)
+
+    def _turn(self, pid: str, row: dict[str, Any]) -> None:
+        if row.get("why") in BUDGET_STOPS:  # 预算挡下的是定论，不是上游出错
+            return
+        bad = int(row.get("status") or 0) >= 400
+        with self._lock:
+            q = self._turns.setdefault(pid, deque(maxlen=ERR_WINDOW))
+            q.append(bad)
+            rate = sum(q) / len(q)
+            start = len(q) >= ERR_MIN and rate > ERR_RATE and pid not in self._erring
+            if start:
+                self._erring.add(pid)
+            elif rate <= ERR_RATE:
+                self._erring.discard(pid)
+            window = self._window.get(str(row.get("lease")))
+        if start:
+            self._raise(pid, "upstream_errors", str(row.get("n")), why=f"{sum(q)}/{len(q)}")
+        used = sum(int(row.get(k) or 0) for k in ("in", "cache_read", "cache_write"))
+        if window and used * 100 >= window * self.cfg["context_pct"]:
+            lease = str(row.get("lease"))
+            self._raise(pid, "context_high", lease, lease=lease, why=f"{used * 100 // window}%")
 
     # ---------- 每一轮 ----------
 
