@@ -860,6 +860,7 @@ class SessionRunner:
             tokens_spent=int(view["spent"].get("tokens", 0)),
             deadline_left_s=(int(at) - now) / 1000 if isinstance(at, int) else None,
             base_note=self.cfg.image_note(spec.image) if self.cfg.image_note else "",
+            plan_tool="plan" in tools,
         )
 
     def _carry_on(

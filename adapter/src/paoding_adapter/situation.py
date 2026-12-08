@@ -80,6 +80,7 @@ class Situation:
     tokens_spent: int = 0
     deadline_left_s: float | None = None  # 外部时限还剩多久（有外部时限的题才有）
     base_note: str = ""  # 镜像的一句话清单（组装配置里按基础规格名登记的）
+    plan_tool: bool = False  # 有没有 plan 工具（h3.base@4 起）：有就说“计划”，没有（开在旧功法下的题）照旧说 PLAN.md
 
     # ---------- 渲染 ----------
 
@@ -154,8 +155,9 @@ class Situation:
             f"时间还剩 {duration(self.wall_cap_s - self.wall_used_s)}。"
         )
         if idle >= IDLE_ROUNDS:
+            where = plan_word(self.plan_tool)
             return (
-                f"你已经连续 {idle} 次一接着就停下了。{left}三选一：接着做（先看 /workspace/PLAN.md 里没做完的）；"
+                f"你已经连续 {idle} 次一接着就停下了。{left}三选一：接着做（先看{where}里没做完的）；"
                 "做完了就用 deliver 交付；缺的东西只有人能给，就用 ask_human 说清楚。"
             )
         return (
@@ -212,6 +214,21 @@ def failed(tool: str, out: Mapping[str, Any]) -> bool:
     return tool == "exec" and isinstance(out.get("exit_code"), int) and out["exit_code"] != 0
 
 
-def fail_note(sig: str, n: int) -> str:
+def plan_word(plan_tool: bool) -> str:
+    """计划在哪：有 plan 工具的会话说“计划”（进账的那一份，人从进度板上看），没有的照旧是工作区里的文件。"""
+    return "计划" if plan_tool else " /workspace/PLAN.md "
+
+
+def fail_note(sig: str, n: int, plan_tool: bool = False) -> str:
     what = sig.split(":", 1)[1] if ":" in sig else sig
-    return f"这件事（{what}）已经连续失败 {n} 次：换一条路，或者在 PLAN.md 里把它标成卡住，先做别的。"
+    where = "计划" if plan_tool else " PLAN.md "
+    return f"这件事（{what}）已经连续失败 {n} 次：换一条路，或者在{where}里把它标成卡住，先做别的。"
+
+
+PLAN_NUDGE = 20  # 连续这么多次工具调用没有更新计划，工具返回里提醒一句（只提醒，17 §9.2）
+
+
+def plan_nudge(n: int, listed: bool) -> str:
+    if not listed:
+        return f"已经调用了 {n} 次工具，还没有列计划：用 plan 把要做的子问题列出来（人从进度板上看的就是它）。"
+    return f"已经连续 {n} 次工具调用没有更新计划：用 plan 把刚做完的、正在做的、卡住的那几项更新一下。"

@@ -105,7 +105,7 @@ def test_the_prompt_asks_for_evidence_before_an_external_submission(rig):
     r.run(lease)
     text = system_md(r, lease)
     assert "3. 对外的提交，先验证再交。" in text
-    assert "验证那次执行的留档编号写进 PLAN.md 对应那一行" in text
+    assert "验证那次执行的留档编号写进计划里那一项的 refs" in text  # h1.solo@6：计划进账
     assert "同一个子问题连续判错 2 次，就把它标成“卡住”，换一种做法，不再拿提交去试。" in text
     assert "4. 环境出了问题" in text and "5. 原话里如果有密码" in text  # 后面两步顺延
 
@@ -353,7 +353,7 @@ def test_the_same_thing_failing_three_times_gets_a_hint(rig):
     r.script([*run, {"tool": EXEC, "input": {"cmd": "/bin/false d"}}, {"tool": EXEC, "input": {"cmd": "false e"}}])
     out = results(r.run(lease_solve(g)))
     assert [("hint" in o) for o in out] == [False, False, False, True, False, False]
-    assert out[3]["hint"] == "这件事（false）已经连续失败 3 次：换一条路，或者在 PLAN.md 里把它标成卡住，先做别的。"
+    assert out[3]["hint"] == "这件事（false）已经连续失败 3 次：换一条路，或者在计划里把它标成卡住，先做别的。"
     # 别的事成功不清零（与网页同一个规则）；同一件事成功一次才清零
     cmds = ("false", "false", "echo ok", "false", "false x || true", "false", "false", "false")
     r.script([{"tool": EXEC, "input": {"cmd": c}} for c in cmds])
@@ -486,3 +486,155 @@ def test_the_situation_says_the_same_closing_line_the_gate_uses(rig):
     r.run(lease)
     text = system_md(r, lease)
     assert "部分完成（partial）与受阻（blocked）要等钱或时间用到 80%" in text
+
+
+# ---------------------------------------------------------------- 计划（19 YH3，17 §9.2；h3.base@4、h1.solo@6）
+
+PLAN = "mcp__paoding__plan"
+
+
+def test_the_solver_writes_its_plan_into_the_ledger_and_reads_it_back(rig):
+    g, r = rig
+    two = [{"title": "算 6 乘 7", "state": "doing"}, {"title": "核对", "state": "todo"}]
+    r.script(
+        [
+            {"tool": PLAN, "input": {}},  # 还没列：空的
+            {"tool": PLAN, "input": {"items": two}},
+            {"tool": PLAN, "input": {"items": [{"id": 1, "state": "done", "note": "是 42"}]}},
+            {"tool": PLAN, "input": {"items": [{"id": 7, "state": "done"}]}},  # 没有这一项：内核拒
+            {"tool": PLAN, "input": {"items": two, "why": "多余的字段"}},
+            {"tool": PLAN, "input": {}},
+            ANSWER,
+        ]
+    )
+    lease = lease_solve(g)
+    empty, listed, done, unknown, extra, read, _ = results(r.run(lease))
+    assert empty == {"ok": True, "plan": []}
+    assert listed["plan"] == [
+        {"id": 1, "state": "doing", "title": "算 6 乘 7"},
+        {"id": 2, "state": "todo", "title": "核对"},
+    ]
+    assert done["plan"][0] == {"id": 1, "state": "done", "title": "算 6 乘 7", "note": "是 42"}
+    assert unknown["code"] == "unknown_ref" and extra["code"] == "schema_error"
+    assert read == done  # 不带 items 就是看
+    rows = g.state["problems"]["p1"]["plan"]
+    assert [(x["id"], x["state"], x["lease"]) for x in rows] == [(1, "done", lease), (2, "todo", lease)]
+
+
+def test_plan_refs_name_the_execution_that_supports_them(rig):
+    g, r = rig
+    r.script([{"tool": EXEC, "input": {"cmd": "echo 42"}}, ANSWER])
+    ran = results(r.run(lease_solve(g)))[0]
+    assert g.submit(
+        "tok-human", "p1", "fu", [{"op": "follow_up", "body": {"text": "再核一遍", "seen": {"seq": g.state["seq"]}}}]
+    )["ok"]
+    r.script(
+        [
+            {"tool": PLAN, "input": {"items": [{"title": "算 6 乘 7", "state": "done", "refs": [ran["artifact"]]}]}},
+            {"tool": PLAN, "input": {"items": [{"id": 1, "refs": ["a_99999"]}]}},
+            ANSWER,
+        ]
+    )
+    ok, unknown, _ = results(r.run(lease_solve(g, key="s2")))
+    assert ok["plan"] == [{"id": 1, "state": "done", "title": "算 6 乘 7", "refs": [ran["artifact"]]}]
+    assert unknown["code"] == "unknown_ref"
+
+
+def test_credentials_in_a_plan_are_masked(tmp_path, upstream):  # noqa: F811
+    from test_task_env_session import TOKEN
+
+    statement = f"用我的令牌 token: {TOKEN} 查一下我有几个仓库。"
+    g, r = make(tmp_path, upstream, statement)
+    r.envs = HookEnvs(g, r.blobs)
+    r.cfg.task_envs = r.envs
+    try:
+        r.script([{"tool": PLAN, "input": {"items": [{"title": f"用 {TOKEN} 列仓库", "state": "doing"}]}}, ANSWER])
+        out = results(r.run(lease_solve(g)))[0]
+        assert out["ok"] and "masked" in out
+        assert TOKEN not in g.state["problems"]["p1"]["plan"][0]["title"]
+    finally:
+        r.close()
+
+
+def test_twenty_calls_without_a_plan_update_get_a_note(rig):
+    """17 §9.2：连续 20 次工具调用没有更新计划，工具返回里提醒一句（只提醒）。更新了（带 items 且收下）清零；
+    不带 items 的看一眼不算更新。"""
+    g, r = rig
+    n = sit.PLAN_NUDGE
+    echo = {"tool": EXEC, "input": {"cmd": "echo hi"}}
+    listing = {"tool": PLAN, "input": {"items": [{"title": "算 6 乘 7", "state": "doing"}]}}
+    r.script([*[echo] * n, listing, *[echo] * (n - 1), {"tool": PLAN, "input": {}}, ANSWER])
+    out = results(r.run(lease_solve(g)))
+    noted = [i for i, o in enumerate(out) if isinstance(o, dict) and "plan_note" in o]
+    assert noted == [n - 1, 2 * n]
+    assert (
+        out[n - 1]["plan_note"]
+        == f"已经调用了 {n} 次工具，还没有列计划：用 plan 把要做的子问题列出来（人从进度板上看的就是它）。"
+    )
+    assert out[2 * n]["plan_note"].startswith(f"已经连续 {n} 次工具调用没有更新计划")
+    assert out[2 * n]["plan"] == [{"id": 1, "state": "doing", "title": "算 6 乘 7"}]  # 工具自己的返回不被盖掉
+
+
+def test_the_brief_carries_the_plan_the_earlier_session_left(rig):
+    g, r = rig
+    r.script(
+        [
+            {
+                "tool": PLAN,
+                "input": {
+                    "items": [
+                        {"title": "算 6 乘 7", "state": "done", "note": "是 42"},
+                        {"title": "核对", "state": "stuck", "note": "没有第二个来源"},
+                    ]
+                },
+            }
+        ]
+    )
+    first = lease_solve(g)
+    r.run(first)
+    assert "当前的计划（" not in system_md(r, first)  # 开工时还没有
+    r.script([ANSWER])
+    nxt = lease_solve(g, key="s2")
+    r.run(nxt)
+    text = system_md(r, nxt)
+    want = (
+        "当前的计划（前面的会话列的；接着它做，用 plan 更新）：\n"
+        "- 第 1 项 [已完成] 算 6 乘 7：是 42\n- 第 2 项 [卡住] 核对：没有第二个来源"
+    )
+    assert want in text
+
+
+def test_the_prompt_says_plan_and_sessions_on_an_older_gongfa_keep_plan_md():
+    """有 plan 工具的会话说“计划”；开在旧功法下的题（没有这个工具）照旧说 PLAN.md，逐字不变。"""
+    assert sit.fail_note("exec:false", 3, plan_tool=True).endswith("或者在计划里把它标成卡住，先做别的。")
+    assert (
+        sit.fail_note("exec:false", 3)
+        == "这件事（false）已经连续失败 3 次：换一条路，或者在 PLAN.md 里把它标成卡住，先做别的。"
+    )
+    base = dataclasses.replace(_some_situation(), plan_tool=False)
+    assert "接着做（先看 /workspace/PLAN.md 里没做完的）" in base.continue_prompt(sit.IDLE_ROUNDS)
+    assert "接着做（先看计划里没做完的）" in dataclasses.replace(base, plan_tool=True).continue_prompt(sit.IDLE_ROUNDS)
+
+
+def _some_situation() -> sit.Situation:
+    return sit.Situation(
+        usd_cap=5000,
+        usd_spent=0,
+        reserve=2000,
+        soft_line=0.9,
+        wall_cap_s=3600,
+        wall_used_s=0,
+        image="full",
+        cpu=4,
+        mem_mb=8192,
+        halved=(),
+        system_packages=True,
+        venv="/opt/venv",
+        tier="packages",
+        allowed=(),
+        packages=(),
+        can_request=True,
+        wait_s=120,
+        wait_max_s=600,
+        stall_s=180,
+    )

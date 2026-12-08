@@ -1,6 +1,6 @@
 {
  "id": "h1.solo",
- "ver": 5,
+ "ver": 6,
  "slot": "H1",
  "seats": [
   "solve"
@@ -42,7 +42,7 @@
       "insert_after": "- deliver："
      },
      "focus": [],
-     "restate": "做到做完为止：从原话出发把答案找出来，计划写在 /workspace/PLAN.md，做完用 deliver 交付，附上证据、自检与没验证的部分。",
+     "restate": "做到做完为止：从原话出发把答案找出来，计划用 plan 列出并随做随更新，做完用 deliver 交付，附上证据、自检与没验证的部分。",
      "relay": false,
      "max_turns": 0
     }
@@ -56,7 +56,7 @@
   },
   {
    "name": "adapter/prompts/solve-continuous.md",
-   "sha256": "13331b5e24cc6c9dff1bb6eaa5811bfd0b0d5bffb68c3a393d8d6e32ddaa6f31"
+   "sha256": "914ef517e6017f81c718b7ee83223b6713656f5005f5b10e4ef38749d7b80533"
   }
  ],
  "organ": {
