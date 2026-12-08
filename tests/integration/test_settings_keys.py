@@ -33,6 +33,7 @@ from settings_hub import (  # noqa: E402
     PACKAGE_SOURCES,
     BadBody,
     SettingsStore,  # noqa: E402
+    budget_of,
     defaults,
     digest_of,
     exec_model_of,
@@ -45,6 +46,7 @@ from settings_hub import validate as validate_settings  # noqa: E402
 from stack import Stack, StackConfig  # noqa: E402
 
 from paoding_adapter.activity import read_end  # noqa: E402
+from paoding_pd.cli import SECTION_SEEDS  # noqa: E402
 from paoding_pd.cli import main as pd  # noqa: E402
 from paoding_qicao.contract import Settings as QicaoSettings  # noqa: E402
 
@@ -205,6 +207,56 @@ def test_pd_sets_the_solve_route_on_a_snapshot_written_before_it_existed(stack, 
     assert pd(["--url", stack.url, "settings", "set", "models.routes.solve", "default"], out=out) == 0, out.getvalue()
     assert stack.settings.store.settings["models"]["routes"]["solve"] == "default"
     assert pd(["--url", stack.url, "settings", "set", "models.routes.solve", "nope"], out=io.StringIO()) == 1
+
+
+def _drop_sections(stack, *names: str) -> None:
+    """把设置写回成没有这几节的旧快照（这几节加进来之前写下的那种）。"""
+    _, doc = req(stack.url, "GET", "/v1/settings")
+    s = {k: v for k, v in doc["settings"].items() if k not in names}
+    code, _ = req(stack.url, "PUT", "/v1/settings", {"base_digest": doc["digest"], "settings": s}, stack.human_token)
+    assert code == 200 and not set(names) & set(stack.settings.store.settings)
+
+
+def test_the_seeds_pd_builds_a_missing_section_from_are_what_the_server_reads_it_as():
+    """pd 补建一节用的底子 = 服务端缺这一节时的读法：补建之后除了用户写的那一项，读出来的一样（19 YH9）。"""
+    assert SECTION_SEEDS["grants"] == grants_of({})
+    assert SECTION_SEEDS["budget"] == budget_of({})
+    assert SECTION_SEEDS["lanes"] == {"open": True} == defaults()["lanes"]  # 缺 lanes 即开放道开
+    assert exec_model_of({"lanes": SECTION_SEEDS["lanes"]}) == exec_model_of({})
+    assert set(SECTION_SEEDS) == {"grants", "budget", "lanes", "net"}  # 设置里可缺的整节
+
+
+def test_pd_sets_the_exec_model_on_a_snapshot_without_a_lanes_section(stack, monkeypatch):
+    """第三轮里 pd settings set lanes.exec_model 在没有 lanes 一节的快照上报“没有设置项”，只好改走设置接口（19 N8）。
+    现在连同这一节一起建，只多写这一项。grants、budget 同理。"""
+    monkeypatch.setenv("PD_TOKEN", stack.human_token)
+    _drop_sections(stack, "lanes", "grants", "budget")
+    out = io.StringIO()
+    assert pd(["--url", stack.url, "settings", "set", "lanes.exec_model", "continuous"], out=out) == 0, out.getvalue()
+    assert stack.settings.store.settings["lanes"] == {"open": True, "exec_model": "continuous"}
+    before = grants_of(stack.settings.store.settings)
+    assert pd(["--url", stack.url, "settings", "set", "grants.statement", "false"], out=io.StringIO()) == 0
+    assert grants_of(stack.settings.store.settings) == {**before, "statement": False}
+    assert pd(["--url", stack.url, "settings", "set", "budget.wall_mode", "spend"], out=io.StringIO()) == 0
+    assert budget_of(stack.settings.store.settings) == {**budget_of({}), "wall_mode": "spend"}
+    assert pd(["--url", stack.url, "settings", "set", "lanes.nope", "1"], out=io.StringIO()) == 2
+    assert pd(["--url", stack.url, "settings", "set", "caps2.x", "1"], out=io.StringIO()) == 2
+
+
+def test_pd_writes_a_model_profile_field_by_profile_name(stack, monkeypatch):
+    """模型档案按档案名（或下标）写：19 YH2 的上下文窗口用 pd 就能登记；档案名不在、键不认、值越界都不落。"""
+    monkeypatch.setenv("PD_TOKEN", stack.human_token)
+    base = "models.profiles.default."
+    assert pd(["--url", stack.url, "settings", "set", base + "context_window", "128000"], out=io.StringIO()) == 0
+    assert pd(["--url", stack.url, "settings", "set", "models.profiles.0.compact_at", "60"], out=io.StringIO()) == 0
+    [p] = [p for p in stack.settings.store.settings["models"]["profiles"] if p["name"] == "default"]
+    assert (p["context_window"], p["compact_at"]) == (128_000, 60)
+    assert pd(["--url", stack.url, "settings", "set", "models.profiles.nope.compact_at", "60"], out=io.StringIO()) == 2
+    assert pd(["--url", stack.url, "settings", "set", base + "window", "1"], out=io.StringIO()) == 2
+    out = io.StringIO()
+    assert pd(["--url", stack.url, "settings", "set", base + "compact_at", "99"], out=out) == 1
+    assert "10 到 95" in out.getvalue()
+    assert stack.settings.store.settings["models"]["profiles"][0]["compact_at"] == 60
 
 
 def _grep_tree(root: Path, needle: bytes) -> list[str]:
