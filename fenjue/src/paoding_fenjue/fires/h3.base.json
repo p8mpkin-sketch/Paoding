@@ -1,6 +1,6 @@
 {
  "id": "h3.base",
- "ver": 4,
+ "ver": 5,
  "slot": "H3",
  "ports": [
   "M1:add_fact",
@@ -9,6 +9,7 @@
   "M1:plan",
   "M1:request_scope",
   "M1:review",
+  "M1:spawn",
   "M2",
   "M4"
  ],
@@ -21,6 +22,8 @@
    "show",
    "request_access",
    "plan",
+   "spawn",
+   "writeback",
    "ask_human",
    "deliver",
    "review"
@@ -30,8 +33,19 @@
    "jobs",
    "env",
    "plan",
-   "ask_human"
-  ]
+   "ask_human",
+   "spawn"
+  ],
+  "sub": {
+   "drop": [
+    "deliver",
+    "ask_human",
+    "spawn"
+   ],
+   "add": [
+    "writeback"
+   ]
+  }
  },
  "assets": [],
  "organ": {

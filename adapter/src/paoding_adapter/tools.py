@@ -28,6 +28,7 @@ import hashlib
 import json
 import secrets
 import threading
+import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -45,6 +46,7 @@ from paoding_graph.contract import (
     Obj,
     canonicalize,
     node_levels,
+    spawns,
     wall_used_ms,
 )
 
@@ -65,6 +67,7 @@ MANIFEST_CMD = (
     "--disable-pip-version-check 2>/dev/null; fi; "
     "echo '[系统包]'; dpkg-query -W -f '${Package}=${Version}\\n' 2>/dev/null | sort; true"
 )
+SPAWN_POLL_S = 2.0  # spawn 的 wait_s 多久看一次账（子任务结束是事件，读端在本进程里）
 SHOW_RANGE_TASK = 64 * 1024  # 任务级环境上的会话：回显 32 KB，按区间读放宽到 64 KB（17 §6.5）
 LATER_OPS = {"escalate_intent": "M1", "add_support": "完整版", "add_contradiction": "完整版"}
 FINAL_OUTCOMES = ("found", "nothing", "failed", "unsolved")
@@ -93,6 +96,10 @@ class Session:
     task_env: bool = False  # 用的是这道题的任务级环境（做完模型）：exec 的形状不同，另有 jobs、env、ask_human
     asked_wait: bool = False  # 提交过要等的求助（ask_human 的 wait=true）：会话运行器不再续接
     closing: bool = False  # 软线到了、这一轮是收尾（会话运行器置上）：交付闸放行部分完成与受阻（19 YH1）
+    # 子任务（体质修炼 011，17 §8.5）：主循环交给这个会话的那一项 {id, item, title, brief, usd_milli, wall_s?}。
+    # 有它时会话不交付、不求助、不再分，做完用 writeback 写回那一项；exec 缺省在 /workspace/sub/<项> 里跑
+    sub: dict[str, Any] | None = None
+    written: str | None = None  # 子任务写回时的状态（done | stuck）：会话运行器据此结束、释放租约
 
 
 class EnvPort(TaskEnvPort, Protocol):
@@ -154,6 +161,7 @@ class ToolHost:
         envs: EnvPort | None = None,
         situation: sit.Situation | None = None,
         wall_clock: Callable[[], int] | None = None,
+        on_reserve: Callable[[int], None] | None = None,
     ):
         """access：把本会话在跑的沙箱对齐到当前授权范围（会话运行器的 reconcile），request_access 批下来时调用。
         knowledge：查资料的端口；会话有 kb_search / kb_read 工具时才用。
@@ -162,7 +170,9 @@ class ToolHost:
         envs：任务级环境（做完模型的求解会话才有）；有它时 exec、jobs、env 转到这道题的那一个环境。
         situation：做完模型的求解会话开起时的处境（situation.py）。有它时工具返回多带三样：钱或时间用掉的越过
         50%、75%、90% 那一次（crossed），同一件事连续失败到 FAIL_STREAK 次的提醒（hint），人在这期间给的指导
-        （guidance，17 §9.4 补送达）；交付成功后另抓一份环境清单（environment）。wall_clock 与事件账同一把钟。"""
+        （guidance，17 §9.4 补送达）；交付成功后另抓一份环境清单（environment）。wall_clock 与事件账同一把钟。
+        on_reserve：这条租约的预留在账里变了（主循环分钱给子任务、子任务结束时没花完的回来，体质修炼 011）时，
+        把新的预留告诉代理（会话运行器给 EndpointProxy.resize）。"""
         self.s, self.graph, self.reader, self.blobs, self.executor = s, graph, reader, blobs, executor
         self.access, self.knowledge, self.analysis = access, knowledge, analysis
         self.approved_open = approved_open
@@ -180,9 +190,12 @@ class ToolHost:
         self._used: dict[str, float] = {}
         self._hints: set[str] = set()
         self._since_plan = 0  # 上一次更新计划以来的工具调用数（plan 工具的提醒，17 §9.2）
+        self.on_reserve = on_reserve
+        self._told: set[str] = set()  # 主循环已经被告知做完了的子任务（体质修炼 011）
         if situation is not None:
             self._used = self._usage()
             self._hints = {str(h["id"]) for h in self._open_hints()}  # 开起时已有的指导在任务包里，不再送一遍
+            self._told = {str(x["id"]) for x in self._spawns() if x["state"] in ("done", "failed")}  # 简报里有
 
     # ---------- 入口 ----------
 
@@ -214,6 +227,11 @@ class ToolHost:
 
     def _situated(self, name: str, args: Any, out: dict[str, Any]) -> dict[str, Any]:
         extra: dict[str, Any] = {}
+        self._sync_reserve()
+        if "spawn" in self.s.tools:  # 主循环：子任务做完（写回了或没写回就结束了）在下一次工具返回里说一次
+            done = self._finished_subtasks()
+            if done:
+                extra["subtasks_done"] = done
         lines = self._crossed()
         if lines:
             extra["crossed"] = lines
@@ -251,6 +269,10 @@ class ToolHost:
         if x.wall_cap_s > 0 and self.wall_clock is not None:
             x.wall_used_s = wall_used_ms(st, self.s.pid, self.wall_clock()) / 1000
             out["wall"] = x.wall_used_s / x.wall_cap_s
+            issued = st["leases"][self.s.lease_id].get("issued_ts")
+            if x.sub_wall_s and isinstance(issued, int):  # 给了时限的子任务：取它自己的与任务的高的那个
+                x.sub_used_s = max(0.0, (self.wall_clock() - issued) / 1000)
+                out["wall"] = max(out["wall"], x.sub_used_s / x.sub_wall_s)
         return out
 
     def _crossed(self) -> list[str]:
@@ -261,11 +283,7 @@ class ToolHost:
         for axis, frac in now.items():
             marks = sit.crossed(self._used.get(axis, 0.0), frac)
             if marks:  # 一次越过几条只说最高的那条
-                left = (
-                    sit.money(x.reserve - x.lease_spent)
-                    if axis == "usd"
-                    else sit.duration(x.wall_cap_s - x.wall_used_s)
-                )
+                left = sit.money(x.reserve - x.lease_spent) if axis == "usd" else sit.duration(x.wall_left_s())
                 line = sit.used_line(axis, marks[-1], left)
                 counts = sit.plan_counts(self.reader.state["problems"][self.s.pid]) if "plan" in self.s.tools else {}
                 if axis == "wall" and counts:  # 截止感知（19 YH7）：时间越线时顺带说计划还剩几项、每项能分到多少
@@ -299,7 +317,7 @@ class ToolHost:
         if "usd" in used:
             left.append(f"这次会话的预留还剩 {sit.money(x.reserve - x.lease_spent)}")
         if "wall" in used:
-            left.append(f"任务时限还剩 {sit.duration(x.wall_cap_s - x.wall_used_s)}")
+            left.append(f"任务时限还剩 {sit.duration(x.wall_left_s())}")
         word = "部分完成" if outcome == "partial" else "受阻"
         return _err(
             "not_final",
@@ -368,7 +386,7 @@ class ToolHost:
             f"exec:{self.s.lease_id}:{self._nonce}:{self._n}",
             wait_s=wait,
             background=background,
-            cwd=a.text("cwd", "/workspace"),
+            cwd=a.text("cwd", self._cwd()),
         )
         out: dict[str, Any] = {
             "artifact": r.artifact,
@@ -508,6 +526,186 @@ class ToolHost:
             }
             for x in rows
         ]
+
+    # ---------- spawn 与 writeback（做完模型的子任务，17 §8.5；体质修炼 011） ----------
+
+    def _cwd(self) -> str:
+        """exec 缺省在哪里跑：子任务在它自己的目录，别的会话在 /workspace。"""
+        return f"/workspace/sub/{self.s.sub['item']}" if self.s.sub is not None else "/workspace"
+
+    def _spawns(self) -> list[dict[str, Any]]:
+        return spawns(self.reader.state, self.s.pid)
+
+    def _subtask_rows(self) -> list[dict[str, Any]]:
+        """给主循环看的子任务清单：编号、哪一项、状态、分到的钱与已花的；写回过的带那一项此刻的状态与那一句话。"""
+        plan = {int(x["id"]): x for x in self.reader.state["problems"][self.s.pid].get("plan") or []}
+        out = []
+        for x in self._spawns():
+            row: dict[str, Any] = {
+                "subtask": x["id"],
+                "item": x["item"],
+                "state": x["state"],
+                "usd": sit.money(x["usd_milli"]),
+            }
+            if "spent_usd_milli" in x:
+                row["spent"] = sit.money(int(x["spent_usd_milli"]))
+            it = plan.get(int(x["item"]))
+            if it is not None and x["state"] in ("done", "failed"):
+                row["plan_state"] = it["state"]
+                if it["note"]:
+                    row["note"] = it["note"]
+                if it["refs"]:
+                    row["refs"] = list(it["refs"])
+            out.append(row)
+        return out
+
+    def _finished_subtasks(self) -> list[dict[str, Any]]:
+        """主循环还没被告知的、已经结束的子任务（写回了 done，或没写回就结束了 failed）。"""
+        rows = [r for r in self._subtask_rows() if r["state"] in ("done", "failed") and r["subtask"] not in self._told]
+        self._told.update(r["subtask"] for r in rows)
+        for r in rows:
+            r["detail"] = (
+                f"第 {r['item']} 项的子任务写回了"
+                if r["state"] == "done"
+                else f"第 {r['item']} 项的子任务没写回就结束了（出错、到时或被停）：看计划里那一项，决定要不要再交一次"
+            )
+        return rows
+
+    def _sync_reserve(self) -> None:
+        """这条租约的预留在账里变了（分出给子任务、子任务没花完的回来）：处境与代理跟着换。"""
+        x = self.situation
+        if x is None:
+            return
+        lease = self.reader.state["leases"].get(self.s.lease_id)
+        if lease is None:
+            return
+        now = int(lease["reserve"].get("usd_milli", x.reserve))
+        if now != x.reserve:
+            x.reserve = now
+            if self.on_reserve is not None:
+                self.on_reserve(now)
+
+    def _subtasks_busy(self) -> dict[str, Any] | None:
+        """交付闸的一条（体质修炼 011）：主循环有子任务还没写回（等着派或在做）、又没到收尾，交付先不收。
+        到收尾（软线到了、人叫停了）就收：在做的子任务随之被叫收尾写回、宽限期后终止。"""
+        if "spawn" not in self.s.tools or self.s.closing:
+            return None
+        busy = [x for x in self._spawns() if x["state"] in ("pending", "running")]
+        if not busy:
+            return None
+        p = self.reader.state["problems"][self.s.pid]
+        start = max([int(p["opened_seq"]), *(int(u["seq"]) for u in p.get("follow_ups") or [])])
+        h = p.get("halted")
+        if h is not None and int(h["seq"]) > start:
+            return None
+        names = "、".join(f"{x['id']}（第 {x['item']} 项）" for x in busy)
+        return _err(
+            "not_final",
+            f"还没交出去：子任务 {names}还没写回。用 spawn 带 wait_s 等它们写回（做完会在工具返回里告诉你），"
+            "把它们的结果并进答案再交；钱或时间到收尾线时可以直接交，在做的子任务会被叫停。",
+        )
+
+    def _spawn(self, a: Obj) -> dict[str, Any]:
+        """子任务：带 item、brief、usd（可选 minutes）就把计划里那一项交给一个子任务；只带 wait_s 就等到有子任务
+        结束或到时；什么都不带就是看子任务清单。分出去的钱当场从这次会话的预留里扣下，代理同步。"""
+        keys = set(a.keys())
+        if not keys or keys == {"wait_s"}:
+            if keys:
+                return self._wait_subtasks(a.integer("wait_s"))
+            return {"ok": True, "subtasks": self._subtask_rows()}
+        extra = keys - {"item", "brief", "usd", "minutes"}
+        if extra or not {"item", "brief", "usd"} <= keys:
+            raise BadBody(
+                "spawn 交一项要 item、brief、usd（美元），可选 minutes；等子任务只给 wait_s；看清单什么都不给"
+            )
+        usd, minutes = a.get("usd"), a.get("minutes")
+        if isinstance(usd, bool) or not isinstance(usd, (int, float)) or usd <= 0:
+            raise BadBody("usd 是正数（美元）")
+        if minutes is not None and (isinstance(minutes, bool) or not isinstance(minutes, (int, float)) or minutes <= 0):
+            raise BadBody("minutes 是正数（分钟）")
+        body: dict[str, Any] = {"item": a.get("item"), "brief": a.text("brief"), "usd_milli": round(float(usd) * 1000)}
+        if minutes is not None:
+            body["wall_s"] = round(float(minutes) * 60)
+        body, masked = _mask_deep(body, self.s.secrets)  # 交代进事件账、人从进度板上看：凭据不进
+        out = self.graph.submit(
+            self.s.token,
+            self.s.pid,
+            f"spawn:{self.s.lease_id}:{self._nonce}:{self._n}",
+            [{"op": "spawn", "body": body}],
+        )
+        r = out["results"][0]
+        if not r.get("ok"):
+            return _err(r.get("code", "schema_error"), r.get("detail", ""))
+        self._sync_reserve()
+        x = self.situation
+        res: dict[str, Any] = {
+            "ok": True,
+            "subtask": r["id"],
+            "detail": (
+                f"第 {body['item']} 项交给子任务 {r['id']} 了：有空位就开始做，做完写回那一项，下一次工具返回里告诉你。"
+                "接着做别的项，别重复它的活。"
+            ),
+            "subtasks": self._subtask_rows(),
+        }
+        if x is not None:
+            res["left"] = (
+                f"这次会话的预留还剩 {sit.money(x.reserve - sit.lease_spent(self.reader.state, self.s.lease_id))}"
+            )
+        if masked:
+            res["masked"] = "交代里有原话里的凭据，已遮盖后再记；子任务从题目简报里看得到原话"
+        return res
+
+    def _wait_subtasks(self, wait_s: int) -> dict[str, Any]:
+        """等到有子任务结束（写回或没写回就结束），或者到时。等的时候不算停滞（工具在途）。"""
+        if not 1 <= wait_s <= WAIT_MAX_S:
+            raise BadBody(f"wait_s 取 1 到 {WAIT_MAX_S} 秒")
+        if not any(x["state"] in ("pending", "running") for x in self._spawns()):
+            return {"ok": True, "subtasks": self._subtask_rows(), "detail": "没有在做或等着派的子任务"}
+        clock = time.monotonic
+        until = clock() + wait_s
+        while clock() < until:
+            if any(x["state"] in ("done", "failed") and x["id"] not in self._told for x in self._spawns()):
+                break
+            time.sleep(min(SPAWN_POLL_S, max(0.0, until - clock())))
+        res: dict[str, Any] = {"ok": True, "subtasks": self._subtask_rows()}
+        done = self._finished_subtasks()
+        if done:
+            res["subtasks_done"] = done
+        else:
+            res["detail"] = f"等了 {wait_s} 秒，还没有子任务结束"
+        return res
+
+    def _writeback(self, a: Obj) -> dict[str, Any]:
+        """子任务写回交给它的那一项：state（done 做出来了、stuck 做不下去）、note 一句话、refs 留档编号。
+        内核只收它那一项（体质修炼 011-3）。写回了这个子任务就结束了。"""
+        sub = self.s.sub
+        if sub is None:
+            return _err("forbidden_op", "writeback 只给子任务用")
+        extra = a.keys() - {"state", "note", "refs"}
+        if extra or "state" not in a or "note" not in a:
+            raise BadBody("writeback 要 state（done 或 stuck）与 note（一句话），可选 refs")
+        state = a.get("state")
+        if state not in ("done", "stuck"):
+            raise BadBody("state 取 done（做出来了）或 stuck（做不下去）")
+        item: dict[str, Any] = {"id": sub["item"], "state": state, "note": a.text("note")}
+        if "refs" in a:
+            item["refs"] = a.get("refs")
+        body, masked = _mask_deep({"items": [item]}, self.s.secrets)
+        out = self.graph.submit(
+            self.s.token,
+            self.s.pid,
+            f"writeback:{self.s.lease_id}:{self._nonce}:{self._n}",
+            [{"op": "plan", "body": body}],
+        )
+        r = out["results"][0]
+        if not r.get("ok"):
+            return _err(r.get("code", "schema_error"), r.get("detail", ""))
+        self.s.written = str(state)
+        self.s.submitted = True
+        res: dict[str, Any] = {"ok": True, "detail": "写回了。主循环会在下一次工具返回里看到；本会话可以结束了。"}
+        if masked:
+            res["masked"] = "写回里有原话里的凭据，已遮盖"
+        return res
 
     # ---------- request_access（运行时扩权，docs/design/runtime-grants/ §6） ----------
 
@@ -674,7 +872,7 @@ class ToolHost:
         extra = a.keys() - allowed
         if extra:
             raise BadBody(f"deliver 只收 {sorted(allowed)}，多了 {sorted(extra)}")
-        early = self._not_final_yet(a.get("outcome"))
+        early = self._subtasks_busy() or self._not_final_yet(a.get("outcome"))
         if early is not None:
             return early
         products = tunshi.gate(self, a.get("artifacts")) if a.get("artifacts") is not None else []
@@ -1108,6 +1306,8 @@ class ToolHost:
         "env": _env,
         "ask_human": _ask_human,
         "plan": _plan,
+        "spawn": _spawn,
+        "writeback": _writeback,
         "kb_search": _kb_search,
         "kb_read": _kb_read,
         "intake": tunshi.intake,
@@ -1403,6 +1603,39 @@ _TASK_TOOLS: dict[str, dict[str, Any]] = {
                         },
                     },
                 }
+            },
+        },
+    },
+    "spawn": {
+        "description": "子任务：把计划里的一项交给一个子任务，各自的上下文、各自的钱，同时做。"
+        "交一项给 item（计划里的编号）、brief（一段交代：这一项要做到什么、已经知道什么、"
+        "交给外部判定前怎么在本地核对）、usd（分给它多少美元，从这次会话的预留里扣，没花完的做完后回来），"
+        "可选 minutes（给它多少分钟，到 90% 叫它收尾写回）。子任务做完把结果写回那一项（状态、一句话、留档编号），"
+        "下一次工具返回里告诉你。只带 wait_s 就等到有子任务结束或到时；什么都不带就是看清单。"
+        "子任务不交付；同一项同时只交给一个；有子任务还没写回时先不能交付（到收尾线除外）。",
+        "inputSchema": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "item": {"type": "integer", "description": "计划里的编号"},
+                "brief": {"type": "string", "description": "交代，至多 600 字"},
+                "usd": {"type": "number", "description": "分给它的钱（美元）"},
+                "minutes": {"type": "number", "description": "给它的时间（分钟）；不给就跟任务的时限走"},
+                "wait_s": {"type": "integer", "description": "等到有子任务结束，至多这么多秒"},
+            },
+        },
+    },
+    "writeback": {
+        "description": "写回交给你的那一项（你是子任务）：state 取 done（做出来了）或 stuck（做不下去），"
+        "note 一句话写结论或卡在哪（至多 200 字），refs 写支撑它的留档编号。写回了这个子任务就结束；主循环会看到。",
+        "inputSchema": {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["state", "note"],
+            "properties": {
+                "state": {"enum": ["done", "stuck"]},
+                "note": {"type": "string"},
+                "refs": {"type": "array", "items": {"type": "string"}},
             },
         },
     },

@@ -212,6 +212,14 @@ class EndpointProxy:
                 token, lease_id, pid, reserve_usd_milli, upstream=upstream, key_slot=key_slot, format=fmt
             )
 
+    def resize(self, token: str, reserve_usd_milli: int) -> None:
+        """在途任务的预留变了（做完模型的主循环把钱分给子任务、子任务结束时没花完的回来，体质修炼 011）：
+        之后的请求按新的预留放行。已经撤销的、不认识的不动。"""
+        with self._lock:
+            t = self._tasks.get(token)
+            if t is not None and not t.revoked:
+                t.reserve_usd_milli = int(reserve_usd_milli)
+
     def revoke(self, token: str) -> None:
         with self._lock:
             if token in self._tasks:

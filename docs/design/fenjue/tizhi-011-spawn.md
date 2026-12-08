@@ -17,8 +17,9 @@
 | 011-3 | T4 | 子任务能提交的：`plan` 只改交给它的那一项（`state`、`note`、`refs`），不加项、不改标题；`deliver`、`ask`、`spawn` 一律拒（`forbidden_op`）。其余（登记留档、申请访问、用量、续租与释放）照求解席位原样 | `reducer/plan.py`、`reducer/deliver.py`、`reducer/ask.py`、`reducer/spawn.py` | 17 §8.5：子任务不能交付，做完把结果写回计划项；只有主循环能交付 | 收紧（对子任务） |
 | 011-4 | T4 | 状态视图：开放道题的 `goal` 里给 `spawns`（分过才给），每一项带派生的状态（`pending` 等着派、`running` 在做、`done` 写回了、`failed` 没写回就结束了、`dropped` 没派出去这一轮就过去了）、领到的租约与它记下的花费。交代标“叙述”语域。线格式加 `Spawn` | `graph/…/views.py`、`wire_schema.py`（`web/src/api/types.ts` 随之重新生成）、`contract.py`（`spawns`，适配层读） | 进度板要看得出哪一项交给了子任务、它在做还是做完了 | 增 |
 | 011-5 | T3 | 哮天犬：给了时限的子任务，从领租约起用到 90% 叫它收尾写回、到点终止（原因 `wall_s`）；这一轮交付之后，在途的子任务同叫停一样：先叫收尾写回，`HALT_GRACE_S` 之后仍在就终止（原因 `delivered`）。子任务的金额软线与硬顶照每条租约原样（预留的 90% 叫收尾、到预留终止）；题的墙钟到 90% 时照旧叫全部求解会话收尾 | `watchdog/…/dog.py`（`_subtasks`、`_soft`） | 先广后深（YH5）要给子任务一段短时限；交付之后子任务再做下去没有用处 | 增 |
+| 011-6 | T3 | 端点代理：在途任务令牌的预留可以改（`EndpointProxy.resize`）。主循环分出钱、子任务结束时没花完的回来，账里那条租约的预留变了，适配层在下一次工具调用时把新的值告诉代理，之后的请求按它放行。已撤销的、不认识的令牌不动 | `adapter/…/proxy.py`（`resize`） | 代理按预留放行（到预留即拒）：不跟着改，主循环分出钱之后仍能花到旧的预留，题里占着的总数就虚了；钱回来之后又会早早被拒 | 增 |
 
-不在本表里的：司南按子任务的份额领租约、适配层的 `spawn` 与写回工具、子任务会话（自己的工作目录、提示词、收尾轮写回）、主循环在工具返回里收到“子任务做完了”的通知、交付闸在子任务在做时的说法、网页上的子任务标记，都在后面几份（被量与功法），不碰体质。
+不在本表里的：司南按子任务的份额领租约、适配层的 `spawn` 与写回工具、子任务会话（自己的工作目录、提示词、收尾轮写回）、主循环在工具返回里收到“子任务做完了”的通知、交付闸在子任务在做时的说法、网页上的子任务标记，都在后面几份（被量与功法），不碰体质。011-6 随适配层那一份一起提（它是那一份里唯一碰体质的一处）。
 
 ## 二、体质修炼的三问（01 §7 第 2 条）
 
@@ -49,6 +50,7 @@
 | 011-4 | 没分过不给；给了带派生状态、领到的租约、花费，交代标“叙述”；合线格式 | `test_status_view_lists_spawns_and_matches_the_wire_schema` |
 | 011-4 | 回放到中间的序号看到那时的子任务与主循环的预留 | `test_history_replays_to_the_same_state` |
 | 011-4 | 契约给适配层的子任务清单：派生状态、领到的租约、花费 | `test_the_contract_lists_spawns_for_the_adapter` |
+| 011-6 | 改预留只动在途的令牌；撤销的、不认识的不动；适配层分出钱后代理的预留跟着减、子任务的钱回来后跟着加 | `adapter/tests/test_subtask_session.py`：`test_the_proxy_reserve_follows_the_lease`、`test_the_main_loop_hands_an_item_to_a_subtask_and_cannot_deliver_before_it_writes_back`、`test_the_main_loop_hears_once_when_a_subtask_writes_back_and_the_money_comes_back` |
 | 011-5 | 给了时限的子任务 90% 叫收尾、到点终止，主循环不受影响；没给时限的跟题的墙钟走；交付后先叫收尾、宽限期后终止 | `watchdog/tests/test_exec_model_dog.py`：`test_a_subtask_with_a_time_box_is_told_to_wrap_up_and_then_stopped`、`test_a_subtask_without_a_time_box_follows_the_task_wall`、`test_after_delivery_subtasks_are_told_to_wrap_up_and_stopped_after_the_grace` |
 | 权能矩阵 | 求解席位多一格 `spawn`，与 `_who` 逐格一致；每种事件都有提交者 | `tests/fenjue/test_tables.py`（不改，照旧过） |
 | 护栏 | 坏提议体只得拒绝码，不抛内核异常（`spawn` 加进样本） | `graph/tests/test_malformed.py` |
@@ -56,7 +58,7 @@
 
 ## 四、体质改动行数
 
-加 305 行、减 4 行：
+内核那一份加 305 行、减 4 行；适配层那一份的 011-6 加 8 行：
 
 | 文件 | 改动 |
 | --- | --- |
@@ -72,6 +74,7 @@
 | `graph/src/paoding_graph/wire_schema.py` | +27：`Spawn`、`goal.spawns` |
 | `watchdog/src/paoding_watchdog/dog.py` | +31：`_subtasks`、`_soft` |
 | `fenjue/src/paoding_fenjue/tables.py` | +1 −1：求解席位多 `spawn` |
+| `adapter/src/paoding_adapter/proxy.py` | +8：`resize`（011-6，适配层那一份） |
 
 ## 五、裁决
 
@@ -84,4 +87,5 @@
 - **子任务不求助。** 缺人才能给的东西时，子任务把那一项标“卡住”并写清缺什么、结束；主循环收到通知后决定要不要 `ask`。人面对的求助只有一个来源，进度板上也只有一处要人回答。
 - **交付之后子任务同叫停一样收。** 交付是这一轮的终点；子任务先得到一次写回的机会（进度板上那一项有结论），宽限期后终止。还没领租约的直接作罢。
 - **主循环的状态只看主循环。** 子任务在做时主循环可以换届（出错、续不上），`/work` 照常再派主循环；子任务出错不让任务显示成“正在重试”。
+- **代理的预留跟着账走，由适配层在每次工具调用时同步。** 另一种做法是代理自己订阅事件账里的预留变化；代理今天只读启动时给的预留、不读账，为一处变化加一条读账的路不值得。分出时在 `spawn` 那次工具调用里当场同步；归还要等主循环的下一次工具调用，之间按较小的旧预留放行，只会偏紧、不会多放。
 - **同一项一次一个、一题至多 8 个没做完的。** 并发的上限仍是司南的 `max_sessions`（缺省 3，含主循环与复核）；8 是账里的护栏，挡住一次把几十项全交出去、钱被份额锁死。

@@ -891,7 +891,7 @@
    "key": "ruwei:C1:r1:design:1",
    "role": "main",
    "tier": "heavy",
-   "input_sha256": "cf2156a5a5502d04904730efd10da559a507e29ae3f16796dea099b73e45d651",
+   "input_sha256": "07fca18576423e995be16e7868e14527e44cdb30bd1d2ffaa37e3b12c794ca60",
    "output": {
     "arms": {
      "B": "当前配置原样（h1.solo@2、h7.result@1）",
@@ -1021,7 +1021,7 @@
    "key": "ruwei:C1:r1:place:1",
    "role": "placer",
    "tier": "mid",
-   "input_sha256": "8030dd1cb5c64b0d241762849e32d48bde6fa9503aea0377996b4525d9c86a6d",
+   "input_sha256": "55cec1f84f1ad057b68cdcce388d6ed524781c37ac9780327af50859e6169340",
    "output": {
     "atoms": [
      {

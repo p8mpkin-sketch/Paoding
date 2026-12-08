@@ -83,10 +83,18 @@ class Situation:
     plan_tool: bool = False  # 有没有 plan 工具（h3.base@4 起）：有就说“计划”，没有（开在旧功法下的题）照旧说 PLAN.md
     plan_open: int | None = None  # 计划里没完成的项数（列过计划才有，19 YH7）
     plan_stuck: int = 0  # 其中卡住的
+    # 子任务（体质修炼 011，17 §8.5）：主循环交给这个会话的那一项。没有即主循环
+    sub_item: int | None = None
+    sub_title: str = ""
+    sub_wall_s: int | None = None  # 主循环给的时限（秒，从领租约起算）；没给就跟任务的时限走
+    sub_used_s: float = 0.0  # 从领租约起用掉的（秒）
+    spawn_tool: bool = False  # 主循环有没有 spawn（h3.base@5 起）：有就在处境里说一句怎么分
 
     # ---------- 渲染 ----------
 
     def lines(self) -> list[str]:
+        if self.sub_item is not None:
+            return self._sub_lines() + self._env_lines()
         soft = round(self.soft_line * 100)
         left = self.usd_cap - self.usd_spent
         out = [
@@ -106,16 +114,60 @@ class Situation:
         )
         if self.plan_open is not None:
             out.append(f"- 计划：{plan_pace(self.plan_open, self.plan_stuck, self.time_to_close_s())}")
+        if self.spawn_tool:
+            out.append(
+                "- 子任务：计划里互相独立的项可以用 spawn 交给子任务，各自的上下文、各自的钱（从这次会话的预留里分），"
+                "同时做。子任务做完会把结果写回那一项，下一次工具返回里告诉你；只有你能交付。"
+            )
         out.append(
             "- 交付：做完了就交（answered）。部分完成（partial）与受阻（blocked）要等钱或时间用到 "
             f"{soft}%、系统叫你收尾之后才收，在那之前交会被退回，接着做；缺人给的东西先用 ask_human，"
             "人答复说给不了之后，受阻可以当场交。"
+            + (
+                "有子任务还没写回时，到收尾线之前哪一种都先不收：用 spawn 的 wait_s 等它们写回。"
+                if self.spawn_tool
+                else ""
+            )
         )
+        return out + self._env_lines()
+
+    def _sub_lines(self) -> list[str]:
+        """子任务的处境（体质修炼 011）：钱是主循环分给它的那一份，时间是给它的时限（没给就跟任务的时限走），
+        做完写回、不交付。"""
+        soft = round(self.soft_line * 100)
+        out = [
+            "- 轮数：没有上限。",
+            f"- 钱：主循环分给这个子任务 {money(self.reserve)}（就是这次会话的预留），"
+            f"用到 {soft}% 时系统会叫你收尾写回。整个任务还剩 {money(self.usd_cap - self.usd_spent)}。",
+        ]
+        task_left = duration(self.wall_cap_s - self.wall_used_s)
+        if self.sub_wall_s is not None:
+            out.append(
+                f"- 时间：给这个子任务 {duration(self.sub_wall_s)}，"
+                f"还剩 {duration(self.sub_wall_s - self.sub_used_s)}；"
+                f"到 {soft}% 时系统会叫你收尾写回。任务时限还剩 {task_left}。"
+            )
+        else:
+            out.append(f"- 时间：跟任务的时限走，任务时限还剩 {task_left}；到 {soft}% 时系统会叫你收尾写回。")
+        out.append(
+            "- 写回：做出来了用 writeback 把这一项标 done，写一句结论与留档编号；做不下去标 stuck，写清做到哪、"
+            "卡在哪、缺什么。你不交付、不求助、不再分子任务：主循环看你的写回决定下一步。"
+        )
+        return out
+
+    def _env_lines(self) -> list[str]:
+        out: list[str] = []
         halved = "（这台机器不够，按一半给的）" if self.halved else ""
         note = f"{self.base_note}；" if self.base_note else ""
+        shared = (
+            f"与主循环和别的子任务共用；你的工作目录是 /workspace/sub/{self.sub_item}（exec 缺省在这里跑），"
+            "别动别人的目录。"
+            if self.sub_item is not None
+            else ""
+        )
         out.append(
             "- 执行环境：一个任务一个，活到任务结束。换会话不换环境，/workspace 里的文件和装过的包都在。"
-            f"镜像 {self.image}（{note}全表用 env 看）。{self.cpu:g} 核，内存 {mem(self.mem_mb)}{halved}。"
+            f"{shared}镜像 {self.image}（{note}全表用 env 看）。{self.cpu:g} 核，内存 {mem(self.mem_mb)}{halved}。"
         )
         if self.system_packages:
             out.append(
@@ -143,10 +195,19 @@ class Situation:
         return out
 
     def time_to_close_s(self) -> float:
-        """离系统叫会话收尾还有多久：墙钟到收尾线，有外部时限的取两者早的那个。"""
+        """离系统叫会话收尾还有多久：墙钟到收尾线，有外部时限的取两者早的那个；给了时限的子任务再取它自己的。"""
         left = self.wall_cap_s * self.soft_line - self.wall_used_s
         if self.deadline_left_s is not None:
             left = min(left, self.deadline_left_s)
+        if self.sub_wall_s is not None:
+            left = min(left, self.sub_wall_s * self.soft_line - self.sub_used_s)
+        return max(0.0, left)
+
+    def wall_left_s(self) -> float:
+        """时间还剩多久（不含收尾保留）：给了时限的子任务取它自己的与任务的早的那个，别的取任务的。"""
+        left = self.wall_cap_s - self.wall_used_s
+        if self.sub_wall_s is not None:
+            left = min(left, self.sub_wall_s - self.sub_used_s)
         return max(0.0, left)
 
     def text(self) -> str:
@@ -161,10 +222,17 @@ class Situation:
     def continue_prompt(self, idle: int) -> str:
         """模型自己停下而没有交付、也没有求助时的续接词：你还没有交付，也没有说卡住；钱和时间还剩多少；接着做。
         idle：连续几次续接都是空转（一上来就停）；到 IDLE_ROUNDS 次换成三选一（提醒，不是限制）。"""
-        left = (
-            f"这次会话的钱还剩 {money(self.reserve - self.lease_spent)}，"
-            f"时间还剩 {duration(self.wall_cap_s - self.wall_used_s)}。"
-        )
+        left = f"这次会话的钱还剩 {money(self.reserve - self.lease_spent)}，时间还剩 {duration(self.wall_left_s())}。"
+        if self.sub_item is not None:  # 子任务（体质修炼 011）：做完写回，不交付、不求助
+            if idle >= IDLE_ROUNDS:
+                return (
+                    f"你已经连续 {idle} 次一接着就停下了。{left}三选一：接着做第 {self.sub_item} 项；"
+                    "做出来了就用 writeback 标 done；做不下去就用 writeback 标 stuck，写清卡在哪、缺什么。"
+                )
+            return (
+                f"你还没有写回第 {self.sub_item} 项。{left}接着做；做出来了或做不下去，都用 writeback 写回。"
+                "在等什么（后台任务、访问申请）就说在等什么，并去做别的。"
+            )
         if idle >= IDLE_ROUNDS:
             where = plan_word(self.plan_tool)
             return (

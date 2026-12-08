@@ -40,7 +40,7 @@ from paoding_executor.contract import (
     compile_spec,
 )
 from paoding_fenjue.contract import View, for_problem, params
-from paoding_graph.contract import Actor, BlobPort, GraphPort, GraphReader, TokenIssuer, wall_used_ms
+from paoding_graph.contract import Actor, BlobPort, GraphPort, GraphReader, TokenIssuer, spawns, wall_used_ms
 
 from . import activity as act
 from . import backend as be
@@ -290,9 +290,12 @@ class SessionRunner:
         # 功法取这道题开题时记下的那一版（FJ6）：散火、换火之后，在跑的题照旧按原版本跑完
         gf = for_problem(self.reader.state["problems"].get(pid))
         tenv = self._task_env(pid, role, gf)
+        sub = self._sub_of(pid, lease) if tenv else None  # 子任务（体质修炼 011）：主循环交给它的那一项
         if tenv:  # 做完模型：工作区按题，会话目录里的 workspace 指向它（模型容器与启动器照旧按会话目录认租约）
             sdir.mkdir(parents=True, exist_ok=True)
             self._task_ws(pid).mkdir(parents=True, exist_ok=True)
+            if sub is not None:  # 子任务在同一个工作区里有自己的目录：exec 缺省在这里跑
+                (self._task_ws(pid) / "sub" / str(sub["item"])).mkdir(parents=True, exist_ok=True)
             if not ws.is_symlink():
                 ws.symlink_to(self._task_ws(pid), target_is_directory=True)
         else:
@@ -303,13 +306,17 @@ class SessionRunner:
         shape = gf.form(role, pid)
         # 做完模型的形态（h1.solo@3 的 continuous）：提示词、原地续接、没有轮数上限。只在任务级环境上用
         cont = tenv and isinstance(shape.get("continuous"), dict)
-        shape = overlay(shape, cont)
+        shape = overlay(shape, cont, sub=sub is not None)
         tools: tuple[str, ...] = tuple(shape["tools"])
         if shape["relay"] and not tenv:  # 任务级环境：工作区本来就是这道题的那一个，不拷
             self._relay(pid, lease_id, ws, shape["relay"])
         face = gf.params("H3", "h3.base")
         if tenv:  # 后台任务、环境现状、求助：只有任务级环境上的做完模型会话有（h3.base@3）
             tools = (*tools, *(t for t in face.get("continuous", ()) if t not in tools))
+        if sub is not None:  # 子任务（h3.base@5 的 sub）：不交付、不求助、不再分，多一样写回
+            cut = face.get("sub") or {}
+            tools = tuple(t for t in tools if t not in cut.get("drop", ()))
+            tools += tuple(t for t in cut.get("add", ()) if t not in tools)
         driver: str | None = shape.get("driver")  # 固定流程的驱动程序代替 CLI（方案分析，焚决 13 §3）
         fixed = bool(shape.get("fixed_tools"))  # 工具面由形态写死：不追加申请工具与资料工具
         if not fixed and self.cfg.grants_runtime and self.cfg.grants_runtime():  # 运行时扩权开着才给申请工具
@@ -355,9 +362,10 @@ class SessionRunner:
         s = Session(pid, lease_id, role, token, ws, tools, sandbox_id if (boxed or tenv) else None)
         s.no_box = no_box
         s.task_env = tenv
+        s.sub = sub
         an = tunshi.Analysis(shape["ref"], self.cfg.analysis or (lambda _pid: {})) if driver else None
         max_turns = 0 if cont else int(shape.get("max_turns") or self.cfg.max_turns)  # 做完模型没有轮数上限
-        sit = self._situation(pid, lease, env_up, tools) if cont and env_up is not None else None
+        sit = self._situation(pid, lease, env_up, tools, sub) if cont and env_up is not None else None
         s.kb_cite = shape["kb_cite"]
         s.tool_order = tool_order(gf)
         s.secrets = creds.found(statement)  # 原话里的凭据：写进扩权申请与交付之前逐字遮盖（creds.py）
@@ -374,6 +382,7 @@ class SessionRunner:
             envs=self.cfg.task_envs if tenv else None,
             situation=sit,
             wall_clock=self.cfg.wall_clock,
+            on_reserve=lambda r: self.proxy.resize(task_token, r),
         )
         url = self.endpoint.mount(host)
         log = act.ActivityLog(sdir, s.secrets, lease_id)  # 实时活动（工作台轮询 activity()；原话里的凭据先遮盖）
@@ -419,6 +428,7 @@ class SessionRunner:
                 limits=limits,
                 continuous=bool(cont),
                 situation=sit,
+                sub=sub,
             )
             rec.package_ref = self._register(token, pid, f"package:{lease_id}", pkg.as_bytes(), MEDIA_TYPE)
             (sdir / "system.md").write_text(pkg.system, encoding="utf-8")
@@ -459,7 +469,8 @@ class SessionRunner:
             exit_status = self._round(plan, rec, pid, token)
             delivers = shape["ends_on"] == "deliver"
             reviews = shape["ends_on"] == "review"
-            if delivers and sit is not None:
+            writes = shape["ends_on"] == "writeback"  # 子任务（体质修炼 011）：写回那一项即结束
+            if (delivers or writes) and sit is not None:
                 exit_status = self._carry_on(plan, rec, pid, token, s, sit)
             elif delivers:
                 # 开放道的收尾轮（open-lane §3.3）：软线（预算或墙钟到 90%）→ 立即交付；没交付就结束 → 交付或留笔记接力
@@ -490,12 +501,16 @@ class SessionRunner:
                 # 过期、停机（组装根退出时收掉在途会话）与关题（并行的另一个会话已把题解掉）不是花超了：
                 # 记 failed，不记 budget_exhausted
                 outcome = "failed" if lv["killed"] in ("expired", "shutdown", "problem_closed") else "budget_exhausted"
+                if writes and lv["killed"] == "delivered":  # 这一轮已经交付，子任务被收：不是花超了
+                    outcome = "nothing"
             elif exit_status:
                 outcome = "failed"
             elif t and t.spent_usd_milli >= t.reserve_usd_milli:
                 exit_status, outcome = "killed(budget)", "budget_exhausted"
             elif delivers:  # 交付了即 done；没交付即 nothing，司南按接力上限再派下一个求解会话
                 outcome = "done" if s.delivered else "nothing"
+            elif writes:  # 子任务写回了即 done；没写回即 nothing，由主循环决定要不要再交一次
+                outcome = "done" if s.written else "nothing"
             elif reviews:  # 交回读数即 done；没交回即 nothing，这次交付不再复核（/work 不再派）
                 outcome = "done" if s.reviewed else "nothing"
             elif not s.submitted:
@@ -513,6 +528,7 @@ class SessionRunner:
                 "tool_calls": s.calls,
                 "final": s.final,
                 **({"delivered": s.delivered} if delivers else {}),
+                **({"subtask": sub["id"], "written": s.written} if writes and sub is not None else {}),
                 **({"reviewed": s.reviewed} if reviews else {}),
                 "package_ref": rec.package_ref,
                 "proxy": {"requests": t.requests if t else 0, "usd_milli": t.spent_usd_milli if t else 0},
@@ -824,8 +840,27 @@ class SessionRunner:
             LOG.info("会话 %s 的出站闸门已对齐：新增 %s，撤下 %s", lease_id, out.get("added"), out.get("removed"))
         return out
 
+    def _sub_of(self, pid: str, lease: Mapping[str, Any]) -> dict[str, Any] | None:
+        """带目标的求解租约（体质修炼 011）：主循环交给它的那一项 {id, item, title, brief, usd_milli, wall_s?}。
+        别的租约 None。"""
+        if lease["kind"] != "solve" or not lease.get("target"):
+            return None
+        st = self.reader.state
+        sp = next((x for x in spawns(st, pid) if x["id"] == lease["target"]), None)
+        if sp is None:
+            return None
+        plan = {int(x["id"]): x for x in st["problems"][pid].get("plan") or []}
+        title = str((plan.get(int(sp["item"])) or {}).get("title") or "")
+        keep = ("id", "item", "brief", "usd_milli", "wall_s")
+        return {**{k: sp[k] for k in keep if k in sp}, "title": title}
+
     def _situation(
-        self, pid: str, lease: Mapping[str, Any], env_up: tuple[ExecSpec, dict[str, Any]], tools: tuple[str, ...]
+        self,
+        pid: str,
+        lease: Mapping[str, Any],
+        env_up: tuple[ExecSpec, dict[str, Any]],
+        tools: tuple[str, ...],
+        sub: Mapping[str, Any] | None = None,
     ) -> Situation:
         """这个会话开起时的处境：每一项取自执行路径上实际读的那个值（17 §5.3，见 situation.py 的表）。"""
         st = self.reader.state
@@ -835,7 +870,8 @@ class SessionRunner:
         now = self.cfg.wall_clock()
         lim = info.get("limits") or spec.limits
         at = (p.get("deadline") or {}).get("at")
-        return Situation(
+        pc = plan_counts(p if "plan" in tools and sub is None else {})  # 子任务不看整份计划的节奏（19 YH7）
+        x = Situation(
             usd_cap=int(view["cap"].get("usd_milli", 0)),
             usd_spent=int(view["spent"].get("usd_milli", 0)),
             reserve=int((lease.get("reserve") or {}).get("usd_milli", 0)),
@@ -861,8 +897,16 @@ class SessionRunner:
             deadline_left_s=(int(at) - now) / 1000 if isinstance(at, int) else None,
             base_note=self.cfg.image_note(spec.image) if self.cfg.image_note else "",
             plan_tool="plan" in tools,
-            **plan_counts(p if "plan" in tools else {}),
+            plan_open=pc.get("plan_open"),
+            plan_stuck=pc.get("plan_stuck", 0),
+            spawn_tool="spawn" in tools,
         )
+        if sub is not None:  # 子任务（体质修炼 011）：钱是分给它的那一份（预留），时间是给它的时限
+            x.sub_item = int(sub["item"])
+            x.sub_title = str(sub.get("title") or "")
+            x.sub_wall_s = int(sub["wall_s"]) if sub.get("wall_s") else None
+            x.sub_used_s = max(0.0, (now - int(lease.get("issued_ts") or now)) / 1000)
+        return x
 
     def _carry_on(
         self, plan: be.LaunchPlan, rec: SessionRecord, pid: str, token: str, s: Session, sit: Situation
@@ -875,10 +919,10 @@ class SessionRunner:
         lv = self.live[plan.lease_id]
         status: str | None = None
         idle = stalls = reqs = 0  # 代理的任务凭据一个会话一张，请求从 0 数起：第一轮也要看它发没发过请求
-        while status is None and not lv["killed"] and not s.delivered and not s.asked_wait:
-            if lv["closing"]:  # 软线：一轮收尾交付，之后不再续
+        while status is None and not lv["killed"] and not s.delivered and not s.written and not s.asked_wait:
+            if lv["closing"]:  # 软线：一轮收尾交付（子任务：收尾写回），之后不再续
                 s.closing = True  # 交付闸放行部分完成与受阻（19 YH1）
-                plan.resume, plan.user_prompt = True, be.SOLVE_CLOSING_BUDGET
+                plan.resume, plan.user_prompt = True, be.SUB_CLOSING if s.sub is not None else be.SOLVE_CLOSING_BUDGET
                 return self._round(plan, rec, pid, token)
             if lv.pop("stalled", None) is not None:
                 stalls += 1
