@@ -247,9 +247,14 @@ class EndpointProxy:
             return 200, "ok", t, t.requests
 
     def turn(self, t: Task, **fields: Any) -> None:
-        """一次模型请求进运行流水（19 YH12 ②）。只有状态、耗时、用量与花费，不记请求与响应的内容。"""
-        if self.telemetry is not None:
+        """一次模型请求进运行流水（19 YH12 ②）。只有状态、耗时、用量与花费，不记请求与响应的内容。
+        流水出了什么错都不能拦这次请求的收尾（客户端在等最后一块）：记一行日志，照常往下走。"""
+        if self.telemetry is None:
+            return
+        try:
             self.telemetry.emit(t.pid, "turn", lease=t.lease_id, **fields)
+        except Exception:  # noqa: BLE001  见上
+            LOG.exception("运行流水：%s 第 %s 个请求没记成", t.lease_id, fields.get("n", "?"))
 
     def charge(self, t: Task, n: int, model: str, usage: dict[str, Any], estimated: bool = False) -> int:
         """n 取自 admit，做幂等键：同一请求重复上报只记一次。usage 是 normalize_usage 之后的形状。"""

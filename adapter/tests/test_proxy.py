@@ -275,3 +275,17 @@ def test_a_key_that_is_not_set_is_a_turn_with_a_reason(graph, upstream, tmp_path
         assert (row["status"], row["why"]) == (503, "key_not_set")
     finally:
         p.close()
+
+
+def test_a_broken_run_log_never_holds_up_the_response(proxy, graph, upstream, caplog):
+    """流水出错（这里让它抛）只记一行日志：模型请求照常收尾、照常计费。"""
+
+    class Broken:
+        def emit(self, *a, **k):
+            raise ValueError("坏了")
+
+    proxy.telemetry = Broken()
+    lid = lease_bootstrap(graph)
+    proxy.register_task("t", lid, "p1", 1000)
+    assert call(proxy, "t")[0] == 200 and proxy.task("t").spent_usd_milli == 5
+    assert any("运行流水" in r.getMessage() for r in caplog.records)
