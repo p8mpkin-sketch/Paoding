@@ -146,12 +146,15 @@ describe("输入框与确认卡", () => {
     expect(st.problem.scope.map((x) => x.resource)).toEqual(["workspace"]); // 开题零出站
   });
 
-  it("起草不可用：没选严格判定的题按原话直开开放道；选了执行模型时交回 raw，不再调起草模型（地图 Q38）", async () => {
+  it("起草不可用：按原话开开放道，但要人勾“按缺省开”才创建；选了执行模型时交回 raw，不再调起草模型（地图 Q38、体质修炼 012-2）", async () => {
     const raw = rec("raw").out;
     expect(raw.lane).toBe("open");
     expect(raw.draft).toBeNull();
+    expect(raw.needs_ack).toBe("defaults");
+    expect(raw.ops).toBeNull();
     expect(raw.notes.map((n) => n.code)).toEqual(["draft_unavailable"]);
     expect(raw.notes[0].text).toContain("按原话开题");
+    expect(raw.notes[0].text).toContain("按缺省开");
     const r = rig();
     const { container } = renderWith(r, <Kaiti />);
     fireEvent.click(await waitFor(() => { const b = container.querySelector<HTMLButtonElement>('button[data-field="run-model"]'); expect(b?.disabled).toBe(false); return b!; }));
@@ -159,11 +162,21 @@ describe("输入框与确认卡", () => {
     fireEvent.change(pick, { target: { value: "light" } });
     fireEvent.change(container.querySelector('[data-field="kaiti-text"]')!, { target: { value: rec("raw").text } });
     fireEvent.keyDown(container.querySelector('[data-field="kaiti-text"]')!, { key: "Enter" });
+    // 不再回车即开：卡片停在那里，创建按钮灰着，要先勾“按缺省开”
+    const tick = await waitFor(() => { const el = container.querySelector<HTMLInputElement>('[data-action="ack-defaults"]'); expect(el).not.toBeNull(); return el!; });
+    expect(tick.checked).toBe(false);
+    expect(container.querySelector<HTMLButtonElement>('[data-action="open-problem"]')!.disabled).toBe(true);
+    expect(r.fetch.calls.filter((c) => c.method === "POST" && c.url === "/v1/problems")).toHaveLength(0);
+    fireEvent.click(tick);
+    await waitFor(() => expect(container.querySelector<HTMLInputElement>('[data-action="ack-defaults"]')!.checked).toBe(true));
+    const go = await waitFor(() => { const b = container.querySelector<HTMLButtonElement>('[data-action="open-problem"]'); expect(b?.disabled).toBe(false); return b!; });
+    fireEvent.click(go);
     await waitFor(() => expect(window.location.pathname).toBe(`/p/${raw.pid}`));
     const vets = r.fetch.calls.filter((c) => c.url === "/v1/drafts").map((c) => JSON.parse(String(c.body)));
-    expect(vets).toHaveLength(2);
+    expect(vets).toHaveLength(3);
     expect(vets[1]).toMatchObject({ raw: true, overrides: { model: "light" } });
     expect(vets[1].draft).toBeUndefined();
+    expect(vets[2]).toMatchObject({ raw: true, overrides: { model: "light", ack_defaults: true } });
     const st = await r.api.status(raw.pid);
     expect(st.goal.accept).toBe("open");
     expect(st.goal.statement.value).toBe(rec("raw").text);

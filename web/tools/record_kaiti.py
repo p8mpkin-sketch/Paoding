@@ -160,6 +160,10 @@ def main() -> None:
     rw = out["drafts"]["raw"]["out"]  # type: ignore[index]
     raw_ov = off_m.draft_view({"text": RAW, "raw": True, "nonce": rw["nonce"], "overrides": pick})
     out["overrides"].append({"name": "raw", "overrides": pick, "out": raw_ov})  # type: ignore[attr-defined]
+    # 起草不可用的题人要勾“按缺省开”才给批次（体质修炼 012-2）：只勾这一项、与执行模型一起勾的各录一份
+    for ov in ({"ack_defaults": True}, {**pick, "ack_defaults": True}):
+        acked = off_m.draft_view({"text": RAW, "raw": True, "nonce": rw["nonce"], "overrides": ov})
+        out["overrides"].append({"name": "raw", "overrides": ov, "out": acked})  # type: ignore[attr-defined]
     ob = out["drafts"]["outbound"]["out"]  # type: ignore[index]
     ack = {"ack_command": True}
     base = {"text": CASES["outbound"], "draft": ob["draft"], "nonce": ob["nonce"], "model": ob["model"], "strict": True}
