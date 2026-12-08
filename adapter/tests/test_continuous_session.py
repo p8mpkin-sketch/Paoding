@@ -278,6 +278,28 @@ def test_an_ask_that_does_not_wait_is_carried_on(rig):
     assert rec.rounds == 2 and rec.release["outcome"] == "done"
 
 
+def test_an_unattended_task_refuses_a_waiting_ask_and_the_session_carries_on(tmp_path, upstream):  # noqa: F811
+    """无人值守（体质修炼 013，19 YH11）：处境里说没有人会答；要等的求助被内核拒掉，会话不结束，接着做到交付。"""
+    g, r = make(tmp_path, upstream, prefs={"unattended": True})
+    r.envs = HookEnvs(g, r.blobs)
+    r.cfg.task_envs = r.envs
+    r.cfg.wall_clock = lambda: g.state["now"]
+    try:
+        ask = {"question": "要哪个账号？", "needs": ["测试账号"], "wait": True}
+        r.script([{"tool": ASK, "input": ask}, ANSWER])
+        lease = lease_solve(g)
+        rec = r.run(lease)
+        assert rec.release["outcome"] == "done" and rec.rounds == 1
+        out = results(rec)[0]
+        assert out["ok"] is False and out["code"] == "forbidden_op" and "无人值守" in out["detail"]
+        assert not g.state["problems"]["p1"].get("asks")
+        text = system_md(r, lease)
+        assert "- 无人值守：这个任务没有人会答复求助" in text
+        assert "人答复说给不了之后" not in text and "没有人能给你缺的东西" in text
+    finally:
+        r.close()
+
+
 def test_the_soft_line_gets_one_closing_round_then_stops(rig):
     g, r = rig
     lease = lease_solve(g)

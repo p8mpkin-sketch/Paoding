@@ -960,6 +960,7 @@ class SessionRunner:
             plan_open=pc.get("plan_open"),
             plan_stuck=pc.get("plan_stuck", 0),
             spawn_tool="spawn" in tools,
+            unattended=(p.get("prefs") or {}).get("unattended") is True,
         )
         if sub is not None:  # 子任务（体质修炼 011）：钱是分给它的那一份（预留），时间是给它的时限
             x.sub_item = int(sub["item"])
