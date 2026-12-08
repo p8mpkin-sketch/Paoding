@@ -376,6 +376,7 @@ def test_the_overlay_adds_the_sub_layer_only_for_a_subtask(sub):
 # ------------------------------------------------------------ 先广后深（h2.sinan 的 broad_first，19 YH5；@5 起缺省开）
 
 BROAD = {"on": True, "pass_share": 0.35, "item_min_s": 300, "item_cap_s": 1800}
+BEFORE_F = "2b7ceed998240c73f09cc8fca240d52606ffc8a1a07f91e537cad5fe2080b330"
 
 
 @pytest.fixture
@@ -401,8 +402,9 @@ def test_broad_first_is_on_in_the_live_orchestration_and_read_from_the_pinned_ve
     assert current().params("H2", "h2.sinan")["broad_first"] == BROAD  # h2.sinan@5：缺省开
     assert broad_first_of(current(), "p1") == BROAD
     assert fire_at("h2.sinan@4")["params"]["broad_first"]["on"] is False  # 上一版关着，开在它下面的题照旧
-    old = [dg for dg in _archived_gongfas() if "h2.sinan@4" in (at(dg).g["fires"].get("H2") or [])]
-    assert old and broad_first_of(at(old[-1]), "p1") is None
+    before = at(BEFORE_F)  # 上一版主功法（h1.solo@8 + h2.sinan@4），存档只增不改
+    assert before is not None and before.g["fires"]["H2"] == ["h2.sinan@4"]
+    assert broad_first_of(before, "p1") is None
 
     class Pinned:
         def __init__(self, p):
@@ -416,14 +418,6 @@ def test_broad_first_is_on_in_the_live_orchestration_and_read_from_the_pinned_ve
     assert broad_first_of(Pinned({"broad_first": BROAD}), "p1") == BROAD
     assert broad_first_of(Pinned({}), "p1") is None  # 开在没有这一项的旧版本下
     assert broad_first_of(Pinned(None), "p1") is None  # H2 上不是 h2.sinan
-
-
-def _archived_gongfas() -> list[str]:
-    from pathlib import Path
-
-    import paoding_fenjue
-
-    return sorted(p.stem for p in (Path(paoding_fenjue.__file__).parent / "archive" / "gongfa").glob("*.json"))
 
 
 def test_first_pass_splits_the_time_to_close_and_the_unspent_reserve():
