@@ -254,7 +254,7 @@ class EndpointProxy:
         try:
             self.telemetry.emit(t.pid, "turn", lease=t.lease_id, **fields)
         except Exception:  # noqa: BLE001  见上
-            LOG.exception("运行流水：%s 第 %s 个请求没记成", t.lease_id, fields.get("n", "?"))
+            LOG.exception("运行流水：%s 第 %s 个请求没记成", t.lease_id, fields.get("req", "?"))
 
     def charge(self, t: Task, n: int, model: str, usage: dict[str, Any], estimated: bool = False) -> int:
         """n 取自 admit，做幂等键：同一请求重复上报只记一次。usage 是 normalize_usage 之后的形状。"""
@@ -341,7 +341,7 @@ class EndpointProxy:
                 key = proxy.keyring.get(slot)
                 if key is None:
                     LOG.warning("代理：%s %s → 503 key_not_set（槽 %s）", self.command, self.path, slot)
-                    proxy.turn(task, n=n, status=503, why="key_not_set", ms=_ms(t0))
+                    proxy.turn(task, req=n, status=503, why="key_not_set", ms=_ms(t0))
                     return self._reject(503, "key_not_set")
                 up = urllib.parse.urlsplit(task.upstream or proxy.cfg.upstream)
                 openai = task.format == "openai"
@@ -395,7 +395,7 @@ class EndpointProxy:
                         e,
                         proxy.tls_source,
                     )
-                    proxy.turn(task, n=n, status=502, why=f"upstream_error:{type(e).__name__}", ms=_ms(t0))
+                    proxy.turn(task, req=n, status=502, why=f"upstream_error:{type(e).__name__}", ms=_ms(t0))
                     return self._reject(502, f"upstream_error:{type(e).__name__}: {e}")
                 first_ms = _ms(t0)
                 LOG.info(
@@ -469,7 +469,7 @@ class EndpointProxy:
                         used = self._meter(task, n, body, resp, ctype, meter)
                     except Exception:  # noqa: BLE001  计量出错不能吞掉响应收尾，否则客户端一直等最后一块
                         LOG.exception("计量：%s 第 %d 个请求入账失败", task.lease_id, n)
-                    proxy.turn(task, n=n, status=resp.status, first_ms=first_ms, ms=_ms(t0), **used)
+                    proxy.turn(task, req=n, status=resp.status, first_ms=first_ms, ms=_ms(t0), **used)
                 if not client_gone:
                     try:
                         self.wfile.write(b"0\r\n\r\n")

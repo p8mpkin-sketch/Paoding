@@ -70,7 +70,7 @@ FIELDS: Mapping[str, frozenset[str]] = {
     "turn": frozenset(
         {
             "lease",
-            "n",
+            "req",
             "status",
             "why",
             "first_ms",
@@ -90,6 +90,9 @@ FIELDS: Mapping[str, frozenset[str]] = {
     # 同一 (题, 规则, key) 只报一次，全栈重启后从流水里认回来
     "alert": frozenset({"alert", "level", "key", "lease", "why"}),
 }
+# 每一行自己的三栏，种类的字段不许重名（重了会把行号盖掉）
+ROW = frozenset({"n", "ts", "kind"})
+assert not any(ROW & f for f in FIELDS.values()), "流水字段与行的 n、ts、kind 重名"
 SHORT = 80  # 字符串值的上限：代码、编号、名字用不到这么长
 STACK = "_stack"  # 不属于哪一道题的（后端不健康之类）记在这一份里
 _NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}")

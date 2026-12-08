@@ -247,10 +247,10 @@ def test_each_model_request_is_a_turn_line_with_usage_and_timing(proxy, graph, u
     assert call(proxy, "t", stream=stream)[0] == 429
     assert call(proxy, "nobody")[0] == 401
     ok, again, refused = tel.read("p1")["items"]
-    assert ok["kind"] == "turn" and ok["lease"] == lid and ok["status"] == 200 and ok["n"] == 1
+    assert ok["kind"] == "turn" and ok["lease"] == lid and ok["status"] == 200 and ok["req"] == 1
     assert (ok["in"], ok["out"], ok["cache_read"], ok["cache_write"], ok["usd_milli"]) == (1000, 200, 5000, 100, 5)
     assert ok["model"] == "claude-sonnet-5-5" and 0 <= ok["first_ms"] <= ok["ms"]
-    assert again["n"] == 2 and refused["status"] == 429 and refused["why"] == "task_reserve_exhausted"
+    assert again["req"] == 2 and refused["status"] == 429 and refused["why"] == "task_reserve_exhausted"
     assert "usd_milli" not in refused
     text = (tmp_path / "p1.jsonl").read_text()
     assert "messages" not in text and "content" not in text

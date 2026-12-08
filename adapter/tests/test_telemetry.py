@@ -107,3 +107,10 @@ def test_a_torn_last_line_does_not_spoil_the_rest(tmp_path):
     again.emit("p1", "dog", action="killed", lease="l_1", why="wall_s")
     assert [(x["n"], x["action"]) for x in again.read("p1")["items"]] == [(1, "soft"), (2, "killed")]
     assert json.loads((tmp_path / "p1.jsonl").read_text().splitlines()[0])["n"] == 1
+
+
+def test_no_field_shares_a_name_with_the_row_columns():
+    """种类的字段与行自己的 n、ts、kind 重名会把行号盖掉（代理的请求序号就差点这样）。"""
+    from paoding_adapter.telemetry import ROW
+
+    assert ROW == {"n", "ts", "kind"} and not any(ROW & f for f in FIELDS.values())
