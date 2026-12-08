@@ -171,6 +171,18 @@
     }
    }
   },
+  "orch.broad_first": {
+   "home": "H2",
+   "meaning": "先广后深：做完模型的主循环第一遍把没开始的子题各交给一个子任务，每项的时限与钱按份额均分（缺省关）",
+   "ports": [
+    "M4"
+   ],
+   "families": {
+    "first_pass": {
+     "broad_first": "obj"
+    }
+   }
+  },
   "tool.order": {
    "home": "H3",
    "meaning": "工具面的次序",
@@ -532,6 +544,11 @@
    "slot": "H2",
    "key": "backoff",
    "atom": "orch.backoff"
+  },
+  {
+   "slot": "H2",
+   "key": "broad_first",
+   "atom": "orch.broad_first"
   },
   {
    "slot": "H3",

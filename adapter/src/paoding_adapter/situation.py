@@ -89,6 +89,10 @@ class Situation:
     sub_wall_s: int | None = None  # 主循环给的时限（秒，从领租约起算）；没给就跟任务的时限走
     sub_used_s: float = 0.0  # 从领租约起用掉的（秒）
     spawn_tool: bool = False  # 主循环有没有 spawn（h3.base@5 起）：有就在处境里说一句怎么分
+    # 先广后深（h2.sinan@4 的 broad_first，19 YH5）：开着时是那几个参数（pass_share、item_min_s、item_cap_s），
+    # 关着（缺省）或开在旧功法下的题 None。只给主循环
+    broad_first: dict[str, Any] | None = None
+    plan_todo: int = 0  # 计划里没开始、也没交给子任务的项数（先广后深第一遍按它均分）
 
     # ---------- 渲染 ----------
 
@@ -119,6 +123,8 @@ class Situation:
                 "- 子任务：计划里互相独立的项可以用 spawn 交给子任务，各自的上下文、各自的钱（从这次会话的预留里分），"
                 "同时做。子任务做完会把结果写回那一项，下一次工具返回里告诉你；只有你能交付。"
             )
+        if self.spawn_tool and self.broad_first:
+            out.append(f"- 先广后深：{self.first_pass_line()}")
         out.append(
             "- 交付：做完了就交（answered）。部分完成（partial）与受阻（blocked）要等钱或时间用到 "
             f"{soft}%、系统叫你收尾之后才收，在那之前交会被退回，接着做；缺人给的东西先用 ask_human，"
@@ -193,6 +199,40 @@ class Situation:
             "要想很久的事，分几步想，中间写下来。"
         )
         return out
+
+    def first_pass(self, todo: int) -> tuple[int, int] | None:
+        """先广后深的第一遍（19 YH5）：todo 项每项给多少秒、多少毫美元。时间取离收尾的 pass_share 按项数均分，
+        夹在 [item_min_s, item_cap_s] 里、不超过离收尾的时间；钱取这次会话预留没花的 pass_share 按项数均分。
+        没开、没有要分的项，或者离收尾已经不到一分钟（内核要子任务的时限至少 60 秒）：None。"""
+        bf = self.broad_first
+        if not bf or todo <= 0:
+            return None
+        ttc = self.time_to_close_s()
+        share = float(bf["pass_share"])
+        secs = min(max(ttc * share / todo, float(bf["item_min_s"])), float(bf["item_cap_s"]), ttc)
+        if secs < 60:
+            return None
+        return int(secs), int(max(0, self.reserve - self.lease_spent) * share / todo)
+
+    def first_pass_line(self) -> str:
+        bf = self.broad_first or {}
+        pct = round(float(bf.get("pass_share", 0)) * 100)
+        rule = (
+            f"离收尾的时间取 {pct}% 按项数均分，每项至少 {duration(bf.get('item_min_s', 0))}、"
+            f"至多 {duration(bf.get('item_cap_s', 0))}；钱取这次会话预留没花的 {pct}% 按项数均分"
+        )
+        tail = (
+            "一遍走完，做出来的就完成了；没做出来的看它写回的做到哪，把剩下的时间与钱分给最有进展的，"
+            "卡住的先换路。spawn 不给 minutes 时，系统就按这一份给时限。"
+        )
+        fp = self.first_pass(self.plan_todo)
+        if fp is None:
+            return f"列好计划后先走一遍：每一项没开始的各交给一个子任务，给一段短时限（{rule}）。{tail}"
+        secs, usd = fp
+        return (
+            f"计划里还有 {self.plan_todo} 项没开始、也没交出去。先走一遍：每项交给一个子任务，"
+            f"各给约 {duration(secs)}、{money(usd)}（{rule}）。{tail}"
+        )
 
     def time_to_close_s(self) -> float:
         """离系统叫会话收尾还有多久：墙钟到收尾线，有外部时限的取两者早的那个；给了时限的子任务再取它自己的。"""
@@ -313,6 +353,11 @@ def plan_counts(problem: Mapping[str, Any]) -> dict[str, int]:
         "plan_open": sum(1 for x in rows if x["state"] != "done"),
         "plan_stuck": sum(1 for x in rows if x["state"] == "stuck"),
     }
+
+
+def todo_unhanded(problem: Mapping[str, Any], busy: set[int]) -> int:
+    """计划里没开始、也没交给子任务（等着派或在做）的项数：先广后深的第一遍按它均分（19 YH5）。"""
+    return sum(1 for x in problem.get("plan") or [] if x["state"] == "todo" and int(x["id"]) not in busy)
 
 
 def plan_pace(open_items: int, stuck: int, left_s: float) -> str:
