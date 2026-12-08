@@ -20,6 +20,8 @@
                                             在跑的题改钉到存档里更低的一版功法，下一次派工起生效（体质修炼 003）
     pd settings show                        pd settings set <键路径> <值>
       例：开放道只读白名单 pd settings set grants.readonly_allow '[{resource: net, pattern: "docs.python.org:443"}]'
+          模型档案按档案名写：pd settings set models.profiles.default.context_window 128000
+          快照里还没有的节（lanes、grants、budget、net）照服务端的缺省读法补建，只多写这一项
     pd keys show    pd keys set <槽>（从标准输入读密钥）    pd keys clear <槽> | --all
     pd connector list    pd connector tasks <平台>    pd connector import <平台> <任务号> [--yes]   从平台导入
 
@@ -34,6 +36,7 @@ settings、keys、connector 与 repin 走运行中的全栈的 HTTP（--url 或 
 from __future__ import annotations
 
 import argparse
+import copy
 import getpass
 import hashlib
 import json
@@ -556,32 +559,52 @@ def _remote(a) -> Remote:
     return Remote(a.url, _token(Path(a.home), a.token_file))
 
 
-# 可缺的叶子：快照里没有也能 set（设置存储在写入时校验形状）
+# 可缺的叶子：快照里没有也能 set（设置存储在写入时校验形状）。models.profiles.* 是任一个模型档案（按档案名或下标）
 OPTIONAL_LEAVES = frozenset(
     {
         "grants.readonly_allow",
         "grants.statement",
+        "grants.spans",
         "lanes.idle_close_days",
         "lanes.review",
         "lanes.exec_model",
         "models.routes.solve",
+        "models.profiles.*.format",
+        "models.profiles.*.context_window",
+        "models.profiles.*.compact_at",
         "net.packages",
     }
 )
-# 可缺的整节：快照里没有这一节时，set 它里面的键会连同这一节一起建
-OPTIONAL_SECTIONS = frozenset({"net"})
+# 可缺的整节：快照里没有这一节时，set 它里面的键会先把这一节按服务端缺这一节时的读法建出来（settings_hub 的
+# grants_of、budget_of 与 lanes 的“缺即开”），再写那一项——只多写了用户要的那一项，别的读法不变（19 YH9）
+SECTION_SEEDS: dict[str, dict] = {
+    "net": {},
+    "lanes": {"open": True},
+    "grants": {"runtime": False, "auto": {"practice": True}},
+    "budget": {"wall_mode": "elapsed", "life_s": 7 * 86400},
+}
 
 
 def _set_path(doc: dict, path: str, value: object) -> None:
     keys = path.split(".")
-    cur = doc
+    cur: object = doc
+    shape: list[str] = []  # 路径的形状：列表里的那一级记成 *，好查 OPTIONAL_LEAVES
     for i, k in enumerate(keys[:-1]):
-        if isinstance(cur, dict) and k not in cur and ".".join(keys[: i + 1]) in OPTIONAL_SECTIONS:
-            cur[k] = {}
+        if isinstance(cur, list):  # 模型档案这类列表：按 name 找，找不到再当下标
+            hit = [x for x in cur if isinstance(x, dict) and x.get("name") == k]
+            if not hit and k.isdigit() and int(k) < len(cur):
+                hit = [cur[int(k)]]
+            if len(hit) != 1:
+                raise KeyError(path)
+            cur, shape = hit[0], [*shape, "*"]
+            continue
+        if isinstance(cur, dict) and k not in cur and i == 0 and k in SECTION_SEEDS:
+            cur[k] = copy.deepcopy(SECTION_SEEDS[k])
         if not isinstance(cur, dict) or k not in cur:
             raise KeyError(path)
-        cur = cur[k]
-    if not isinstance(cur, dict) or (keys[-1] not in cur and path not in OPTIONAL_LEAVES):
+        cur, shape = cur[k], [*shape, k]
+    leaf = ".".join([*shape, keys[-1]])
+    if not isinstance(cur, dict) or (keys[-1] not in cur and leaf not in OPTIONAL_LEAVES):
         raise KeyError(path)
     cur[keys[-1]] = value
 
