@@ -102,7 +102,7 @@ describe("子任务的说法（纯函数）", () => {
     expect(lastSpawn(xs, 5)).toBeNull();
     expect(runningSpawns(xs).map((x) => x.item)).toEqual([1, 2]);
     expect(Object.keys(SPAWN_WORD).sort()).toEqual(["done", "dropped", "failed", "pending", "running"]);
-    expect([subEndWord("nothing"), subEndWord("budget_exhausted"), subEndWord("expired"), subEndWord("别的")]).toEqual(["没写回就结束", "分到的钱用完", "租约过期", "别的"]);
+    expect([subEndWord("nothing"), subEndWord("budget_exhausted"), subEndWord("expired"), subEndWord("别的")]).toEqual(["没写回就结束", "分到的钱用完", "超时", "别的"]);
     expect(timeBoxWord(undefined)).toBeNull();
     expect(timeBoxWord(45)).toBe("限时 45 秒");
     expect(timeBoxWord(600)).toBe("限时 10 分钟");

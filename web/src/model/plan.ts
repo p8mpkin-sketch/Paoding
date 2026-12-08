@@ -116,7 +116,7 @@ export const lastSpawn = (spawns: readonly Spawn[], item: number): Spawn | null 
 export const runningSpawns = (spawns: readonly Spawn[]) => spawns.filter((x) => x.state === "running").sort((a, b) => a.item - b.item);
 
 /** 子任务没写回时它那条租约的结局怎么说（租约结局取 reducer/lease.py 的 RELEASE_OUTCOMES 与过期）；不认识的原样给。 */
-const SUB_END_WORD: Record<string, string> = { failed: "出错结束", nothing: "没写回就结束", budget_exhausted: "分到的钱用完", expired: "租约过期" };
+const SUB_END_WORD: Record<string, string> = { failed: "出错结束", nothing: "没写回就结束", budget_exhausted: "分到的钱用完", expired: "超时" };
 export const subEndWord = (outcome: string) => SUB_END_WORD[outcome] ?? outcome;
 
 /** 给子任务的时限，人看的说法：“限时 12 分钟”；没给时限（跟题的时限走）为 null。 */
