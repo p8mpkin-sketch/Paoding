@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import json
 import random
 import string
@@ -20,6 +21,7 @@ from paoding_qicao.contract import (
     derivation_bytes,
     draft,
     extract,
+    override,
     parse_draft,
     placeholder_priors,
     render_card,
@@ -204,11 +206,64 @@ def test_a_dropped_field_keeps_the_rest_of_the_draft_and_says_so():
     assert row["budget.wall_s"]["value"] == 7200 and row["budget.wall_s"]["source"] == "span"
     assert row["budget.usd_milli"]["source"] == "prior" and "hard" in row["budget.usd_milli"]["note"]
     assert row["title"]["source"] == "model"
-    # 时长给错：说一次（不再另说“原文里有时长、起草没有指认”），时长回到先验
+    # 时长给错：说一次（不再另说“原文里有时长、起草没有指认”）。原文写明了“2 小时内做完”，
+    # 时长按原文取（体质修炼 012-1），那条说明改说按原文
     v = vet(e, None, parse_draft({**doc, "deadline": sid(e, "addr")}, e), INTAKE, on, PRIORS)
     codes = [n.code for n in v.notes]
     assert codes.count("draft_field_dropped") == 2 and "unclaimed_duration" not in codes
-    assert {r["field"]: r for r in v.derivation}["budget.wall_s"]["source"] == "prior"
+    assert "stated_duration" not in codes
+    row = {r["field"]: r for r in v.derivation}["budget.wall_s"]
+    assert row["source"] == "span" and row["value"] == 7200
+    said = next(n.text for n in v.notes if n.code == "draft_field_dropped" and n.field == "budget.wall_s")
+    assert "按原文写明的时限取" in said and "按缺省" not in said
+
+
+def _open_draft(e, tier):
+    return {"title": "t", "goal_sentence": [e.of("sentence")[0].id], "check": {"form": "none"}, "tier_guess": tier}
+
+
+def test_a_stated_limit_is_taken_as_written_whatever_tier_the_draft_guessed():
+    """体质修炼 012-1（19 YH8，N5）：题面写明是预算、时限的那一处，起草没有指认时按原文取；
+    起草这次猜难、那次猜易，预算一样。没写明的照旧按档位。"""
+    on = dataclasses.replace(SETTINGS, grants_runtime=True)
+    text = "调研三个框架的状态持久化，写一份对比。预算 3 美元，4 小时以内交。"
+    e = extract(text, INTAKE.labels)
+    got = []
+    for tier in ("easy", "hard"):
+        v = vet(e, None, parse_draft(_open_draft(e, tier), e), INTAKE, on, PRIORS)
+        row = {r["field"]: r for r in v.derivation}
+        codes = [n.code for n in v.notes]
+        assert v.lane == "open" and v.needs_ack is None
+        assert (
+            "stated_money" in codes
+            and "stated_duration" in codes
+            and not {"unclaimed_money", "unclaimed_duration"} & set(codes)
+        )
+        assert row["budget.usd_milli"]["source"] == row["budget.wall_s"]["source"] == "span"
+        assert "起草没有指认" in row["budget.usd_milli"]["note"]
+        got.append((v.input["budget"]["usd_milli"], v.input["budget"]["wall_s"]))
+    assert got == [(3000, 14400)] * 2
+
+
+def test_a_stated_limit_needs_a_limit_word_and_a_single_value():
+    """不是写明的上限不认：没有上限的说法（商品价格、换算的时长），或者有两处不同的值（不替人挑）。照旧按档位，
+    并说一句起草没有指认。同一个值说两遍算一处；超过单题硬顶照旧裁。"""
+    on = dataclasses.replace(SETTINGS, grants_runtime=True)
+
+    def run(text):
+        e = extract(text, INTAKE.labels)
+        v = vet(e, None, parse_draft(_open_draft(e, "medium"), e), INTAKE, on, PRIORS)
+        return v, {r["field"]: r for r in v.derivation}, [n.code for n in v.notes]
+
+    v, row, codes = run("把商品 3 美元的价格写进表里，再算一下 2 小时能处理多少单。")
+    assert row["budget.usd_milli"]["source"] == row["budget.wall_s"]["source"] == "prior"
+    assert "unclaimed_money" in codes and "unclaimed_duration" in codes and "stated_money" not in codes
+    v, row, codes = run("调研三个框架。预算 3 美元；如果不够，预算可以到 5 美元。")
+    assert row["budget.usd_milli"]["source"] == "prior" and "unclaimed_money" in codes
+    v, row, codes = run("调研三个框架。预算 3 美元。再说一遍，预算 3 美元。")
+    assert row["budget.usd_milli"]["source"] == "span" and v.input["budget"]["usd_milli"] == 3000
+    v, row, codes = run("调研三个框架。预算 500 美元。")
+    assert v.input["budget"]["usd_milli"] == SETTINGS.caps["open_usd_milli"] and "clipped_usd_milli" in codes
 
 
 def test_model_never_sees_answer():
@@ -385,11 +440,13 @@ RAW = (
 
 def test_without_a_draft_an_open_task_opens_on_the_raw_statement():
     """地图 Q38（D14）：起草不可用、未选严格判定时，用原话直开开放道：题面与目标是原话，题名取原话开头，
-    地址只当材料，金额与时长不认（默认预算），出处账里没有一行来自模型。"""
+    地址只当材料，金额与时长只认写明是预算、时限的那一处（体质修炼 012-1），出处账里没有一行来自模型。
+    人勾“按缺省开”之前不给批次（012-2）。"""
     e = extract(RAW, INTAKE.labels)
     v = vet(e, None, None, INTAKE, SETTINGS, PRIORS, draft_error="起草模型超时")
-    assert v.lane == "open" and v.statement == e.text
-    assert [n.code for n in v.notes] == ["draft_unavailable"] and "起草模型超时" in v.notes[0].text
+    assert v.lane == "open" and v.statement == e.text and v.needs_ack == "defaults"
+    assert [n.code for n in v.notes] == ["draft_unavailable", "stated_money"] and "起草模型超时" in v.notes[0].text
+    assert "按缺省开" in v.notes[0].text and "起草不可用" in v.notes[1].text
     g = v.input["goal"]
     assert g["accept"] == "open" and "self_checks" not in g
     assert g["statement"] == "".join(str(sp.value) for sp in e.of("sentence"))
@@ -397,11 +454,24 @@ def test_without_a_draft_an_open_task_opens_on_the_raw_statement():
     assert v.input["title"] == first[:39] + "…" and len(v.input["title"]) == 40  # 第一句超过 40 字：截断加省略号
     assert v.input["scope"] == [{"resource": "workspace", "pattern": "", "actions": ["read", "write"], "risk": "r0"}]
     assert v.references == ["https://github.com:443"]
-    assert v.input["budget"]["usd_milli"] == PRIORS.lookup(INTAKE.defaults["tier"], None).usd_milli  # 不认原文的金额
+    usd = next(r for r in v.derivation if r["field"] == "budget.usd_milli")
+    assert v.input["budget"]["usd_milli"] == 2000 and usd["source"] == "span"  # “预算 2 美元”写明是预算
+    wall = next(r for r in v.derivation if r["field"] == "budget.wall_s")
+    assert wall["source"] == "prior"  # 原文没写时限：照旧按档位
     assert all(r["source"] != "model" for r in v.derivation)
     assert next(r for r in v.derivation if r["field"] == "title")["source"] == "span"
     again = vet(e, None, None, INTAKE, SETTINGS, PRIORS, draft_error="起草模型超时")
     assert again.public() == v.public()  # 确定性：同一段原文恒得同一份
+    with pytest.raises(ValueError, match="按缺省开"):
+        batch(v, lambda b: hashlib.sha256(b).hexdigest(), None)
+    ok = override(v, {"ack_defaults": True}, SETTINGS)
+    assert ok.needs_ack is None and ok.lane == "open"
+    ack = next(r for r in ok.derivation if r["field"] == "draft.ack")
+    assert ack["source"] == "human" and "按原话与缺省值开" in ack["value"]
+    assert batch(ok, lambda b: hashlib.sha256(b).hexdigest(), None)[-1]["op"] == "open_problem"
+    assert override(v, {"ack_defaults": False}, SETTINGS) is v  # 不勾：原样
+    with pytest.raises(ValueError, match="ack_defaults"):
+        override(v, {"ack_defaults": "yes"}, SETTINGS)
 
 
 def test_raw_open_with_runtime_grants_says_access_is_asked_for():
