@@ -373,7 +373,7 @@ def test_the_overlay_adds_the_sub_layer_only_for_a_subtask(sub):
     assert out["prompt"]["files"] == (["solve-sub.md"] if sub else ["solve-continuous.md"])
 
 
-# ---------------------------------------------------------------- 先广后深（h2.sinan 的 broad_first，19 YH5；@5 起缺省开）
+# ------------------------------------------------------------ 先广后深（h2.sinan 的 broad_first，19 YH5；@5 起缺省开）
 
 BROAD = {"on": True, "pass_share": 0.35, "item_min_s": 300, "item_cap_s": 1800}
 
