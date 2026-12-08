@@ -1470,6 +1470,14 @@ class Stack:
         if self.upstream is not None:
             self.upstream.close()
         self.http.close()
+        # 通鉴：已关的题停机前封存。关题时还在途的会话上面刚收完（封存要等它们交回用量），而封存循环已经停了；
+        # 不在这里封，下一次起来、封存循环转第一圈之前开的题就匹配不到它（评测台两次接连起停全栈时就是这样）
+        try:
+            sealed = self.memory.seal_closed()
+            if sealed:
+                L.info("停机前封存判例：%s", sealed)
+        except OSError:  # 磁盘等环境故障：记下，照常停；下一次起来的封存循环会补上
+            L.exception("停机前封存判例失败")
         self.memory.close()
         self.knowledge.close()
         if threading.excepthook == self._thread_died:
