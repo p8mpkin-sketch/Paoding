@@ -1,9 +1,11 @@
 """按任务选模型档案（宪章 03 §3.2、地图 Q14、AC6.1）：会话开起时按任务的 prefs.model 解析一次，
 否则按设置层的角色路由；CLI 拿到档案的模型 id，端点代理按档案的上游与密钥槽转发。"""
 
+import json
+import sys
 from types import SimpleNamespace
 
-from adapter_rig import PRICES, graph, lease_bootstrap, open_problem  # noqa: F401  fixture
+from adapter_rig import PRICES, graph, lease_bootstrap, open_problem, rig, upstream  # noqa: F401  fixture
 from test_proxy import call
 
 from paoding_adapter import backend as be
@@ -81,3 +83,36 @@ def test_proxy_forwards_to_the_task_upstream_with_its_key_slot(graph):
         p.close()
         main.close()
         light.close()
+
+
+ENV_DUMP = """import json, os, runpy, sys
+keys = ("CLAUDE_CODE_MAX_CONTEXT_TOKENS", "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE", "ANTHROPIC_DEFAULT_HAIKU_MODEL")
+with open(os.environ["PD_ENV_DUMP"], "a") as f:
+    f.write(json.dumps({k: os.environ[k] for k in keys if k in os.environ}) + "\\n")
+runpy.run_path(sys.argv.pop(1), run_name="__main__")
+"""
+
+
+def test_the_session_hands_the_profile_window_to_the_cli(rig, tmp_path):
+    """19 YH2 全链：会话按档案起 CLI，档案登记的窗口与压缩比例进 CLI 的环境（模型名 CLI 认不准时）。"""
+    prof = {"name": "vendor", "model": "vendor-x-chat", "endpoint": "", "key_slot": "default"}
+    prof |= {"context_window": 128_000, "compact_at": 60}
+    rig.cfg.resolve_model = lambda role, want: prof
+    wrapper, dump = tmp_path / "env_dump.py", tmp_path / "env.jsonl"
+    wrapper.write_text(ENV_DUMP, encoding="utf-8")
+    rig.cfg.binding = be.CliBinding(program=[sys.executable, "-I", str(wrapper), *be.fake_program()[2:]])
+    lid = lease_bootstrap(rig.graph)
+    rig.script([{"tool": "mcp__paoding__show", "input": {"what": "statement"}}])
+    rig.cfg.extra_env = {**rig.cfg.extra_env, "PD_ENV_DUMP": str(dump)}
+    rec = rig.run(lid)
+    assert rec.model == "vendor-x-chat"
+    rounds = [json.loads(x) for x in dump.read_text(encoding="utf-8").splitlines()]
+    assert rounds and all(
+        r
+        == {
+            "CLAUDE_CODE_MAX_CONTEXT_TOKENS": "128000",
+            "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "60",
+            "ANTHROPIC_DEFAULT_HAIKU_MODEL": "vendor-x-chat",
+        }
+        for r in rounds
+    )
