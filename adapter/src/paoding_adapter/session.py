@@ -874,6 +874,7 @@ class SessionRunner:
         idle = stalls = reqs = 0  # 代理的任务凭据一个会话一张，请求从 0 数起：第一轮也要看它发没发过请求
         while status is None and not lv["killed"] and not s.delivered and not s.asked_wait:
             if lv["closing"]:  # 软线：一轮收尾交付，之后不再续
+                s.closing = True  # 交付闸放行部分完成与受阻（19 YH1）
                 plan.resume, plan.user_prompt = True, be.SOLVE_CLOSING_BUDGET
                 return self._round(plan, rec, pid, token)
             if lv.pop("stalled", None) is not None:

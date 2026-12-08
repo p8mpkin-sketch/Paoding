@@ -102,6 +102,11 @@ class Situation:
             f"- 时间：任务时限还剩 {duration(self.wall_cap_s - self.wall_used_s)}（等你答复的时候不算）。"
             f"{deadline}到 {soft}% 时系统会叫你收尾交付。"
         )
+        out.append(
+            "- 交付：做完了就交（answered）。部分完成（partial）与受阻（blocked）要等钱或时间用到 "
+            f"{soft}%、系统叫你收尾之后才收，在那之前交会被退回，接着做；缺人给的东西先用 ask_human，"
+            "人答复说给不了之后，受阻可以当场交。"
+        )
         halved = "（这台机器不够，按一半给的）" if self.halved else ""
         note = f"{self.base_note}；" if self.base_note else ""
         out.append(

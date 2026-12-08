@@ -92,6 +92,7 @@ class Session:
     tool_order: tuple[str, ...] | None = None  # 工具面的顺序（功法 H3），取自这道题开题时的那一版功法（FJ6）
     task_env: bool = False  # 用的是这道题的任务级环境（做完模型）：exec 的形状不同，另有 jobs、env、ask_human
     asked_wait: bool = False  # 提交过要等的求助（ask_human 的 wait=true）：会话运行器不再续接
+    closing: bool = False  # 软线到了、这一轮是收尾（会话运行器置上）：交付闸放行部分完成与受阻（19 YH1）
 
 
 class EnvPort(TaskEnvPort, Protocol):
@@ -268,6 +269,41 @@ class ToolHost:
                 lines.append(sit.used_line(axis, marks[-1], left))
         self._used = now
         return lines
+
+    def _not_final_yet(self, outcome: Any) -> dict[str, Any] | None:
+        """交付闸（19 YH1；17 §8.3“交付只用于最终答案”）：做完模型的求解会话，钱和时间都还没到收尾线时，
+        部分完成（partial）与受阻（blocked）不收，退回一句还剩多少、该怎么做；账里不记交付。
+
+        放行的情形：这一轮是收尾（软线到了，会话运行器置上 closing）；这次会话的预留或这一轮的墙钟已经用到
+        收尾线（与哮天犬、处境里说的同一个比例、同一个分母）；人叫停了、之后没有新的追问；受阻而这一轮里人已经
+        答复过求助（人说给不了，17 §4.5）。做完了（answered）不拦。只对有处境的会话（做完模型的求解会话）生效；
+        班次道、严格道、分析会话逐字不变。"""
+        x = self.situation
+        if x is None or self.analysis is not None or self.s.closing or outcome not in ("partial", "blocked"):
+            return None
+        p = self.reader.state["problems"][self.s.pid]
+        start = max([int(p["opened_seq"]), *(int(u["seq"]) for u in p.get("follow_ups") or [])])
+        h = p.get("halted")
+        if h is not None and int(h["seq"]) > start:
+            return None
+        if outcome == "blocked" and any(int(q["seq"]) > start and "answered" in q for q in p.get("asks") or []):
+            return None
+        used = self._usage()
+        if any(v >= x.soft_line for v in used.values()):
+            return None
+        left = []
+        if "usd" in used:
+            left.append(f"这次会话的预留还剩 {sit.money(x.reserve - x.lease_spent)}")
+        if "wall" in used:
+            left.append(f"任务时限还剩 {sit.duration(x.wall_cap_s - x.wall_used_s)}")
+        word = "部分完成" if outcome == "partial" else "受阻"
+        return _err(
+            "not_final",
+            f"还没交出去：{'，'.join(left) or '钱和时间都还没到收尾线'}。{word}只在钱或时间用到 "
+            f"{round(x.soft_line * 100)}%、系统叫你收尾之后才收（在那之前它不是最终答案）。没做完的接着做；"
+            "计划里卡住的先换一种做法，或者先做别的项；缺的东西只有人能给，用 ask_human（它不结束任务，问了接着做"
+            "能做的部分），人答复说给不了之后，受阻可以当场交。全部做完了就交 answered。",
+        )
 
     def _open_hints(self) -> list[Mapping[str, Any]]:
         hints: Mapping[str, Mapping[str, Any]] = self.reader.state["hints"]
@@ -634,6 +670,9 @@ class ToolHost:
         extra = a.keys() - allowed
         if extra:
             raise BadBody(f"deliver 只收 {sorted(allowed)}，多了 {sorted(extra)}")
+        early = self._not_final_yet(a.get("outcome"))
+        if early is not None:
+            return early
         products = tunshi.gate(self, a.get("artifacts")) if a.get("artifacts") is not None else []
         keys = ("outcome", "claims", "self_check", "unverified", "needs")
         body: dict[str, Any] = {k: a.get(k) for k in keys if k in a}
