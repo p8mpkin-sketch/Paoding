@@ -10,7 +10,8 @@ export type Caps = {
 export type RiskRule = { resource: string; pattern: string; actions: string[]; risk: "r0" | "r1" | "r2" };
 // format：上游说哪种格式；可缺，缺省 anthropic（旧快照里没有这一项）。openai 时端点代理改写成 Chat Completions
 export type ApiFormat = "anthropic" | "openai";
-export type ModelProfile = { name: string; endpoint: string; model: string; family: string; tier: "strong" | "mid" | "light"; key_slot: string; format?: ApiFormat };
+// context_window（token）、compact_at（百分数）：可缺，交给会话的 CLI 按真窗口压缩（docs/design/fenjue/19-after-r3.md YH2）；页面编辑时原样保留
+export type ModelProfile = { name: string; endpoint: string; model: string; family: string; tier: "strong" | "mid" | "light"; key_slot: string; format?: ApiFormat; context_window?: number; compact_at?: number };
 // solve：开放道的求解会话。后加的角色，旧快照里可缺，缺即 default 档案、没有 default 时跟 reason（model/settings.ts 的 routeOf）
 export type ModelRole = "draft" | "bootstrap" | "reason" | "explore" | "verify" | "solve";
 export type Routes = Record<Exclude<ModelRole, "solve">, string> & { solve?: string };

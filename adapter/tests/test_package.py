@@ -147,7 +147,7 @@ def test_no_timestamps_in_prefix(graph):
 # ---------- CLI 绑定：十项表 ----------
 
 
-def _plan(tmp_path, tools=be.PROXY_TOOLS, resume=False, model=""):
+def _plan(tmp_path, tools=be.PROXY_TOOLS, resume=False, model="", window=0, compact_at=0):
     return be.LaunchPlan(
         "l_7",
         tmp_path / "workspace",
@@ -161,6 +161,8 @@ def _plan(tmp_path, tools=be.PROXY_TOOLS, resume=False, model=""):
         max_turns=40,
         resume=resume,
         model=model,
+        context_window=window,
+        compact_at=compact_at,
     )
 
 
@@ -207,6 +209,39 @@ def test_the_cli_budget_line_is_left_out_for_models_the_cli_does_not_know(tmp_pa
     assert "--max-budget-usd" not in argv and _flag(argv, "--model") == model
     argv, _ = be.CliBinding(model=model).command(_plan(tmp_path))  # 绑定上的缺省模型同样算
     assert "--max-budget-usd" not in argv and _flag(argv, "--model") == model
+
+
+CONTEXT_KEYS = {"CLAUDE_CODE_MAX_CONTEXT_TOKENS", "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE", "ANTHROPIC_DEFAULT_HAIKU_MODEL"}
+
+
+@pytest.mark.parametrize("model", ["vendor-x-chat", "some-model-v4"])
+def test_the_cli_is_told_the_registered_window_of_a_model_it_does_not_know(tmp_path, model):
+    """19 YH2：CLI 认不准的模型按它猜的窗口压缩。档案登记了窗口与压缩比例就照登记的告诉它，
+    后台小调用也指向同一个模型名。"""
+    _, env = be.CliBinding().command(_plan(tmp_path, model=model, window=128_000, compact_at=60))
+    assert {k: env[k] for k in CONTEXT_KEYS} == {
+        "CLAUDE_CODE_MAX_CONTEXT_TOKENS": "128000",
+        "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "60",
+        "ANTHROPIC_DEFAULT_HAIKU_MODEL": model,
+    }
+    _, env = be.CliBinding(model=model).command(_plan(tmp_path, window=128_000))  # 绑定上的缺省模型同样算
+    assert env["CLAUDE_CODE_MAX_CONTEXT_TOKENS"] == "128000" and env["ANTHROPIC_DEFAULT_HAIKU_MODEL"] == model
+    assert "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE" not in env  # 没登记压缩比例：CLI 缺省
+
+
+@pytest.mark.parametrize("model", ["vendor-x-chat", "claude-sonnet-5-5"])
+def test_nothing_is_added_when_the_profile_registers_no_window(tmp_path, model):
+    """没登记窗口与压缩比例的档案：认得的模型什么都不加，认不准的只把后台小调用指向同一个模型名。"""
+    _, env = be.CliBinding().command(_plan(tmp_path, model=model))
+    added = {k: env[k] for k in CONTEXT_KEYS if k in env}
+    assert added == ({} if model.startswith("claude-") else {"ANTHROPIC_DEFAULT_HAIKU_MODEL": model})
+
+
+@pytest.mark.parametrize("model", ["claude-sonnet-5-5", "sonnet", ""])
+def test_a_model_the_cli_knows_keeps_its_own_window(tmp_path, model):
+    """CLI 认得的模型（含别名与缺省）窗口由它自己定，登记的窗口不去盖它，后台小调用也不改；压缩比例照给。"""
+    _, env = be.CliBinding().command(_plan(tmp_path, model=model, window=64_000, compact_at=70))
+    assert {k: env[k] for k in CONTEXT_KEYS if k in env} == {"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "70"}
 
 
 def test_binding_resume_and_reason(tmp_path):
