@@ -1112,7 +1112,7 @@
    "key": "ruwei:C1:r1:place:1",
    "role": "placer",
    "tier": "mid",
-   "input_sha256": "6e7717c3092146fb250f410646b8c372a66870906f3950e62fd8952a2d461b96",
+   "input_sha256": "85b5b746f5f89f258ca1c89663f492f14689b9f88ae2bcb9281636deed0288a6",
    "output": {
     "atoms": [
      {
@@ -1157,7 +1157,7 @@
    "key": "ruwei:C1:r1:place:2",
    "role": "placer",
    "tier": "mid",
-   "input_sha256": "718604e4588ffdb0a5483a30974d03a5adade115b2bb4395f3dd4d7c67bec0be",
+   "input_sha256": "af597a2a1025de0a281a93d2a3dc009b8b52357e93c8cb94bf08af5a5ffd8007",
    "output": {
     "atoms": [
      {
@@ -1202,7 +1202,7 @@
    "key": "ruwei:C2:r1:place:1",
    "role": "placer",
    "tier": "mid",
-   "input_sha256": "347454051b0a1a957fb265a6018cf747815b935bbbe1192b9021aaba1db54b10",
+   "input_sha256": "8e1b18dea527fb71302065d7428edbc44996cf60d89c3c062b3f7bda9079ac07",
    "output": {
     "atoms": [
      {
@@ -1316,7 +1316,7 @@
    "key": "ruwei:C3:r1:place:1",
    "role": "placer",
    "tier": "mid",
-   "input_sha256": "dccc354e119609f318b0e15c0d8083e5d96e21fea60a00d02e521f9e9e100f95",
+   "input_sha256": "799eb6b82f69c36763edbdc17b4b53ad0e23d2ee3024e3e5a92bf04d28b11576",
    "output": {
     "atoms": [
      {
