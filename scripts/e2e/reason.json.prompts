@@ -1,8 +1,2 @@
 "# ⑥ 焦点\n{\"hints\":[],\"premises\":[]}\n\n# ⑦ 限额\n{\"budget\":{\"usd_milli\":300,\"wall_s\":300},\"max_turns\":100,\"ops_quota\":{\"facts\":20,\"intents\":8},\"tools\":[\"submit\",\"show\",\"request_access\"]}\n\n任务：读图，提交推断与下一步 Intent。\n"
 "收尾：本任务即将结束。请用 submit 提交你已有的结论；若没有结论，提交 final.outcome=unsolved 并在 suggestions 里写下排除过的方向。"
-"# ⑥ 焦点\n{\"hints\":[],\"premises\":[]}\n\n# ⑦ 限额\n{\"budget\":{\"usd_milli\":300,\"wall_s\":300},\"max_turns\":100,\"ops_quota\":{\"facts\":20,\"intents\":8},\"tools\":[\"submit\",\"show\",\"request_access\"]}\n\n任务：读图，提交推断与下一步 Intent。\n"
-"收尾：本任务即将结束。请用 submit 提交你已有的结论；若没有结论，提交 final.outcome=unsolved 并在 suggestions 里写下排除过的方向。"
-"# ⑥ 焦点\n{\"hints\":[],\"premises\":[]}\n\n# ⑦ 限额\n{\"budget\":{\"usd_milli\":300,\"wall_s\":300},\"max_turns\":100,\"ops_quota\":{\"facts\":20,\"intents\":8},\"tools\":[\"submit\",\"show\",\"request_access\"]}\n\n任务：读图，提交推断与下一步 Intent。\n"
-"收尾：本任务即将结束。请用 submit 提交你已有的结论；若没有结论，提交 final.outcome=unsolved 并在 suggestions 里写下排除过的方向。"
-"# ⑥ 焦点\n{\"hints\":[],\"premises\":[]}\n\n# ⑦ 限额\n{\"budget\":{\"usd_milli\":300,\"wall_s\":300},\"max_turns\":100,\"ops_quota\":{\"facts\":20,\"intents\":8},\"tools\":[\"submit\",\"show\",\"request_access\"]}\n\n任务：读图，提交推断与下一步 Intent。\n"
-"收尾：本任务即将结束。请用 submit 提交你已有的结论；若没有结论，提交 final.outcome=unsolved 并在 suggestions 里写下排除过的方向。"
