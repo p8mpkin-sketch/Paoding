@@ -454,7 +454,8 @@ export type HumanWorkItem = {
   wait?: true;
 };
 export type WorkItem =
-  | { kind: "bootstrap" | "recall" | "solve" }
+  | { kind: "bootstrap" | "recall" }
+  | { kind: "solve"; target?: string }
   | { kind: "reason"; reflect?: boolean }
   | { kind: "explore" | "judge" | "verify"; target: string }
   | { kind: "rejudge"; target: string; judge: string; version: string; candidate: ArtifactId | null }

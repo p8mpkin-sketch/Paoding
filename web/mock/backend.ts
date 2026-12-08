@@ -11,7 +11,7 @@ import { createHash } from "node:crypto";
 import type {
   AcceptanceItem, AcceptCheck, AcceptRecord, ApprovalDisplay, Authority, ApprovalFields, ArtifactClass, ArtifactView, Badge, BudgetResponse, Budget, CardKind, Catalog, Event,
   ExecRecord, ExtensionFields, FactNode, GroundBrief, ScopeCardFields, ScopeDisplay, GraphView, HintNode, HintTrace, IntentNode, IntentState, JudgeEntry, KnowledgeRef, LeaseRow, Level,
-  OpResult, Predicate, ProblemInput, ProblemItem, Profile, ProposalResponse, RegisterName, Risk, RunClock, RunState, ScopeRule, StatusView,
+  OpResult, Predicate, ProblemInput, ProblemItem, Profile, ProposalResponse, RegisterName, Risk, RunClock, RunState, ScopeRule, Spawn, StatusView,
   Tagged, Terminal, WorkItem,
 } from "../src/api/types";
 import type { Backoff } from "../src/api/run-types";
@@ -43,7 +43,7 @@ const LEVEL_WORDS: Record<Level, string> = { E3: "判定通过", E3d: "相符", 
 const REGISTER: Record<string, RegisterName> = {
   "artifact:exec": "证据", "artifact:judge": "证据", "artifact:input": "证据", "artifact:authored": "叙述", "artifact:knowledge": "人",
   title: "叙述", summary: "叙述", hint: "人", human_reason: "人", statement: "人", estimate: "估",
-  delivery: "叙述", follow_up: "人", review: "叙述", ask: "叙述",
+  delivery: "叙述", follow_up: "人", review: "叙述", ask: "叙述", plan: "叙述", spawn: "叙述",
 };
 const tag = <T>(src: string, value: T): Tagged<T> => ({ src, register: REGISTER[src], value });
 
@@ -70,6 +70,10 @@ type Hint = { id: string; seq: number; ts: number; author: string; text: string;
 type Lease = { id: string; kind: string; target?: string; holder: string; reserve: Budget; issued_seq: number; issued_ts: number; expires_at: number; ended_seq?: number; ended_ts?: number; outcome?: string; why?: string };
 /** 做完模型的求助（体质修炼 006-5）：与图服务 reducer/ask.py 同形。 */
 type MockAsk = { id: string; seq: number; ts: number; lease: string; question: string; tried: string[]; needs: string[]; wait: boolean; answered?: { hint: string; seq: number; ts: number } };
+/** 计划的一项（体质修炼 010）：与图服务 reducer/plan.py 同形；seq、ts、lease 是最后一次更新它的那条 plan 事件。 */
+type MockPlanItem = { id: number; title: string; state: "todo" | "doing" | "done" | "stuck"; note: string; refs: string[]; seq: number; ts: number; lease: string };
+/** 交给子任务的一项（体质修炼 011）：与图服务 reducer/spawn.py 同形；状态不存，按租约派生（work.spawn_state）。 */
+type MockSpawn = { id: string; item: number; brief: string; usd_milli: number; wall_s?: number; seq: number; ts: number; lease: string };
 type Req = { id: string; seq: number; target: string; judge_id: string; candidate?: string; verdict_seq?: number };
 type Verdict = { seq: number; request: string; target: string; result: "pass" | "fail" | "inconclusive"; evidence: string[]; judge: string; version: string; grade: Predicate["grade"]; candidate?: string };
 /** 运行时扩权的申请（runtime-grants §4.1）；风险已由“图服务”查表填好，riskRows 是命中的行号（从 1 起）。 */
@@ -104,13 +108,15 @@ type State = {
   halted: { seq: number } | null; feedback: "adopted" | "rejected" | "none" | null;
   /** 做完模型（体质修炼 006）：求助与墙钟到点的标记 */
   asks: MockAsk[]; limits: { seq: number; ts: number; axis: "wall_s" }[];
+  plan: MockPlanItem[];
+  spawns: MockSpawn[];
 };
 
 function project(events: Event[], pid: string, asOf: number): State {
   const s: State = {
     seq: asOf, now: 0, overrides: [], artifacts: new Map(), facts: new Map(), intents: new Map(), hints: new Map(), leases: new Map(),
     requests: new Map(), verdicts: [], decisions: new Map(), costs: [], capAdd: 0, tokensAdd: 0, marks: [], extendedSeq: 0, scopeReqs: new Map(),
-    acceptLog: [], accepted: false, deliveries: [], followUps: [], halted: null, feedback: null, asks: [], limits: [],
+    acceptLog: [], accepted: false, deliveries: [], followUps: [], halted: null, feedback: null, asks: [], limits: [], plan: [], spawns: [],
   };
   for (const ev of events) {
     if (ev.seq > asOf) break;
@@ -131,9 +137,38 @@ function project(events: Event[], pid: string, asOf: number): State {
           for (const a of s.asks) if ((b.answers ?? []).includes(a.id)) a.answered = { hint: `h_${ev.seq}`, seq: ev.seq, ts: ev.ts };
         }
         break;
+      case "plan": {
+        // 剧本直接追加事件、不过校验：事件体里每项都带 id（新项的编号由图服务写进事件，这里照抄）
+        const at = { seq: ev.seq, ts: ev.ts, lease: b.lease ?? ev.actor.session ?? "" };
+        for (const it of b.items ?? []) {
+          const k = s.plan.findIndex((x) => x.id === it.id);
+          if (k >= 0) s.plan[k] = { ...s.plan[k], ...it, ...at };
+          else s.plan.push({ note: "", refs: [], ...it, ...at });
+        }
+        break;
+      }
+      case "spawn": {
+        // 份额当场从主循环的预留里扣下（与 reducer/spawn._a_spawn 同）
+        s.spawns.push({ id: `sp_${ev.seq}`, item: b.item, brief: b.brief, usd_milli: b.usd_milli, ...(b.wall_s !== undefined ? { wall_s: b.wall_s } : {}), seq: ev.seq, ts: ev.ts, lease: b.lease });
+        const main = s.leases.get(b.lease);
+        if (main) main.reserve = { ...main.reserve, usd_milli: main.reserve.usd_milli - b.usd_milli };
+        break;
+      }
       case "ask": s.asks.push({ id: `q_${ev.seq}`, seq: ev.seq, ts: ev.ts, lease: b.lease ?? ev.actor.session ?? "", question: b.question, tried: b.tried ?? [], needs: b.needs ?? [], wait: !!b.wait }); break;
       case "lease": s.leases.set(`l_${ev.seq}`, { id: `l_${ev.seq}`, kind: b.kind, target: b.target, holder: b.holder, reserve: b.reserve, issued_seq: ev.seq, issued_ts: ev.ts, expires_at: ev.ts + b.ttl_s * 1000 }); break;
-      case "release": case "expire_lease": { const l = s.leases.get(b.lease); if (l) { l.ended_seq = ev.seq; l.ended_ts = ev.ts; l.outcome = b.outcome ?? "expired"; if (b.why) l.why = b.why; } break; }
+      case "release": case "expire_lease": {
+        const l = s.leases.get(b.lease);
+        if (l) {
+          l.ended_seq = ev.seq; l.ended_ts = ev.ts; l.outcome = b.outcome ?? "expired"; if (b.why) l.why = b.why;
+          // 子任务的租约结束：没花完的回到在途的主循环（与 reducer/lease.py 同）
+          if (subSolve(l)) {
+            const main = [...s.leases.values()].find((x) => mainSolve(x) && x.ended_seq === undefined);
+            const back = l.reserve.usd_milli - s.costs.filter((c) => c.lease === l.id).reduce((a, c) => a + c.usd_milli, 0);
+            if (main && back > 0) main.reserve = { ...main.reserve, usd_milli: main.reserve.usd_milli + back };
+          }
+        }
+        break;
+      }
       case "request_judge": s.requests.set(`j_${ev.seq}`, { id: `j_${ev.seq}`, seq: ev.seq, target: b.target, judge_id: b.judge_id, candidate: b.candidate }); break;
       case "judge_verdict": {
         const r = s.requests.get(b.request);
@@ -309,9 +344,35 @@ const haltedNow = (s: State) => s.halted !== null && s.halted.seq > lastFollowSe
 /** 这一轮的求解租约、这一轮的交付、在途的那条求解租约（不限这一轮）。 */
 function roundOf(s: State) {
   const start = openRound(s);
-  const every = [...s.leases.values()].filter((l) => l.kind === "solve").sort((a, b) => a.issued_seq - b.issued_seq);
+  const every = [...s.leases.values()].filter(mainSolve).sort((a, b) => a.issued_seq - b.issued_seq);
   return { solves: every.filter((l) => l.issued_seq > start), ds: s.deliveries.filter((d) => d.seq > start), busy: every.find((l) => l.ended_seq === undefined) ?? null };
 }
+/** 主循环的求解租约（不带目标）与子任务的（目标 sp_<seq>）：与图服务 work.main_solve、sub_solve 同。 */
+const mainSolve = (l: Lease) => l.kind === "solve" && l.target === undefined;
+const subSolve = (l: Lease) => l.kind === "solve" && l.target !== undefined;
+/** 这一轮还能派子任务：没关、这一轮没交付、没叫停（work._round_live）。 */
+const roundLive = (s: State) => !closed(s) && !s.deliveries.some((d) => d.seq > openRound(s)) && !haltedNow(s);
+/** 这一轮交出去、还没领租约、还能派的子任务（work.pending_spawns）。 */
+function pendingSpawns(s: State): MockSpawn[] {
+  if (!s.spawns.length || !roundLive(s)) return [];
+  const start = openRound(s);
+  const taken = new Set([...s.leases.values()].filter(subSolve).map((l) => l.target));
+  return s.spawns.filter((sp) => sp.seq > start && !taken.has(sp.id));
+}
+/** 子任务此刻的状态与它的租约（work.spawn_state）。 */
+function spawnState(s: State, sp: MockSpawn): [Spawn["state"], Lease | null] {
+  const l = [...s.leases.values()].find((x) => subSolve(x) && x.target === sp.id) ?? null;
+  if (!l) return [pendingSpawns(s).some((x) => x.id === sp.id) ? "pending" : "dropped", null];
+  if (l.ended_seq === undefined) return ["running", l];
+  return [l.outcome === "done" ? "done" : "failed", l];
+}
+const spawnView = (s: State, sp: MockSpawn): Spawn => {
+  const [state, l] = spawnState(s, sp);
+  return {
+    id: sp.id, item: sp.item, brief: tag("spawn", sp.brief), usd_milli: sp.usd_milli, ...(sp.wall_s !== undefined ? { wall_s: sp.wall_s } : {}), state, seq: sp.seq, ts: sp.ts, lease: sp.lease,
+    ...(l ? { sub_lease: l.id, spent_usd_milli: s.costs.filter((c) => c.lease === l.id).reduce((a, c) => a + c.usd_milli, 0), ...(l.outcome ? { outcome: l.outcome } : {}) } : {}),
+  };
+};
 const openAsks = (s: State) => { const start = openRound(s); return s.asks.filter((a) => a.seq > start && !a.answered); };
 const pendingScope = (s: State) => bySeq(s.scopeReqs).filter((r) => r.status === "pending" && !r.auto && !r.intent);
 /** 这一轮到了哪条界限：余量低于收尾保留（上限的一成）的金额或 token，或者这一轮里有墙钟到点的标记。 */
@@ -379,6 +440,7 @@ function continuousWork(s: State, pid: string): WorkItem[] {
   else if (rs.state === "exhausted") items.push({ kind: "human", target: pid, why: "exhausted", axis: rs.axis });
   else if (rs.state === "halted") { if (!roundOf(s).busy) items.push({ kind: "human", target: pid, why: "halted" }); }
   else if (rs.state === "scheduling" || rs.state === "retrying") items.push({ kind: "solve" });
+  for (const sp of pendingSpawns(s)) items.push({ kind: "solve", target: sp.id });
   for (const a of openAsks(s)) items.push({ kind: "human", target: a.id, why: "asked", ...(a.wait ? { wait: true as const } : {}) });
   for (const r of pendingScope(s)) items.push({ kind: "human", target: r.id, why: "scope_request" });
   return items;
@@ -472,6 +534,8 @@ function statusView(s: State, pid: string): Omit<StatusView, "as_of" | "head" | 
         follow_ups: s.followUps.map((u) => ({ id: u.id, seq: u.seq, text: tag("follow_up", u.text), after_delivery: u.after_delivery, ...(u.resume ? { resume: u.resume } : {}) })),
         ...(haltedNow(s) ? { halted: s.halted! } : {}), ...(s.feedback ? { feedback: s.feedback } : {}),
         ...(s.asks.length ? { asks: s.asks.map(askView) } : {}),
+        ...(s.spawns.length ? { spawns: s.spawns.map((sp) => spawnView(s, sp)) } : {}),
+        ...(s.plan.length ? { plan: s.plan.map((x) => ({ id: x.id, title: tag("plan", x.title), state: x.state, note: tag("plan", x.note), refs: x.refs.map(brief), seq: x.seq, ts: x.ts, lease: x.lease })) } : {}),
         self_checks: (p.goal.self_checks ?? []).map((c, k) => ({ ...c, id: `c${k + 1}` })),
       } : {}),
     },
@@ -506,6 +570,7 @@ function budgetView(s: State): Omit<BudgetResponse, "as_of" | "head" | "view_has
   const add = (t: Budget, c: { usd_milli: number; tokens?: number; wall_s: number }) => { t.usd_milli += c.usd_milli; t.tokens = (t.tokens ?? 0) + (c.tokens ?? 0); t.wall_s += c.wall_s; };
   for (const c of s.costs) { add(spent, c); add((by[c.kind] ??= zero()), c); if (c.kind === "judge") add(verify, c); }
   for (const l of s.leases.values()) if (l.ended_seq === undefined && !closed(s)) add(reserved, l.reserve);
+  for (const sp of pendingSpawns(s)) add(reserved, { usd_milli: sp.usd_milli, wall_s: 0 }); // 交给子任务、还没领租约的份额照样占着
   const cap = p.budget.usd_milli + s.capAdd;
   return {
     cap: { usd_milli: cap, wall_s: p.budget.wall_s, ...(p.budget.tokens !== undefined ? { tokens: p.budget.tokens + s.tokensAdd } : {}) }, spent, reserved, by_kind: by, verify_spent: verify, marks: s.marks.map((m) => m.pct),
