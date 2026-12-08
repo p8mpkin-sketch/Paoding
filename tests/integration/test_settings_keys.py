@@ -428,6 +428,30 @@ def test_profile_format_is_optional_and_checked():
         validate_settings({**d, "models": {**d["models"], "profiles": [{**p0, "format": "gemini"}]}})
 
 
+def test_profile_context_window_and_compact_at_are_optional_and_checked():
+    """19 YH2：模型档案可登记上下文窗口（token）与压缩比例（百分数）。都可缺，旧快照摘要不变；给了只认范围内的整数。"""
+    d = defaults()
+    assert not {"context_window", "compact_at"} & set(d["models"]["profiles"][0])
+    assert digest_of(validate_settings(d)) == digest_of(d)
+    p0 = d["models"]["profiles"][0]
+    ok = {**d, "models": {**d["models"], "profiles": [{**p0, "context_window": 128_000, "compact_at": 60}]}}
+    got = validate_settings(ok)["models"]["profiles"][0]
+    assert (got["context_window"], got["compact_at"]) == (128_000, 60)
+    for bad in (
+        {"context_window": "128000"},
+        {"context_window": 128_000.0},
+        {"context_window": True},
+        {"context_window": 999},
+        {"context_window": 10_000_001},
+        {"compact_at": 9},
+        {"compact_at": 96},
+        {"compact_at": None},
+        {"context": 128_000},  # 不认的键照旧拒
+    ):
+        with pytest.raises(BadBody):
+            validate_settings({**d, "models": {**d["models"], "profiles": [{**p0, **bad}]}})
+
+
 def test_lanes_idle_close_days_is_optional_and_checked():
     """开放道交付后闲置自动关（地图 Q33）：lanes.idle_close_days 可缺（缺省 7 天，旧快照摘要不变）；给了须为正整数。"""
     d = defaults()

@@ -42,6 +42,8 @@ ROLES = ("draft", "bootstrap", "reason", "explore", "verify", "solve")  # solve�
 # 后加的角色：这一项加进来之前写下的快照照旧有效、摘要不变，缺的那一项按 route_of 的规矩取
 LATE_ROLES = ("solve",)
 TIERS = ("strong", "mid", "light")
+PROFILE_INTS = {"context_window": (1_000, 10_000_000), "compact_at": (10, 95)}  # 模型档案里可缺的两个整数项
+OPTIONAL_PROFILE = ("format", *PROFILE_INTS)
 RISKS = ("r0", "r1", "r2")
 SLOT_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
 _SECRETISH = re.compile(r"(api_?key|secret|password|token)$", re.I)
@@ -147,12 +149,18 @@ def validate(raw: object) -> dict[str, Any]:
     profiles, names = [], set()
     fields = ("name", "endpoint", "model", "family", "tier", "key_slot")
     for i, p in enumerate(models["profiles"] if isinstance(models["profiles"], list) else [None]):
-        # format 可缺（这一项加进来之前写下的快照照旧有效、摘要不变），缺省即 anthropic
-        keys = set(p) - {"format"} if isinstance(p, dict) else set()
+        # format、context_window、compact_at 可缺（加进来之前写下的快照照旧有效、摘要不变）；format 缺省即 anthropic
+        keys = set(p) - set(OPTIONAL_PROFILE) if isinstance(p, dict) else set()
         if not isinstance(p, dict) or keys != set(fields) or not all(isinstance(p[k], str) for k in fields):
-            raise BadBody(f"models.profiles[{i}] 是 {{{', '.join(fields)}}}，都取字符串；可选 format")
+            raise BadBody(
+                f"models.profiles[{i}] 是 {{{', '.join(fields)}}}，都取字符串；可选 {'、'.join(OPTIONAL_PROFILE)}"
+            )
         if "format" in p and p["format"] not in FORMATS:
             raise BadBody(f"models.profiles[{i}].format 取 {FORMATS}")
+        # 上下文窗口（token）与压缩比例（百分数）：交给会话的 CLI，让它按真窗口压缩（19 YH2；17 §8.2 的那一栏）
+        for k, (lo, hi) in PROFILE_INTS.items():
+            if k in p and (type(p[k]) is not int or not lo <= p[k] <= hi):
+                raise BadBody(f"models.profiles[{i}].{k} 取 {lo} 到 {hi} 的整数")
         if not p["name"] or p["name"] in names:
             raise BadBody(f"models.profiles[{i}].name 须非空且不重名")
         if p["tier"] not in TIERS:
@@ -160,7 +168,7 @@ def validate(raw: object) -> dict[str, Any]:
         if not SLOT_RE.fullmatch(p["key_slot"]):
             raise BadBody(f"models.profiles[{i}].key_slot 取小写字母、数字、- 与 _，至多 32 字符")
         names.add(p["name"])
-        profiles.append({k: p[k] for k in fields} | ({"format": p["format"]} if "format" in p else {}))
+        profiles.append({k: p[k] for k in fields} | {k: p[k] for k in OPTIONAL_PROFILE if k in p})
     if not profiles:
         raise BadBody("models.profiles 至少一个档案")
     routes = models["routes"]
