@@ -9,7 +9,7 @@ import { useId, useState } from "react";
 import { ChevronRight, Circle, CircleCheck, CircleDot, CircleAlert, GitFork, MessageSquare } from "lucide-react";
 import type { Event, PlanItem, Spawn } from "../api/types";
 import { btnClass } from "../kit";
-import { agoWord, countLine, lastSpawn, PLAN_WORD, planCounts, planHistory, planRows, SPAWN_WORD, spawnsOf, timeBoxWord, type PlanState } from "../model/plan";
+import { agoWord, countLine, lastSpawn, PLAN_WORD, planCounts, planHistory, planRows, SPAWN_WORD, spawnsOf, subEndWord, timeBoxWord, type PlanState } from "../model/plan";
 import { usd } from "../model/text";
 import type { ViewModel } from "../model/viewmodel";
 import { Plain, Text } from "./registers";
@@ -152,7 +152,7 @@ function Subs({ subs, vm, onLocate }: { subs: Spawn[]; vm: ViewModel } & Pick<Pr
                 <span className="t2">{agoWord(vm.nowTs, sp.ts)}分出</span>
                 <span data-plan-sub-money>分到 {usd(sp.usd_milli)}{sp.spent_usd_milli !== undefined ? <span className="t2">，花了 {usd(sp.spent_usd_milli)}</span> : null}</span>
                 {box && <span className="t2" data-plan-sub-box>{box}</span>}
-                {sp.outcome && sp.state === "failed" && <span className="t2" data-plan-sub-outcome>（{sp.outcome}）</span>}
+                {sp.outcome && sp.state === "failed" && <span className="t2" data-plan-sub-outcome>（{subEndWord(sp.outcome)}）</span>}
               </p>
               <Text t={sp.brief} />
               <p className="plan-sub-go">

@@ -5,7 +5,7 @@
 import { cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Event, PlanItem, Spawn } from "../src/api/types";
-import { agoWord, countLine, FOLD_AT, lastSpawn, planCounts, planEventLine, planHistory, planRows, runningSpawns, SPAWN_WORD, spawnEventLine, spawnsOf, timeBoxWord } from "../src/model/plan";
+import { agoWord, countLine, FOLD_AT, lastSpawn, planCounts, planEventLine, planHistory, planRows, runningSpawns, SPAWN_WORD, spawnEventLine, spawnsOf, subEndWord, timeBoxWord } from "../src/model/plan";
 import { Cockpit } from "../src/pages/Cockpit";
 import { renderWith, rig, type Rig } from "./helpers";
 
@@ -102,6 +102,7 @@ describe("子任务的说法（纯函数）", () => {
     expect(lastSpawn(xs, 5)).toBeNull();
     expect(runningSpawns(xs).map((x) => x.item)).toEqual([1, 2]);
     expect(Object.keys(SPAWN_WORD).sort()).toEqual(["done", "dropped", "failed", "pending", "running"]);
+    expect([subEndWord("nothing"), subEndWord("budget_exhausted"), subEndWord("expired"), subEndWord("别的")]).toEqual(["没写回就结束", "分到的钱用完", "租约过期", "别的"]);
     expect(timeBoxWord(undefined)).toBeNull();
     expect(timeBoxWord(45)).toBe("限时 45 秒");
     expect(timeBoxWord(600)).toBe("限时 10 分钟");
@@ -297,7 +298,7 @@ describe("任务页：进度板", () => {
     expect(badge(c, 2)!.textContent).toBe("没派出去");
     fireEvent.click(row(c, 1)!.querySelector('[data-action="plan-open"]')!);
     const li = row(c, 1)!.querySelector<HTMLElement>(`[data-plan-sub="${s1}"]`)!;
-    expect(li.querySelector("[data-plan-sub-outcome]")!.textContent).toBe("（failed）");
+    expect(li.querySelector("[data-plan-sub-outcome]")!.textContent).toBe("（出错结束）");
     expect(li.querySelector("[data-plan-sub-box]")).toBeNull(); // 没给时限：跟题的时限走，不写
     // 没派出去的没有会话，不给“看它的会话”；“在过程里看”跳到分派那一步
     fireEvent.click(row(c, 2)!.querySelector('[data-action="plan-open"]')!);
