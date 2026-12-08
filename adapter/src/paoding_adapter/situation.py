@@ -80,6 +80,9 @@ class Situation:
     tokens_spent: int = 0
     deadline_left_s: float | None = None  # 外部时限还剩多久（有外部时限的题才有）
     base_note: str = ""  # 镜像的一句话清单（组装配置里按基础规格名登记的）
+    plan_tool: bool = False  # 有没有 plan 工具（h3.base@4 起）：有就说“计划”，没有（开在旧功法下的题）照旧说 PLAN.md
+    plan_open: int | None = None  # 计划里没完成的项数（列过计划才有，19 YH7）
+    plan_stuck: int = 0  # 其中卡住的
 
     # ---------- 渲染 ----------
 
@@ -101,6 +104,8 @@ class Situation:
             f"- 时间：任务时限还剩 {duration(self.wall_cap_s - self.wall_used_s)}（等你答复的时候不算）。"
             f"{deadline}到 {soft}% 时系统会叫你收尾交付。"
         )
+        if self.plan_open is not None:
+            out.append(f"- 计划：{plan_pace(self.plan_open, self.plan_stuck, self.time_to_close_s())}")
         out.append(
             "- 交付：做完了就交（answered）。部分完成（partial）与受阻（blocked）要等钱或时间用到 "
             f"{soft}%、系统叫你收尾之后才收，在那之前交会被退回，接着做；缺人给的东西先用 ask_human，"
@@ -137,6 +142,13 @@ class Situation:
         )
         return out
 
+    def time_to_close_s(self) -> float:
+        """离系统叫会话收尾还有多久：墙钟到收尾线，有外部时限的取两者早的那个。"""
+        left = self.wall_cap_s * self.soft_line - self.wall_used_s
+        if self.deadline_left_s is not None:
+            left = min(left, self.deadline_left_s)
+        return max(0.0, left)
+
     def text(self) -> str:
         return "\n".join(self.lines())
 
@@ -154,8 +166,9 @@ class Situation:
             f"时间还剩 {duration(self.wall_cap_s - self.wall_used_s)}。"
         )
         if idle >= IDLE_ROUNDS:
+            where = plan_word(self.plan_tool)
             return (
-                f"你已经连续 {idle} 次一接着就停下了。{left}三选一：接着做（先看 /workspace/PLAN.md 里没做完的）；"
+                f"你已经连续 {idle} 次一接着就停下了。{left}三选一：接着做（先看{where}里没做完的）；"
                 "做完了就用 deliver 交付；缺的东西只有人能给，就用 ask_human 说清楚。"
             )
         return (
@@ -212,6 +225,43 @@ def failed(tool: str, out: Mapping[str, Any]) -> bool:
     return tool == "exec" and isinstance(out.get("exit_code"), int) and out["exit_code"] != 0
 
 
-def fail_note(sig: str, n: int) -> str:
+def plan_word(plan_tool: bool) -> str:
+    """计划在哪：有 plan 工具的会话说“计划”（进账的那一份，人从进度板上看），没有的照旧是工作区里的文件。"""
+    return "计划" if plan_tool else " /workspace/PLAN.md "
+
+
+def fail_note(sig: str, n: int, plan_tool: bool = False) -> str:
     what = sig.split(":", 1)[1] if ":" in sig else sig
-    return f"这件事（{what}）已经连续失败 {n} 次：换一条路，或者在 PLAN.md 里把它标成卡住，先做别的。"
+    where = "计划" if plan_tool else " PLAN.md "
+    return f"这件事（{what}）已经连续失败 {n} 次：换一条路，或者在{where}里把它标成卡住，先做别的。"
+
+
+def plan_counts(problem: Mapping[str, Any]) -> dict[str, int]:
+    """计划里没完成的与卡住的项数（列过计划才给，19 YH7）；没有计划给空，处境不加那一行。"""
+    rows = problem.get("plan") or []
+    if not rows:
+        return {}
+    return {
+        "plan_open": sum(1 for x in rows if x["state"] != "done"),
+        "plan_stuck": sum(1 for x in rows if x["state"] == "stuck"),
+    }
+
+
+def plan_pace(open_items: int, stuck: int, left_s: float) -> str:
+    """截止感知（19 YH7）：计划里还有几项没完成、离收尾还有多久、平均每项能分到多少。只说，不限制。"""
+    if open_items == 0:
+        return "列出的各项都完成了：逐句对照原话自检一遍，就交付。"
+    stuck_part = f"（其中 {stuck} 项卡住）" if stuck else ""
+    return (
+        f"还有 {open_items} 项没完成{stuck_part}。离系统叫你收尾还有约 {duration(left_s)}，"
+        f"平均每项约 {duration(left_s / open_items)}：照这个节奏排先后，最要紧的先做，做不完的如实写进 unverified。"
+    )
+
+
+PLAN_NUDGE = 20  # 连续这么多次工具调用没有更新计划，工具返回里提醒一句（只提醒，17 §9.2）
+
+
+def plan_nudge(n: int, listed: bool) -> str:
+    if not listed:
+        return f"已经调用了 {n} 次工具，还没有列计划：用 plan 把要做的子问题列出来（人从进度板上看的就是它）。"
+    return f"已经连续 {n} 次工具调用没有更新计划：用 plan 把刚做完的、正在做的、卡住的那几项更新一下。"
