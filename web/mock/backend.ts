@@ -1306,6 +1306,16 @@ export function createMock(opts: { autoplayMs?: number } = {}) {
     return err(404, "unknown_ref", `没有端点 ${path}`);
   }
 
+  // ---- 运行流水（19 YH12）：假后端没有全栈的规则，测试与演示往里写行；端点与 scripts/stack.py 同形 ----
+  const telemetry = new Map<string, Record<string, unknown>[]>();
+  function pushTelemetry(pid: string, row: Record<string, unknown> & { kind: string }): number {
+    const rows = telemetry.get(pid) ?? [];
+    const n = rows.length + 1;
+    rows.push({ n, ts: typeof row.ts === "number" ? row.ts : (eventsOf(pid).at(-1)?.ts ?? 0), ...row });
+    telemetry.set(pid, rows);
+    return n;
+  }
+
   // ---- 司南的故障退避：测试可以覆写（"error" 即端点读不到）；否则从“出了故障，正在重试”的状态推出一份确定的读数 ----
   const backoffOverride = new Map<string, Backoff | null | "error">();
   const retryAsked = new Set<string>();
@@ -1583,6 +1593,22 @@ export function createMock(opts: { autoplayMs?: number } = {}) {
       };
       return wrap(doc);
     }
+    if ((m = path.match(/^\/v1\/problems\/([^/]+)\/telemetry$/))) {
+      const pid = decodeURIComponent(m[1]);
+      if (pid !== "_stack" && !stateOf(pid).problem) return notFound(`没有题 ${pid}`);
+      const after = Number(q.get("after") ?? 0), limit = Math.max(1, Math.min(Number(q.get("limit") ?? 2000), 5000));
+      if (!Number.isInteger(after) || !Number.isInteger(limit)) return err(400, "schema_error", "after、limit 是整数");
+      const kind = q.get("kind");
+      const all = telemetry.get(pid) ?? [];
+      const items: Record<string, unknown>[] = [];
+      let last = Math.max(after, 0);
+      for (const r of all) {
+        if ((r.n as number) <= after || items.length >= limit) continue;
+        last = r.n as number;
+        if (!kind || r.kind === kind) items.push(r);
+      }
+      return json(200, { problem: pid, items, next_after: last, total: all.length });
+    }
     if ((m = path.match(/^\/v1\/problems\/([^/]+)\/ticks$/))) {
       const pid = decodeURIComponent(m[1]);
       if (!stateOf(pid, asOf).problem) return notFound(`题目 ${pid} 不存在（或在该序号时尚未开题）`);
@@ -1678,5 +1704,7 @@ export function createMock(opts: { autoplayMs?: number } = {}) {
     handle, subscribe, partsHash, step, append, putBlob, vault, eventsOf, pids, head: (pid: string) => eventsOf(pid).at(-1)?.seq ?? 0, globalHead: headSeq, demoPid: demo.pid,
     /** 测试用：覆写某题的退避读数（null 即没在退避，"error" 即端点读不到）；undefined 恢复按状态推出。 */
     setBackoff: (pid: string, v: Backoff | null | "error" | undefined) => { if (v === undefined) backoffOverride.delete(pid); else backoffOverride.set(pid, v); },
+    /** 测试与演示用：往某题的运行流水里写一行（n 顺着编，ts 缺省取这道题最后一条事件的时刻）；返回 n。 */
+    pushTelemetry,
   };
 }

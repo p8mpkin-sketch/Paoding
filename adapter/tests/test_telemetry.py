@@ -114,3 +114,23 @@ def test_no_field_shares_a_name_with_the_row_columns():
     from paoding_adapter.telemetry import ROW
 
     assert ROW == {"n", "ts", "kind"} and not any(ROW & f for f in FIELDS.values())
+
+
+def test_reading_one_kind_skips_the_rest_and_the_cursor_still_moves_past_them(tmp_path):
+    """任务页的告警条只读 alert（19 YH12）：给了 kind 只回这一种；next_after 走到看过的最后一条，
+    下一次不再翻那些不要的；limit 满了停在最后一条回出去的。不认得的种类不读。"""
+    t = Telemetry(tmp_path)
+    t.emit("p1", "tool", tool="exec", ok=True)
+    t.emit("p1", "alert", alert="no_session", level="warn", key="1")
+    t.emit("p1", "tool", tool="exec", ok=True)
+    t.emit("p1", "alert", alert="closing", level="info", key="l_1")
+    t.emit("p1", "tool", tool="exec", ok=True)
+    got = t.read("p1", 0, 10, "alert")
+    assert [r["n"] for r in got["items"]] == [2, 4] and got["next_after"] == 5 and got["total"] == 5
+    assert t.read("p1", 5, 10, "alert") == {"problem": "p1", "items": [], "next_after": 5, "total": 5}
+    one = t.read("p1", 0, 1, "alert")
+    assert [r["n"] for r in one["items"]] == [2] and one["next_after"] == 2  # 满了：下一次从第 2 条之后接着翻
+    assert [r["n"] for r in t.read("p1", one["next_after"], 1, "alert")["items"]] == [4]
+    assert t.read("p1", 0, 10)["next_after"] == 5  # 不给 kind 照旧
+    with pytest.raises(ValueError):
+        t.read("p1", 0, 10, "nonsense")

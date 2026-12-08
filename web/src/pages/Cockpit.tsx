@@ -23,6 +23,7 @@ import { Timeline } from "../ui/Timeline";
 import { Kbd, btnClass } from "../kit";
 import { MessageSquare } from "lucide-react";
 import { IN_RESULT, ON_BAR, Todo, todoKey } from "../ui/Todo";
+import { AlertBar } from "../ui/AlertBar";
 import { RunBar } from "../ui/RunBar";
 import { PlanBoard } from "../ui/PlanBoard";
 import { flowLive, flowOf, type FlowStep } from "../model/flow";
@@ -245,6 +246,8 @@ function CockpitView({ session, pid, asOf, node }: { session: ProblemSession; pi
             stale={asOf === null && s.conn !== "live" && s.conn !== "connecting" ? `连接断开，停在 seq ${vm.seq}` : null}
             onHint={() => setSheet({ kind: "inject" })} onFollow={dock ? replyInDock : undefined} onResult={hasResult ? () => pickTab("result") : undefined} />
         )}
+        {/* 运行告警（19 YH12）：流水里还作数的告警；回放时不读 */}
+        {bar && <AlertBar pid={pid} vm={vm} live={asOf === null} />}
         {/* 进度板（17 §9.3）：会话列了计划才有；回放时是那一刻的计划 */}
         {vm.plan.length > 0 && (
           <PlanBoard vm={vm} events={tr.events ?? null} writable={writable} onHint={() => setSheet({ kind: "inject" })} onLocate={locate} onRef={setPlanRef} />

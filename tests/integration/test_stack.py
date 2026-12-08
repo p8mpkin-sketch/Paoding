@@ -162,6 +162,8 @@ def test_full_stack_solves_a_problem_end_to_end(tmp_path):
         }
         assert any(x["kind"] == "tool" and x["tool"] == "submit" and x["ok"] for x in tel)
         assert [x["n"] for x in tel] == list(range(1, len(tel) + 1))
+        only = call(url, f"/v1/problems/{PID}/telemetry?after=0&kind=session")  # 只要一种（任务页的告警条读 alert）
+        assert only["items"] == [x for x in tel if x["kind"] == "session"] and only["next_after"] >= tel[-1]["n"]
         g = stack.graph
         at = lambda seq, view="status": call(url, f"/v1/problems/{PID}/{view}?as_of={seq}")  # noqa: E731
 

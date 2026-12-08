@@ -381,6 +381,19 @@ span.tk-vstat { cursor: default; }
 .runbar[data-tone="done"] .rb-icon { color: var(--qing); }
 .runbar[data-tone="done"] { box-shadow: inset 3px 0 0 var(--qing); }
 
+/* 运行告警（19 YH12）：状态条下面，只在有还作数的告警时出现；要紧的琥珀，提示性的中性 */
+.alertbar { min-width: 0; margin: 0 32px 14px; padding: 8px 14px; border: 1px solid var(--zhu-line); border-radius: var(--r-lg); background: var(--zhu-soft); font-size: var(--fs-sm); }
+.alertbar ul { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.alertbar li { display: flex; align-items: flex-start; gap: 8px; min-width: 0; }
+.alertbar li > svg { flex: none; width: 16px; height: 16px; margin-top: 2px; stroke-width: 1.9; color: var(--zhu-ink); }
+.alertbar li[data-level="info"] > svg { color: var(--ink-3); }
+.ab-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; min-width: 0; }
+.ab-line b { font-weight: 600; color: var(--ink); }
+.alertbar li[data-level="warn"] .ab-line b { color: var(--zhu-ink); }
+.ab-why { margin-left: -6px; color: var(--ink-2); }
+.ab-ago { font-size: var(--fs-xs); }
+.ab-hint { flex-basis: 100%; max-width: 80ch; font-size: var(--fs-xs); overflow-wrap: anywhere; }
+
 /* 在做：它在做的那一项与读数 */
 .rb-doing { display: grid; gap: 4px; min-width: 0; }
 .rb-say { margin: 0; color: var(--ink); max-width: 80ch; overflow-wrap: anywhere; }
@@ -484,7 +497,7 @@ span.tk-vstat { cursor: default; }
   :root:has(.cockpit.task[data-runbar]) { scroll-padding-top: 88px; }
 }
 @media (max-width: 720px) {
-  .runbar, .rb-body, .plan { margin-left: 16px; margin-right: 16px; }
+  .runbar, .rb-body, .plan, .alertbar { margin-left: 16px; margin-right: 16px; }
   /* 窄屏：第一行是状态、第几项、多久前；名字与那一句话各占下面一行 */
   .plan-tog { grid-template-columns: 14px auto minmax(0, 1fr) auto; }
   .plan-tog .plan-ago { grid-row: 1; grid-column: 4; }
@@ -501,6 +514,7 @@ span.tk-vstat { cursor: default; }
   .runbar { margin-left: 0; margin-right: 0; border-left: 0; border-right: 0; border-radius: 0; padding: 0 12px 0 16px; gap: 8px; }
   .runbar:has(+ .rb-body:empty) { border-radius: 0; }
   .rb-body { margin-left: 0; margin-right: 0; border-left: 0; border-right: 0; border-radius: 0; padding: 4px 16px 14px; }
+  .alertbar { margin-left: 0; margin-right: 0; border-left: 0; border-right: 0; border-radius: 0; padding: 8px 16px; }
   .rb-head { font-size: var(--fs-sm); }
   .rb-acts .k-btn-sm { padding: 0 8px; }
 }
