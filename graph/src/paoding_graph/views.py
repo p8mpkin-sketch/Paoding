@@ -50,6 +50,7 @@ REGISTER = {
     "review": "叙述",  # 开放道的复核意见（地图 Q34）：复核会话写的，读数由确定性代码数出
     "delivery": "叙述",  # 开放道的交付：答案、主张、自检、未验证项都是会话写的（docs/design/open-lane/ §3.4）
     "ask": "叙述",  # 做完模型的求助（体质修炼 006-5）：问题、试过什么、需要什么都是会话写的
+    "plan": "叙述",  # 做完模型的计划（体质修炼 010）：每一项与那一句话都是会话写的
     # 人：Hint、裁决与拒绝的理由、豁免、覆盖理由、开题时人写下的目标陈述
     "hint": "人",
     "human_reason": "人",
@@ -401,6 +402,21 @@ def _ask(a: Mapping[str, Any]) -> View:
     }
 
 
+def _plan_item(state: State, x: Mapping[str, Any]) -> View:
+    """计划的一项（体质修炼 010，17 §9.2）。标题与那一句话是会话写的，语域“叙述”；依据只列编号与类别。
+    seq、ts、lease 是这一项最后一次更新的那条 plan 事件。"""
+    return {
+        "id": x["id"],
+        "title": tag("plan", x["title"]),
+        "state": x["state"],
+        "note": tag("plan", x["note"]),
+        "refs": [{"id": r, "class": state["artifacts"][r]["class"]} for r in x["refs"]],
+        "seq": x["seq"],
+        "ts": x["ts"],
+        "lease": x["lease"],
+    }
+
+
 def _run_clock(state: State, pid: str) -> View:
     """任务页顶部状态条要的钟（17 §9.1；体质修炼 006 第十八节）：这一轮用掉的墙钟与题的墙钟上限，有时限的题另带
     时限的时刻与来源。用掉的墙钟扣掉要等的求助等人的时段，与哮天犬判到点、处境里告诉会话的是同一个函数
@@ -649,6 +665,8 @@ def status(state: State, pid: str) -> View:
                     **({"idle_close_at": wk.idle_close_at(state, pid)} if "idle_close_s" in p else {}),
                     # 做完模型的求助（体质修炼 006-5）：有过求助才给
                     **({"asks": [_ask(a) for a in p["asks"]]} if p.get("asks") else {}),
+                    # 做完模型的计划（体质修炼 010）：列过计划才给，更早的日志重放出的视图逐字节不变
+                    **({"plan": [_plan_item(state, x) for x in p["plan"]]} if p.get("plan") else {}),
                 }
                 if p["goal"]["accept"] == "open"
                 else {}
