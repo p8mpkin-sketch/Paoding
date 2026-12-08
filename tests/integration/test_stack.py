@@ -140,6 +140,28 @@ def test_full_stack_solves_a_problem_end_to_end(tmp_path):
             time.sleep(0.2)
         evs = call(url, f"/v1/problems/{PID}/events?after=0&limit=5000")["events"]
         budget = call(url, f"/v1/problems/{PID}/budget")
+
+        # —— 运行流水（19 YH12）：司南开的每个会话都有起止两条，工具调用逐次有记，司南的决定有记 ——
+        def run_log() -> list:
+            return call(url, f"/v1/problems/{PID}/telemetry?after=0&limit=5000")["items"]
+
+        deadline = time.monotonic() + 10  # 会话结束那条在释放租约之后写：等它落下
+        while True:
+            tel = run_log()
+            started = {x["lease"] for x in tel if x["kind"] == "sched" and x["event"] == "started"}
+            ended = {x["lease"] for x in tel if x["kind"] == "session" and x["event"] == "end"}
+            if ended >= started or time.monotonic() > deadline:
+                break
+            time.sleep(0.2)
+        assert len(started) == 3 and ended == started  # bootstrap、reason、explore；判官不走司南
+        assert {x["lease"] for x in tel if x["kind"] == "session" and x["event"] == "start"} == started
+        assert {x["role"] for x in tel if x["kind"] == "sched" and x["event"] == "started"} == {
+            "bootstrap",
+            "reason",
+            "explore",
+        }
+        assert any(x["kind"] == "tool" and x["tool"] == "submit" and x["ok"] for x in tel)
+        assert [x["n"] for x in tel] == list(range(1, len(tel) + 1))
         g = stack.graph
         at = lambda seq, view="status": call(url, f"/v1/problems/{PID}/{view}?as_of={seq}")  # noqa: E731
 

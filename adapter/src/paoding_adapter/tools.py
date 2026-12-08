@@ -168,6 +168,7 @@ class ToolHost:
         situation: sit.Situation | None = None,
         wall_clock: Callable[[], int] | None = None,
         on_reserve: Callable[[int], None] | None = None,
+        on_call: Callable[[str, dict[str, Any], int], None] | None = None,
     ):
         """access：把本会话在跑的沙箱对齐到当前授权范围（会话运行器的 reconcile），request_access 批下来时调用。
         knowledge：查资料的端口；会话有 kb_search / kb_read 工具时才用。
@@ -178,10 +179,12 @@ class ToolHost:
         50%、75%、90% 那一次（crossed），同一件事连续失败到 FAIL_STREAK 次的提醒（hint），人在这期间给的指导
         （guidance，17 §9.4 补送达）；交付成功后另抓一份环境清单（environment）。wall_clock 与事件账同一把钟。
         on_reserve：这条租约的预留在账里变了（主循环分钱给子任务、子任务结束时没花完的回来，体质修炼 011）时，
-        把新的预留告诉代理（会话运行器给 EndpointProxy.resize）。"""
+        把新的预留告诉代理（会话运行器给 EndpointProxy.resize）。
+        on_call：每次工具调用之后（工具名、返回、耗时毫秒），会话运行器拿去写运行流水（19 YH12）。"""
         self.s, self.graph, self.reader, self.blobs, self.executor = s, graph, reader, blobs, executor
         self.access, self.knowledge, self.analysis = access, knowledge, analysis
         self.approved_open = approved_open
+        self.on_call = on_call
         self.envs = envs
         self._kb = {"search": 0, "read": 0}
         self._asked: dict[str, str] = {}  # 本会话提过的扩权申请 → 上次告诉模型的状态
@@ -207,6 +210,7 @@ class ToolHost:
 
     def call(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
         self._n += 1
+        t0 = time.monotonic()
         with self._busy_lock:
             self.busy += 1
         try:
@@ -227,6 +231,8 @@ class ToolHost:
             with self._busy_lock:
                 self.busy -= 1
         self.s.calls.append({"n": self._n, "tool": name, "args": args, "result": out})
+        if self.on_call is not None:
+            self.on_call(name, out, int((time.monotonic() - t0) * 1000))
         return out
 
     # ---------- 做完模型：随工具返回带的几样（17 §5.3、§4.3、§9.4） ----------

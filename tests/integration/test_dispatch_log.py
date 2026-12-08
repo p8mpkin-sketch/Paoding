@@ -21,8 +21,9 @@ sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "adapter" / "tests"))
 
 from adapter_rig import graph, rig, upstream  # noqa: E402,F401  fixture
-from stack import Stack, collect_logged  # noqa: E402
+from stack import Stack, _said, collect_logged  # noqa: E402
 
+from paoding_adapter.contract import Telemetry  # noqa: E402
 from paoding_sinan.contract import Sinan, SinanConfig  # noqa: E402
 
 
@@ -69,3 +70,60 @@ def test_the_dispatch_loop_collects_only_through_the_logging_door():
     """调度循环里不能再有直接调 sinan.collect 的地方（那样收走的记录就不进日志）。"""
     src = inspect.getsource(Stack._sinan_loop)
     assert "sinan.collect(" not in src and src.count("collect_logged(sinan, L, pid") == 3
+
+
+# ---------------------------------------------------------------- 运行流水（19 YH12）
+
+
+def test_a_collected_session_also_goes_into_the_run_log(rig, graph, tmp_path):  # noqa: F811
+    runner = Runner(False)
+    tel = Telemetry(tmp_path)
+    sinan = Sinan(SinanConfig(token="tok-sinan", ttl_s=600, max_sessions=1), graph, graph, rig.blobs, runner)
+    try:
+        r = sinan.dispatch("p1")
+        runner.go.set()
+        (done,) = collect_logged(sinan, logging.getLogger("paoding.test.sinan"), "p1", 10, tel)
+        (row,) = tel.read("p1")["items"]
+        assert row["kind"] == "sched" and row["event"] == "collected"
+        assert (row["lease"], row["role"], row["why"]) == (r["lease"], "bootstrap", "released")
+    finally:
+        runner.go.set()
+        sinan.close()
+
+
+def test_what_the_scheduler_decided_is_a_reason_code_not_a_sentence():
+    assert _said({"wait": "capacity"}) == {"event": "wait", "why": "capacity"}
+    assert _said({"wait": "backoff", "retry": 2, "wait_s": 60, "why": "上游 402：余额不足"}) == {
+        "event": "wait",
+        "why": "backoff",
+        "retry": 2,
+        "wait_s": 60,
+    }
+    assert _said({"stop": "needs_human", "items": [{"target": "q_5844"}]}) == {"event": "stop", "why": "needs_human"}
+    assert _said({"stop": "over_budget", "detail": "预算不够"}) == {"event": "stop", "why": "over_budget"}
+
+
+def test_the_watchdog_actions_go_into_the_run_log_once_each(tmp_path):
+    tel = Telemetry(tmp_path)
+    me = SimpleNamespace(
+        telemetry=tel,
+        graph=SimpleNamespace(state={"leases": {"l_3": {"problem_id": "p1"}, "l_4": {"problem_id": "p2"}}}),
+        _limits_said=set(),
+    )
+    report = SimpleNamespace(
+        expired=["l_4"],
+        soft=["l_3", "l_gone"],
+        killed=[("l_3", "wall_s")],
+        closed=["p2"],
+        limits=[("p1", "problem_budget")],
+        alerts=[{"alert": "backend_unhealthy", "backend": "default", "fail_rate": 0.8, "window": 5}],
+    )
+    Stack._dog_telemetry(me, report)
+    Stack._dog_telemetry(
+        me, SimpleNamespace(**{**vars(report), "expired": [], "soft": [], "killed": [], "closed": [], "alerts": []})
+    )
+    p1 = [(x["action"], x.get("lease"), x.get("why")) for x in tel.read("p1")["items"]]
+    assert p1 == [("soft", "l_3", None), ("killed", "l_3", "wall_s"), ("limit", None, "problem_budget")]
+    p2 = [(x["action"], x.get("lease")) for x in tel.read("p2")["items"]]
+    assert p2 == [("expired", "l_4"), ("closed", None)]
+    assert [(x["action"], x["why"]) for x in tel.read("_stack")["items"]] == [("unhealthy", "default")]

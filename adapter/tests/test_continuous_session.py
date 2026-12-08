@@ -448,6 +448,32 @@ def test_each_gate_refusal_is_counted_in_the_record_and_logged(rig, caplog):
     assert not any("做了一半" in m.getMessage() or "测试账号" in m.getMessage() for m in caplog.records)
 
 
+def test_the_run_log_has_each_tool_call_and_one_line_for_how_the_session_ended(rig, tmp_path):
+    """运行流水（19 YH12）：每次工具调用一条（工具名、成败、错误码、耗时），会话起止各一条；结束那条把运行器的
+    状态、释放的结局、CLI 自报的结束方式、工具次数、花费、交付结局与交付闸的计数合在一起。不带任何内容。"""
+    from paoding_adapter.telemetry import Telemetry
+
+    g, r = rig
+    r.cfg.telemetry = tel = Telemetry(tmp_path / "telemetry")
+    lease = lease_solve(g)
+    r.script([PARTIAL, {"tool": EXEC, "input": {"cmd": "echo 做了"}}, ANSWER])
+    rec = r.run(lease)
+    rows = tel.read("p1")["items"]
+    assert [x["kind"] for x in rows] == ["session", "tool", "tool", "tool", "session"]
+    start, refused, ran, answered, end = rows
+    assert (start["event"], start["role"], start["lease"]) == ("start", "solve", lease)
+    assert (refused["tool"], refused["ok"], refused["code"]) == ("deliver", False, "not_final")
+    assert (ran["tool"], ran["ok"], "code" in ran) == ("exec", True, False)
+    assert answered["tool"] == "deliver" and answered["ok"] is True
+    assert all(isinstance(x["ms"], int) and x["lease"] == lease for x in (refused, ran, answered))
+    assert end["event"] == "end" and end["status"] == rec.status and end["outcome"] == "done"
+    assert end["delivered"] == "answered" and end["gate_refusals"] == {"not_final": 1}
+    assert end["calls"] == 3 and end["rounds"] == rec.rounds and end["cli_end"] == "success"
+    assert end["usd_milli"] == rec.usd_milli and isinstance(end["ms"], int)
+    text = (tmp_path / "telemetry" / "p1.jsonl").read_text()
+    assert "做了" not in text and "做了一半" not in text and "42" not in text  # 命令、答案都不进流水
+
+
 def test_a_session_the_gate_never_refused_has_no_count_in_its_record(rig):
     g, r = rig
     r.script([ANSWER])
