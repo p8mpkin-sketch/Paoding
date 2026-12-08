@@ -74,6 +74,7 @@ from settings_hub import defaults as settings_defaults  # noqa: E402
 from paoding_adapter.contract import (  # noqa: E402
     DRIVER_LIB_IN_CONTAINER,
     FAKE_CLI,
+    TELEMETRY_FIELDS,
     TELEMETRY_STACK,
     AdapterConfig,
     ChainBroken,
@@ -988,17 +989,20 @@ class Stack:
         return {"problem": q["pid"], "backoff": s.backoff(q["pid"])}
 
     def _telemetry(self, q: dict, body: object) -> dict:
-        """GET /v1/problems/{pid}/telemetry?after=N[&limit=M]：运行流水第 N 条之后的条目（19 YH12）。
+        """GET /v1/problems/{pid}/telemetry?after=N[&limit=M][&kind=K]：运行流水第 N 条之后的条目（19 YH12）。
 
-        pid 取 _stack 是不属于哪一道题的那一份（后端不健康之类）。"""
+        pid 取 _stack 是不属于哪一道题的那一份（后端不健康之类）；kind 只要这一种（任务页的告警条读 alert）。"""
         try:
             after = int(q.get("after") or 0)
             limit = int(q.get("limit") or 2000)
         except ValueError:
             raise BadBody("after、limit 是整数") from None
+        kind = q.get("kind") or None
+        if kind is not None and kind not in TELEMETRY_FIELDS:
+            raise BadBody(f"kind 取 {', '.join(sorted(TELEMETRY_FIELDS))} 之一")
         if q["pid"] != TELEMETRY_STACK and q["pid"] not in self.graph.state["problems"]:
             raise MountError(404, "unknown_ref", f"没有题 {q['pid']}")
-        return self.telemetry.read(q["pid"], after, max(1, min(limit, 5000)))
+        return self.telemetry.read(q["pid"], after, max(1, min(limit, 5000)), kind)
 
     def _activity(self, q: dict, body: object) -> dict:
         """GET /v1/leases/{id}/activity?after=N[&as_of=seq]：会话的工具调用、自述、耗时与花费。

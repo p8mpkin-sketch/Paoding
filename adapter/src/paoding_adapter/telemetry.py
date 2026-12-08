@@ -160,10 +160,17 @@ class Telemetry:
         for fn in self._listeners:
             fn(pid, line)
 
-    def read(self, pid: str, after: int = 0, limit: int = 2000) -> dict[str, Any]:
-        """第 after 条之后的至多 limit 条。没有这份流水即空。"""
+    def read(self, pid: str, after: int = 0, limit: int = 2000, kind: str | None = None) -> dict[str, Any]:
+        """第 after 条之后的至多 limit 条。没有这份流水即空。
+
+        给了 kind 只要这一种（任务页的告警条只读 alert）：next_after 照样走到看过的最后一条，
+        下一次不从头再翻那些不要的。"""
+        if kind is not None and kind not in FIELDS:
+            raise ValueError(f"运行流水没有 {kind!r} 这一种")
         items: list[dict[str, Any]] = []
         total = 0
+        last = max(after, 0)
+        full = False
         if self.root is not None and _NAME.fullmatch(pid):
             path = self.root / f"{pid}.jsonl"
             if path.is_file():
@@ -176,10 +183,16 @@ class Telemetry:
                         except ValueError:  # 写到一半断电的那一行：跳过，不让整份读不出，也不占编号
                             continue
                         total += 1
-                        if int(row.get("n", 0)) > after and len(items) < limit:
-                            items.append(row)
-        nxt = int(items[-1]["n"]) if items else max(after, 0)
-        return {"problem": pid, "items": items, "next_after": nxt, "total": total}
+                        n = int(row.get("n", 0))
+                        if n <= after or full:
+                            continue
+                        if kind is not None and row.get("kind") != kind:
+                            last = n
+                            continue
+                        items.append(row)
+                        last = n
+                        full = len(items) >= limit  # 满了就停在这一条：后面的（要的不要的）下一次接着翻
+        return {"problem": pid, "items": items, "next_after": last, "total": total}
 
 
 def _count(path: Path) -> tuple[int, bool]:
