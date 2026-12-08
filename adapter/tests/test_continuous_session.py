@@ -96,6 +96,20 @@ def test_the_prompt_tells_the_situation_from_the_values_the_system_runs_with(rig
     assert "本任务开始时没有任何出站权限" not in text  # 开题即批：不再说“没有任何出站权限”
 
 
+def test_the_prompt_asks_for_evidence_before_an_external_submission(rig):
+    """h1.solo@5（19 YH6，P11）：交给外部判定的提交先在本地验证、留档编号写进计划那一行；判错先查原因，
+    同一子问题连续判错 2 次就标卡住、换路，不再拿提交去试。"""
+    g, r = rig
+    r.script([ANSWER])
+    lease = lease_solve(g)
+    r.run(lease)
+    text = system_md(r, lease)
+    assert "3. 对外的提交，先验证再交。" in text
+    assert "验证那次执行的留档编号写进 PLAN.md 对应那一行" in text
+    assert "同一个子问题连续判错 2 次，就把它标成“卡住”，换一种做法，不再拿提交去试。" in text
+    assert "4. 环境出了问题" in text and "5. 原话里如果有密码" in text  # 后面两步顺延
+
+
 def test_changing_a_value_the_system_runs_with_changes_what_the_agent_reads(rig):
     g, r = rig
     r.cfg.stall_s = 600
