@@ -48,7 +48,7 @@ from . import creds, tunshi
 from .mcp import ToolEndpoint
 from .package import MEDIA_TYPE, overlay, render
 from .proxy import EndpointProxy
-from .situation import VENV, Situation, lease_spent
+from .situation import VENV, Situation, lease_spent, plan_counts
 from .tools import EnvPort, KnowledgePort, Session, ToolHost, solve_reach, tool_order
 
 LOG = logging.getLogger("adapter")
@@ -861,6 +861,7 @@ class SessionRunner:
             deadline_left_s=(int(at) - now) / 1000 if isinstance(at, int) else None,
             base_note=self.cfg.image_note(spec.image) if self.cfg.image_note else "",
             plan_tool="plan" in tools,
+            **plan_counts(p if "plan" in tools else {}),
         )
 
     def _carry_on(

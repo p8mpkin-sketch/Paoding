@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import re
 import time
 from pathlib import Path
 
@@ -638,3 +639,55 @@ def _some_situation() -> sit.Situation:
         wait_max_s=600,
         stall_s=180,
     )
+
+
+# ---------------------------------------------------------------- 截止感知（19 YH7）
+
+
+def test_the_situation_says_how_much_time_each_open_plan_item_gets(rig):
+    """处境：列过计划的题多一行，还有几项没完成、离收尾还有多久、平均每项多少。没列过的不加（逐字不变）。"""
+    g, r = rig
+    three = [
+        {"title": "找地址", "state": "done"},
+        {"title": "登录", "state": "stuck", "note": "账号被拒"},
+        {"title": "读报表", "state": "todo"},
+    ]
+    r.script([{"tool": PLAN, "input": {"items": three}}])
+    first = lease_solve(g)
+    r.run(first)
+    assert "- 计划：" not in system_md(r, first)
+    r.script([ANSWER])
+    nxt = lease_solve(g, key="s2")
+    r.run(nxt)
+    text = system_md(r, nxt)
+    # 墙钟 3600 秒、收尾线 90%：离收尾不到 54 分钟（假钟随事件走了一点），两项没完成，每项是它的一半
+    m = re.search(
+        r"- 计划：还有 2 项没完成（其中 1 项卡住）。离系统叫你收尾还有约 (\d+) 分钟，平均每项约 (\d+) 分钟：", text
+    )
+    assert m and 50 <= int(m[1]) <= 54 and int(m[2]) == int(m[1]) // 2, text
+
+
+def test_a_time_line_crossed_also_tells_the_plan_pace(rig):
+    g, r = rig
+    p = g.state["problems"]["p1"]
+    cap_ms = p["budget"]["wall_s"] * 1000
+    now = [int(p["opened_ts"])]
+    r.cfg.wall_clock = lambda: now[0]
+    r.envs.hooks["at55"] = lambda: now.__setitem__(0, int(p["opened_ts"]) + int(cap_ms * 0.55))
+    two = [{"title": "算 6 乘 7", "state": "doing"}, {"title": "核对", "state": "todo"}]
+    r.script([{"tool": PLAN, "input": {"items": two}}, {"tool": EXEC, "input": {"cmd": "echo at55"}}, ANSWER])
+    _, crossed, _ = results(r.run(lease_solve(g)))
+    # 用掉 55%：离收尾（90%）还有 35% 即 21 分钟，两项各约 10 分钟
+    assert crossed["crossed"] == [
+        "时间已经用掉 50%，还剩 27 分钟。计划还有 2 项没完成。离系统叫你收尾还有约 21 分钟，平均每项约 10 分钟："
+        "照这个节奏排先后，最要紧的先做，做不完的如实写进 unverified。"
+    ]
+
+
+def test_plan_pace_words():
+    assert sit.plan_pace(0, 0, 600) == "列出的各项都完成了：逐句对照原话自检一遍，就交付。"
+    assert sit.plan_pace(3, 0, 1800).startswith("还有 3 项没完成。离系统叫你收尾还有约 30 分钟，平均每项约 10 分钟")
+    x = dataclasses.replace(_some_situation(), wall_used_s=600, deadline_left_s=300)
+    assert x.time_to_close_s() == 300  # 外部时限更早：按它
+    assert dataclasses.replace(x, deadline_left_s=None).time_to_close_s() == 3600 * 0.9 - 600
+    assert sit.plan_counts({}) == {} and sit.plan_counts({"plan": []}) == {}

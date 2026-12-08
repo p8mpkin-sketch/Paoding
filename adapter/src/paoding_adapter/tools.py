@@ -266,7 +266,11 @@ class ToolHost:
                     if axis == "usd"
                     else sit.duration(x.wall_cap_s - x.wall_used_s)
                 )
-                lines.append(sit.used_line(axis, marks[-1], left))
+                line = sit.used_line(axis, marks[-1], left)
+                counts = sit.plan_counts(self.reader.state["problems"][self.s.pid]) if "plan" in self.s.tools else {}
+                if axis == "wall" and counts:  # 截止感知（19 YH7）：时间越线时顺带说计划还剩几项、每项能分到多少
+                    line += "计划" + sit.plan_pace(counts["plan_open"], counts["plan_stuck"], x.time_to_close_s())
+                lines.append(line)
         self._used = now
         return lines
 
