@@ -49,6 +49,8 @@ from .mcp import ToolEndpoint
 from .package import MEDIA_TYPE, overlay, render
 from .proxy import EndpointProxy
 from .situation import VENV, Situation, lease_spent, plan_counts, todo_unhanded
+from .telemetry import OFF as NO_TELEMETRY
+from .telemetry import Telemetry
 from .tools import EnvPort, KnowledgePort, Session, ToolHost, solve_reach, tool_order
 
 LOG = logging.getLogger("adapter")
@@ -202,6 +204,7 @@ class AdapterConfig:
     # 起的是哪一版，智能体读到的就是哪一版的；不给即不写
     image_note: Callable[[str], str] | None = None
     wall_clock: Callable[[], int] = field(default=lambda: int(time.time() * 1000))  # 毫秒；与事件账的 ts 同一把钟
+    telemetry: Telemetry | None = None  # 运行流水（19 YH12）：工具调用、会话起止的元数据；不给即不记
 
 
 @dataclass
@@ -218,6 +221,13 @@ class SessionRecord:
     model_profile: str | None = None
     tool_calls: int | None = None  # 这个会话调了几次工具（司南的故障退避看它是不是一次都没调）；没起来的是 0
     tools_missing: list[str] | None = None  # 提示词说有、CLI 起来时报的工具清单里却没有的（见 _round）
+    # 会话结束时的结局（运行流水的 session end 一条用，19 YH12）：花费与请求数取端点代理的量，交付与写回取会话
+    usd_milli: int | None = None
+    requests: int | None = None
+    delivered: str | None = None
+    written: str | None = None
+    asked_wait: bool = False
+    gate_refusals: dict[str, int] = field(default_factory=dict)
 
 
 def local_launcher(argv: list[str], env: dict[str, Any], cwd: Path) -> subprocess.Popen[Any]:
@@ -288,6 +298,34 @@ class SessionRunner:
         kits: list[Any] | None = None,
         focus: dict[str, Any] | None = None,
         sandbox_id: str | None = None,
+    ) -> SessionRecord:
+        """跑一个会话到结束、释放租约。前后各记一条运行流水（19 YH12）：开始；结束时把运行器的状态、释放的结局、
+        CLI 最后一轮自报的结束方式与退出码、轮数、工具次数、耗时、花费、交付或写回的结局合成一条。"""
+        tel = self.cfg.telemetry or NO_TELEMETRY
+        lease = self.reader.state["leases"][lease_id]
+        who = {"lease": lease_id, "role": lease["kind"], "target": lease.get("target")}
+        tel.emit(pid, "session", event="start", **who)
+        began = time.monotonic()
+        rec: SessionRecord | None = None
+        try:
+            rec = self._run(pid, lease_id, statement=statement, kits=kits, focus=focus, sandbox_id=sandbox_id)
+            return rec
+        finally:
+            ms = int((time.monotonic() - began) * 1000)
+            if rec is None:  # 穿出来的缺陷：司南按 crashed 收回
+                tel.emit(pid, "session", event="end", status="crashed", ms=ms, **who)
+            else:
+                tel.emit(pid, "session", event="end", ms=ms, **who, **_ending(rec))
+
+    def _run(
+        self,
+        pid: str,
+        lease_id: str,
+        *,
+        statement: str,
+        kits: list[Any] | None,
+        focus: dict[str, Any] | None,
+        sandbox_id: str | None,
     ) -> SessionRecord:
         rec = SessionRecord(lease_id, "preparing")
         lease = self.reader.state["leases"][lease_id]
@@ -393,6 +431,15 @@ class SessionRunner:
             situation=sit,
             wall_clock=self.cfg.wall_clock,
             on_reserve=lambda r: self.proxy.resize(task_token, r),
+            on_call=lambda name, out, ms: (self.cfg.telemetry or NO_TELEMETRY).emit(
+                pid,
+                "tool",
+                lease=lease_id,
+                tool=name if name in tools else "?",  # 工具面以外的名字是模型写的：不照抄
+                ok=out.get("ok") is not False,
+                code=out.get("code") if out.get("ok") is False else None,
+                ms=ms,
+            ),
         )
         url = self.endpoint.mount(host)
         log = act.ActivityLog(sdir, s.secrets, lease_id)  # 实时活动（工作台轮询 activity()；原话里的凭据先遮盖）
@@ -563,10 +610,12 @@ class SessionRunner:
             rec.release = {"outcome": outcome, "ok": out["ok"], "results": out["results"]}
             rec.status = final_status
             rec.tool_calls = len(s.calls)
+            _tally(rec, s, t)
             return rec
         except Exception as e:  # noqa: BLE001  会话边界：本组件或下游的缺陷不能让租约悬着、进程留着
             LOG.exception("会话 %s 因缺陷中止", lease_id)
             rec.tool_calls = len(s.calls)
+            _tally(rec, s, self.proxy.task(task_token))
             proc = lv.get("proc")
             if proc is not None and proc.poll() is None:
                 _terminate(proc)
@@ -1157,6 +1206,36 @@ class SessionRunner:
             raise RegisterRefused(f"登记失败：{out['results']}")
         aid: str = out["results"][0]["id"]
         return aid
+
+
+def _tally(rec: SessionRecord, s: Session, t: Any) -> None:
+    """会话结束时把结局抄进记录（运行流水的 session end 用）。t 是端点代理的任务（没注册过即 None）。"""
+    rec.usd_milli = int(t.spent_usd_milli) if t is not None else 0
+    rec.requests = int(t.requests) if t is not None else 0
+    rec.delivered, rec.written, rec.asked_wait = s.delivered, s.written, s.asked_wait
+    rec.gate_refusals = dict(s.gate_refusals)
+
+
+def _ending(rec: SessionRecord) -> dict[str, Any]:
+    """运行流水 session end 一条的字段。cli_end 取 CLI 最后一次自报的结束方式（stream-json 的 result.subtype，
+    比如 success、error_max_turns、error_max_budget_usd）：第三轮“CLI 超预算”就是靠它认出来的。"""
+    ends = [e for e in rec.events if isinstance(e, Mapping) and e.get("type") == "result"]
+    cli_end = ends[-1].get("subtype") if ends else None
+    return {
+        "model": rec.model or None,
+        "status": rec.status,
+        "outcome": (rec.release or {}).get("outcome"),
+        "cli_end": cli_end if isinstance(cli_end, str) else None,
+        "exit": rec.exit_codes[-1] if rec.exit_codes else None,
+        "rounds": rec.rounds,
+        "calls": rec.tool_calls,
+        "usd_milli": rec.usd_milli,
+        "requests": rec.requests,
+        "delivered": rec.delivered,
+        "written": rec.written,
+        "asked_wait": rec.asked_wait or None,
+        "gate_refusals": rec.gate_refusals or None,
+    }
 
 
 def _scope_sig(state: Mapping[str, Any], pid: str) -> tuple[Any, ...]:

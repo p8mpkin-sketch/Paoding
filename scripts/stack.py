@@ -73,6 +73,7 @@ from settings_hub import defaults as settings_defaults  # noqa: E402
 from paoding_adapter.contract import (  # noqa: E402
     DRIVER_LIB_IN_CONTAINER,
     FAKE_CLI,
+    TELEMETRY_STACK,
     AdapterConfig,
     ChainBroken,
     CliBinding,
@@ -83,6 +84,7 @@ from paoding_adapter.contract import (  # noqa: E402
     PriceTable,
     ProxyConfig,
     SessionRunner,
+    Telemetry,
     ToolEndpoint,
     driver_mounts,
     driver_program,
@@ -434,10 +436,23 @@ def realm_of(home: Path) -> str:
 # ---------- 组装 ----------
 
 
-def collect_logged(sinan: Sinan, L: logging.Logger, pid: str, timeout: float | None) -> list[dict[str, Any]]:
-    """收回跑完的会话，每条记一行“会话结束”。调度循环里收回记录只走这一个口子：收了就记，不会有收走却没记的。"""
+def collect_logged(
+    sinan: Sinan, L: logging.Logger, pid: str, timeout: float | None, tel: Telemetry | None = None
+) -> list[dict[str, Any]]:
+    """收回跑完的会话，每条记一行“会话结束”。调度循环里收回记录只走这一个口子：收了就记，不会有收走却没记的。
+    tel：运行流水（19 YH12），每收回一个记一条 sched collected。"""
     done: list[dict[str, Any]] = sinan.collect(timeout)
     for r in done:
+        if tel is not None:
+            tel.emit(
+                pid,
+                "sched",
+                event="collected",
+                lease=r["lease"],
+                role=r["did"]["kind"],
+                target=r["did"].get("target"),
+                why=r["status"],
+            )
         L.info(
             "%s %s 会话结束：租约 %s，%s，release=%s%s",
             pid,
@@ -691,8 +706,12 @@ class Stack:
             )
         else:
             self.launcher = local_launcher
+        # 运行流水（19 YH12）：工具调用、会话起止、司南的决定、哮天犬的动作，只记元数据，一题一份
+        self.telemetry = Telemetry(home / "telemetry")
+        self._limits_said: set[tuple[str, str]] = set()  # 哮天犬每轮都报“到了界限”：流水里一题一种只记一次
         self.adapter_cfg = AdapterConfig(
             root=home / "sessions",
+            telemetry=self.telemetry,
             renew_s=cfg.renew_s,
             stall_s=cfg.stall_s,
             judges_cfg=self.judges,
@@ -734,6 +753,8 @@ class Stack:
         self.http.mount("POST", r"/v1/problems/(?P<pid>[^/]+)/retry", self._retry_now, human=True)
         # 会话的实时活动（开放道进度可见性）：工作台的“会话活动”面板按游标轮询
         self.http.mount("GET", r"/v1/leases/(?P<id>l_[0-9]+)/activity", self._activity)
+        # 运行流水（19 YH12）：只有元数据，按游标读；盯跑与跑完后的读数都读它。只读，与别的读端点一样不要令牌
+        self.http.mount("GET", r"/v1/problems/(?P<pid>[^/]+)/telemetry", self._telemetry)
         # 进化读数（焚决 04 §7）：品阶史、已裁炼档与结局统计、常设留出两臂的读数。只读
         self.http.mount("GET", r"/v1/evolution", self._evolution)
         # 一份集成记录的试火记录原件（18 U4）：只读本机目录，核过炼档里记的哈希才给
@@ -957,6 +978,19 @@ class Stack:
             raise MountError(409, "not_backing_off", "这道题没在故障退避，不用重试")
         log("sinan").info("%s 人点了立即重试", q["pid"], extra=ctx(problem_id=q["pid"]))
         return {"problem": q["pid"], "backoff": s.backoff(q["pid"])}
+
+    def _telemetry(self, q: dict, body: object) -> dict:
+        """GET /v1/problems/{pid}/telemetry?after=N[&limit=M]：运行流水第 N 条之后的条目（19 YH12）。
+
+        pid 取 _stack 是不属于哪一道题的那一份（后端不健康之类）。"""
+        try:
+            after = int(q.get("after") or 0)
+            limit = int(q.get("limit") or 2000)
+        except ValueError:
+            raise BadBody("after、limit 是整数") from None
+        if q["pid"] != TELEMETRY_STACK and q["pid"] not in self.graph.state["problems"]:
+            raise MountError(404, "unknown_ref", f"没有题 {q['pid']}")
+        return self.telemetry.read(q["pid"], after, max(1, min(limit, 5000)))
 
     def _activity(self, q: dict, body: object) -> dict:
         """GET /v1/leases/{id}/activity?after=N[&as_of=seq]：会话的工具调用、自述、耗时与花费。
@@ -1262,6 +1296,7 @@ class Stack:
     def _sinan_loop(self, pid: str) -> None:
         """一道题一个司南实例：调度在本线程，会话在它的线程池里并行（至多 max_sessions 个）。"""
         L = log("sinan")
+        tel = self.telemetry
         sinan = Sinan(
             SinanConfig(
                 token=self.tok["sinan"],
@@ -1279,21 +1314,33 @@ class Stack:
         L.info("%s 开始调度（并发上限 %d）", pid, self.cfg.max_sessions, extra=ctx(problem_id=pid))
         try:
             while not self.stop_event.is_set():
-                if collect_logged(sinan, L, pid, 0):
+                if collect_logged(sinan, L, pid, 0, tel):
                     last = None
                 choice = sinan.pick(pid)
                 if choice.get("stop") == "closed":
                     p = self.graph.state["problems"][pid]
                     L.info("%s 已关题，终态 %s", pid, p.get("terminal"), extra=ctx(problem_id=pid))
+                    tel.emit(pid, "sched", event="closed", why=p.get("terminal"))
                     return
                 if "do" in choice and not self.cfg.scripts.get(choice["do"]["kind"]):
                     note = f"没有 {choice['do']['kind']} 的会话后端（假 CLI 脚本），等配置"
+                    said = {"event": "wait", "why": "no_backend", "role": choice["do"]["kind"]}
                 elif "do" in choice and not self.keyring.ready(self.proxy.cfg.key_slot):
                     note = f"模型密钥未设（槽 {self.proxy.cfg.key_slot}），等设置页或 pd keys set 注入"
+                    said = {"event": "wait", "why": "no_key", "role": choice["do"]["kind"]}
                 else:
                     r = sinan.dispatch(pid) if "do" in choice else choice
                     if "started" in r:
                         w = r["started"]
+                        tel.emit(
+                            pid,
+                            "sched",
+                            event="started",
+                            role=w["kind"],
+                            target=w.get("target"),
+                            lease=r["lease"],
+                            in_flight=len(sinan.in_flight()),
+                        )
                         L.info(
                             "%s %s 会话开始：租约 %s%s（在途 %d）",
                             pid,
@@ -1306,12 +1353,14 @@ class Stack:
                         last = None
                         continue  # 还有空位就接着开下一项
                     note = _note(r)
+                    said = _said(r)
                 if note != last:
                     L.info("%s %s", pid, note, extra=ctx(problem_id=pid))
+                    tel.emit(pid, "sched", **said)
                     last = note
                 if sinan.in_flight():
                     # 有会话跑完就立刻醒。会话几乎总是在这一段等待里结束：收回的记录在这里逐条记，不能丢
-                    if collect_logged(sinan, L, pid, self.cfg.poll_s):
+                    if collect_logged(sinan, L, pid, self.cfg.poll_s, tel):
                         last = None
                 else:
                     self.stop_event.wait(self.cfg.poll_s)
@@ -1329,7 +1378,7 @@ class Stack:
                     self.runner.kill(f["lease"], "problem_closed")
             deadline = time.monotonic() + 30
             while sinan.in_flight() and time.monotonic() < deadline:
-                collect_logged(sinan, L, pid, self.cfg.poll_s)
+                collect_logged(sinan, L, pid, self.cfg.poll_s, tel)
             sinan.close()
             if self.sinans.get(pid) is sinan:
                 del self.sinans[pid]
@@ -1344,6 +1393,7 @@ class Stack:
                 for k in ("expired", "soft", "killed", "closed", "swept", "alerts"):
                     if getattr(r, k):
                         L.info("%s: %s", k, getattr(r, k))
+                self._dog_telemetry(r)
                 # 回收站过期（软删 30 天）：清会话目录，账与留档不动
                 gone = purge_workspaces(self.graph.state, self.runner.cfg.root, int(time.time() * 1000))
                 if gone:
@@ -1353,6 +1403,32 @@ class Stack:
                 L.exception("tick 失败")
                 self._beat("watchdog", e)
             self.stop_event.wait(self.cfg.dog_interval_s)
+
+    def _dog_telemetry(self, r: Any) -> None:
+        """哮天犬这一轮的动作写进运行流水（19 YH12）：按租约找到题，一个动作一条；后端不健康记在 _stack。"""
+        leases = self.graph.state["leases"]
+
+        def of(lid: str) -> str | None:
+            lease = leases.get(lid)
+            return str(lease["problem_id"]) if lease is not None else None
+
+        for action in ("expired", "soft"):
+            for lid in getattr(r, action):
+                pid = of(lid)
+                if pid is not None:
+                    self.telemetry.emit(pid, "dog", action=action, lease=lid)
+        for lid, why in r.killed:
+            pid = of(lid)
+            if pid is not None:
+                self.telemetry.emit(pid, "dog", action="killed", lease=lid, why=why)
+        for pid in r.closed:
+            self.telemetry.emit(pid, "dog", action="closed")
+        for pid, why in r.limits:
+            if (pid, why) not in self._limits_said:
+                self._limits_said.add((pid, why))
+                self.telemetry.emit(pid, "dog", action="limit", why=why)
+        for a in r.alerts:
+            self.telemetry.emit(TELEMETRY_STACK, "dog", action="unhealthy", why=a.get("backend"))
 
     # ---------- 停 ----------
 
@@ -1477,6 +1553,15 @@ def _note(r: dict) -> str:
     if why == "idle":
         return "没有可做的事，等新事件（Hint、审批或判定）"
     return f"停：{why} {r.get('detail', '')}".rstrip()
+
+
+def _said(r: dict) -> dict[str, Any]:
+    """司南这一步的决定写进运行流水的样子（19 YH12）：只有理由码与数，不带说明文字（说明在日志里）。"""
+    if r.get("wait") == "backoff":
+        return {"event": "wait", "why": "backoff", "retry": r.get("retry"), "wait_s": r.get("wait_s")}
+    if "wait" in r:
+        return {"event": "wait", "why": r["wait"]}
+    return {"event": "stop", "why": r.get("stop")}
 
 
 def default_static() -> Path | None:
