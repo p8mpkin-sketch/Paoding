@@ -1,6 +1,6 @@
 {
  "id": "h1.solo",
- "ver": 7,
+ "ver": 8,
  "slot": "H1",
  "seats": [
   "solve"
@@ -66,11 +66,11 @@
   },
   {
    "name": "adapter/prompts/solve-continuous.md",
-   "sha256": "a3dc97ce82fa78d71fed2f6ea8ecc0e68bf80e25249a6dcce3f1e3e4fd869957"
+   "sha256": "00192f7b0f7ec72027210f4c760c1694e08800ec4f2cc196f5231bb903edc25e"
   },
   {
    "name": "adapter/prompts/solve-sub.md",
-   "sha256": "4ee154ebad76862272280f7337a24050118f216ae6323c022facc33e254edcb3"
+   "sha256": "785d5f1c36726437b072a9bb2c755f3d2f69d24b546e613258d7c826765b4b33"
   }
  ],
  "organ": {
