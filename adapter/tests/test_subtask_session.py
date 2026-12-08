@@ -373,25 +373,36 @@ def test_the_overlay_adds_the_sub_layer_only_for_a_subtask(sub):
     assert out["prompt"]["files"] == (["solve-sub.md"] if sub else ["solve-continuous.md"])
 
 
-# ---------------------------------------------------------------- 先广后深（h2.sinan@4 的 broad_first，19 YH5）
+# ---------------------------------------------------------------- 先广后深（h2.sinan 的 broad_first，19 YH5；@5 起缺省开）
 
 BROAD = {"on": True, "pass_share": 0.35, "item_min_s": 300, "item_cap_s": 1800}
 
 
 @pytest.fixture
 def broad(monkeypatch):
-    """把这道题的编排换成先广后深开着的那一版（功法里缺省关；开它是换一版火，这里只换会话运行器读到的值）。"""
+    """这道题的编排是先广后深开着的那一版（h2.sinan@5 起缺省开）；这里把会话运行器读到的值钉住，不随功法变。"""
     from paoding_adapter import session as ses
 
     monkeypatch.setattr(ses, "broad_first_of", lambda gf, pid: dict(BROAD))
 
 
-def test_broad_first_is_off_by_default_and_on_only_when_the_pinned_orchestration_says_so():
-    from paoding_adapter.session import broad_first_of
-    from paoding_fenjue.contract import current
+@pytest.fixture
+def narrow(monkeypatch):
+    """这道题开在先广后深关着的那一版编排下（h2.sinan@4 及更早）。"""
+    from paoding_adapter import session as ses
 
-    assert current().params("H2", "h2.sinan")["broad_first"]["on"] is False  # 功法里缺省关
-    assert broad_first_of(current(), "p1") is None
+    monkeypatch.setattr(ses, "broad_first_of", lambda gf, pid: None)
+
+
+def test_broad_first_is_on_in_the_live_orchestration_and_read_from_the_pinned_version():
+    from paoding_adapter.session import broad_first_of
+    from paoding_fenjue.contract import at, current, fire_at
+
+    assert current().params("H2", "h2.sinan")["broad_first"] == BROAD  # h2.sinan@5：缺省开
+    assert broad_first_of(current(), "p1") == BROAD
+    assert fire_at("h2.sinan@4")["params"]["broad_first"]["on"] is False  # 上一版关着，开在它下面的题照旧
+    old = [dg for dg in _archived_gongfas() if "h2.sinan@4" in (at(dg).g["fires"].get("H2") or [])]
+    assert old and broad_first_of(at(old[-1]), "p1") is None
 
     class Pinned:
         def __init__(self, p):
@@ -405,6 +416,14 @@ def test_broad_first_is_off_by_default_and_on_only_when_the_pinned_orchestration
     assert broad_first_of(Pinned({"broad_first": BROAD}), "p1") == BROAD
     assert broad_first_of(Pinned({}), "p1") is None  # 开在没有这一项的旧版本下
     assert broad_first_of(Pinned(None), "p1") is None  # H2 上不是 h2.sinan
+
+
+def _archived_gongfas() -> list[str]:
+    from pathlib import Path
+
+    import paoding_fenjue
+
+    return sorted(p.stem for p in (Path(paoding_fenjue.__file__).parent / "archive" / "gongfa").glob("*.json"))
 
 
 def test_first_pass_splits_the_time_to_close_and_the_unspent_reserve():
@@ -450,7 +469,7 @@ def test_spawn_without_minutes_gets_the_first_pass_time_box(rig, broad):
     assert two["wall_s"] == 1200 and "time_box" not in given  # 给了 minutes 照给的
 
 
-def test_without_broad_first_a_spawn_follows_the_task_wall(rig):
+def test_without_broad_first_a_spawn_follows_the_task_wall(rig, narrow):
     g, r = rig
     r.script(
         [{"tool": PLAN, "input": {"items": TWO}}, {"tool": SPAWN, "input": {"item": 1, "brief": "甲", "usd": 0.3}}]
