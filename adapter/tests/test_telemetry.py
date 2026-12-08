@@ -60,7 +60,7 @@ def test_only_listed_fields_go_in_and_strings_are_clipped(tmp_path):
     tel.emit("p1", "tool", lease="l_1", tool="x" * 500, ok=None)
     (row,) = tel.read("p1")["items"]
     assert row["tool"] == "x" * SHORT and "ok" not in row  # None 不写
-    assert set(FIELDS) == {"tool", "session", "sched", "dog"}
+    assert set(FIELDS) == {"tool", "session", "sched", "dog", "alert"}
 
 
 def test_a_count_table_is_the_only_non_scalar(tmp_path):
