@@ -15,7 +15,7 @@
 | 011-1 | T4 | 新事件种类 `spawn`：席位 `solve` 可提交，只收做完模型的题上本题在途的**主循环**（不带目标的求解租约）。事件体 `{lease, item, brief, usd_milli, wall_s?}`：`item` 是计划里已有的一项；`brief` 一段交代，至多 600 字；`usd_milli` 至少 50，且不超过主循环此刻分得出的数（`work.lendable`：分出去之后，主循环自己的预留里没花的至少留三分之一，已花的不超过新预留的 80%）；`wall_s` 可选，至少 60 秒、不超过题的时限。同一项同时至多一个没做完的子任务；一道题同时没做完的子任务至多 8 个。应用：`Problem.spawns` 加一条 `{id: sp_<seq>, …}`，分出去的钱**当场从主循环那条租约的预留里扣下** | `graph/…/reducer/spawn.py`（新文件）、`reducer/__init__.py`（`_who`、`KINDS`、两张分派表、`result_id`）、`state.py`；权能矩阵 `fenjue/…/tables.py` 随之多一格 | 子任务要有自己的一份钱，且不能凭空多出来：从主循环的预留里分，题里占着的总数不变 | 增 |
 | 011-2 | T4 | 带目标的 `solve`：`/work`（做完模型）给每个这一轮交出去、还没领过租约、这一轮还能派（没交付、没叫停、没关）的子任务一条 `{kind: solve, target: sp_<seq>}`。`lease` 的校验：预留不超过分给它的那一份；那一份在领之前已经算在题的预留里（`budget_view.reserved` 加上还没领的份额），所以 `fits` 先把它让出来再比。一个子任务只领一次租约。主循环的“在做、正在安排、正在重试、停”（`run_state`、`_round`、`_stop_marks`）只看主循环自己的租约。子任务的租约结束时，没花完的钱（预留减这条租约记下的花费）回到在途的主循环；没有在途的主循环就回到题里 | `graph/…/work.py`（`budget_view`、`_round`、`_continuous_work`、新的子任务函数）、`reducer/lease.py`（`_v_lease`、`_a_end_lease`） | 17 §8.5：内核给带目标的 solve，司南照常领租约、预留仍与租约原子（T3 不动）；用没用完的回到题里 | 增 |
 | 011-3 | T4 | 子任务能提交的：`plan` 只改交给它的那一项（`state`、`note`、`refs`），不加项、不改标题；`deliver`、`ask`、`spawn` 一律拒（`forbidden_op`）。其余（登记留档、申请访问、用量、续租与释放）照求解席位原样 | `reducer/plan.py`、`reducer/deliver.py`、`reducer/ask.py`、`reducer/spawn.py` | 17 §8.5：子任务不能交付，做完把结果写回计划项；只有主循环能交付 | 收紧（对子任务） |
-| 011-4 | T4 | 状态视图：开放道题的 `goal` 里给 `spawns`（分过才给），每一项带派生的状态（`pending` 等着派、`running` 在做、`done` 写回了、`failed` 没写回就结束了、`dropped` 没派出去这一轮就过去了）、领到的租约与它记下的花费。交代标“叙述”语域。线格式加 `Spawn` | `graph/…/views.py`、`wire_schema.py`（`web/src/api/types.ts` 随之重新生成） | 进度板要看得出哪一项交给了子任务、它在做还是做完了 | 增 |
+| 011-4 | T4 | 状态视图：开放道题的 `goal` 里给 `spawns`（分过才给），每一项带派生的状态（`pending` 等着派、`running` 在做、`done` 写回了、`failed` 没写回就结束了、`dropped` 没派出去这一轮就过去了）、领到的租约与它记下的花费。交代标“叙述”语域。线格式加 `Spawn` | `graph/…/views.py`、`wire_schema.py`（`web/src/api/types.ts` 随之重新生成）、`contract.py`（`spawns`，适配层读） | 进度板要看得出哪一项交给了子任务、它在做还是做完了 | 增 |
 | 011-5 | T3 | 哮天犬：给了时限的子任务，从领租约起用到 90% 叫它收尾写回、到点终止（原因 `wall_s`）；这一轮交付之后，在途的子任务同叫停一样：先叫收尾写回，`HALT_GRACE_S` 之后仍在就终止（原因 `delivered`）。子任务的金额软线与硬顶照每条租约原样（预留的 90% 叫收尾、到预留终止）；题的墙钟到 90% 时照旧叫全部求解会话收尾 | `watchdog/…/dog.py`（`_subtasks`、`_soft`） | 先广后深（YH5）要给子任务一段短时限；交付之后子任务再做下去没有用处 | 增 |
 
 不在本表里的：司南按子任务的份额领租约、适配层的 `spawn` 与写回工具、子任务会话（自己的工作目录、提示词、收尾轮写回）、主循环在工具返回里收到“子任务做完了”的通知、交付闸在子任务在做时的说法、网页上的子任务标记，都在后面几份（被量与功法），不碰体质。
@@ -48,6 +48,7 @@
 | 011-3 | 子任务只改自己那一项；改别的项、加项、改标题、交付、求助都拒 | `test_a_subtask_only_writes_back_its_own_item` |
 | 011-4 | 没分过不给；给了带派生状态、领到的租约、花费，交代标“叙述”；合线格式 | `test_status_view_lists_spawns_and_matches_the_wire_schema` |
 | 011-4 | 回放到中间的序号看到那时的子任务与主循环的预留 | `test_history_replays_to_the_same_state` |
+| 011-4 | 契约给适配层的子任务清单：派生状态、领到的租约、花费 | `test_the_contract_lists_spawns_for_the_adapter` |
 | 011-5 | 给了时限的子任务 90% 叫收尾、到点终止，主循环不受影响；没给时限的跟题的墙钟走；交付后先叫收尾、宽限期后终止 | `watchdog/tests/test_exec_model_dog.py`：`test_a_subtask_with_a_time_box_is_told_to_wrap_up_and_then_stopped`、`test_a_subtask_without_a_time_box_follows_the_task_wall`、`test_after_delivery_subtasks_are_told_to_wrap_up_and_stopped_after_the_grace` |
 | 权能矩阵 | 求解席位多一格 `spawn`，与 `_who` 逐格一致；每种事件都有提交者 | `tests/fenjue/test_tables.py`（不改，照旧过） |
 | 护栏 | 坏提议体只得拒绝码，不抛内核异常（`spawn` 加进样本） | `graph/tests/test_malformed.py` |
@@ -55,7 +56,7 @@
 
 ## 四、体质改动行数
 
-加 292 行、减 4 行：
+加 305 行、减 4 行：
 
 | 文件 | 改动 |
 | --- | --- |
@@ -66,6 +67,7 @@
 | `graph/src/paoding_graph/reducer/deliver.py`、`ask.py` | 各 +2：子任务不交付、不求助 |
 | `graph/src/paoding_graph/reducer/__init__.py` | +8 −1：`_who` 一格、`KINDS`、两张分派表、`result_id`、导入 |
 | `graph/src/paoding_graph/state.py` | +2：`Problem.spawns` |
+| `graph/src/paoding_graph/contract.py` | +13：`spawns`（适配层经契约读子任务与派生状态，不 import `work`） |
 | `graph/src/paoding_graph/views.py` | +30：`_spawn`、`goal.spawns`、语域表一行 |
 | `graph/src/paoding_graph/wire_schema.py` | +27：`Spawn`、`goal.spawns` |
 | `watchdog/src/paoding_watchdog/dog.py` | +31：`_subtasks`、`_soft` |

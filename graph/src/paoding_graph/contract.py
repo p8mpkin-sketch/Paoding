@@ -154,6 +154,19 @@ def wall_used_ms(state: State, pid: str, now: int) -> int:
     return _used(state, pid, now)
 
 
+def spawns(state: State, pid: str) -> list[Body]:
+    """做完模型的题上主循环交给子任务的各项（体质修炼 011），每一项带派生的状态（pending、running、done、failed、
+    dropped）、为它领的租约（sub_lease）与那条租约记下的花费（spent_usd_milli）。没分过给空。"""
+    from .work import lease_spent, spawn_state
+
+    out: list[Body] = []
+    for sp in state["problems"][pid].get("spawns") or []:
+        st, l = spawn_state(state, pid, sp)
+        extra = {"sub_lease": l["id"], "spent_usd_milli": lease_spent(state, l["id"])} if l is not None else {}
+        out.append({**sp, "state": st, **extra})
+    return out
+
+
 def waiting_since(state: State, pid: str) -> int | None:
     """开放道的题等人的起点（毫秒）；不在等人时 None。闲置自动关从它计时。"""
     from .work import waiting_since as _since

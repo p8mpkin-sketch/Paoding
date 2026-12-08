@@ -382,3 +382,19 @@ def test_lending_never_overcommits_the_task_on_any_event_sequence(seed):
         if rs is not None and rs["state"] == "working":
             assert wk.main_solve(st["leases"][rs["lease"]])
     assert state_hash(replay(k.events, apply, empty_state())) == state_hash(k.state)
+
+
+def test_the_contract_lists_spawns_for_the_adapter():
+    """适配层经契约读子任务（不 import work）：每一项带派生状态、领到的租约与花费。"""
+    from paoding_graph.contract import spawns
+
+    k = kernel()
+    lid = planned(k)
+    assert spawns(k.state, "p1") == []
+    a, b = spawn(k, lid, 1, 300), spawn(k, lid, 2, 200)
+    sub = lease_sub(k, a, 300)
+    spend(k, sub, 30)
+    got = [
+        (x["id"], x["item"], x["state"], x.get("sub_lease"), x.get("spent_usd_milli")) for x in spawns(k.state, "p1")
+    ]
+    assert got == [(a, 1, "running", sub, 30), (b, 2, "pending", None, None)]
