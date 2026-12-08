@@ -1,0 +1,135 @@
+{
+ "jie": 2,
+ "fires": {
+  "H1": [
+   "h1.triad@1",
+   "h1.solo@7",
+   "h1.recall@1",
+   "h1.review@2"
+  ],
+  "H2": [
+   "h2.sinan@4"
+  ],
+  "H3": [
+   "h3.base@5",
+   "h3.kb@1"
+  ],
+  "H4": [
+   "h4.views-notes@1"
+  ],
+  "H5": [
+   "h5.shuku@1",
+   "h5.tongjian-recall@1"
+  ],
+  "H6": [
+   "h6.workbench@1",
+   "h6.activity-ledger@1",
+   "h6.pd@1"
+  ],
+  "H7": [
+   "h7.result@1"
+  ],
+  "H8": [
+   "h8.kaiti@1"
+  ]
+ },
+ "holdout": {
+  "H6": [
+   "h6.activity@1"
+  ]
+ },
+ "holdout_permille": 100,
+ "history": [
+  {
+   "jie": 0,
+   "change": "旧法（焚决之前）"
+  },
+  {
+   "jie": 1,
+   "change": "八火位立名，零差迁移（F2）"
+  },
+  {
+   "jie": 2,
+   "change": "可回放的实时性（F4）",
+   "dossier": "001",
+   "replaces": "h6.activity@1"
+  }
+ ],
+ "revisions": [
+  {
+   "fire": "h1.solo@2",
+   "from": "h1.solo@1",
+   "change": "本火修订，不升品阶：solve.md 加追问一句（#111 地图 Q31）"
+  },
+  {
+   "fire": "h1.review@1",
+   "from": null,
+   "change": "本火新立，不升品阶：开放道交付的复核会话绑定 verify 席位（open-lane §12 第 4 条 a、体质修炼 002，地图 Q34）"
+  },
+  {
+   "fire": "h2.sinan@2",
+   "from": "h2.sinan@1",
+   "change": "本火修订，不升品阶：编排加 verify 一类，预留从验证份额出；求解会话的余额预留让出验证份额（地图 Q34）"
+  },
+  {
+   "fire": "h3.base@2",
+   "from": "h3.base@1",
+   "change": "本火修订，不升品阶：工具面加 review（复核会话交回读数，地图 Q34）"
+  },
+  {
+   "fire": "h3.base@3",
+   "from": "h3.base@2",
+   "change": "本火修订，不升品阶：做完模型的会话在任务级环境上多 jobs、env、ask_human，exec 到时转后台（执行模型重做 17 §6.5、§6.6、§4.5，1e）"
+  },
+  {
+   "fire": "h1.solo@3",
+   "from": "h1.solo@2",
+   "change": "本火修订，不升品阶：做完模型的求解会话（任务级环境上）换一份提示词，开头写明处境且与执行同源，没交付就停时原地续接，没有轮数上限（执行模型重做 17 §4.3、§4.4、§5，1e）"
+  },
+  {
+   "fire": "h2.sinan@3",
+   "from": "h2.sinan@2",
+   "change": "本火修订，不升品阶：做完模型的题上，求解会话接连一次工具调用都没有就以故障结束时，司南按 2 的幂次退避再派，封顶 300 秒；人可以立即重试（执行模型重做 17 §4.3 第 4 条，1e）"
+  },
+  {
+   "fire": "h1.solo@4",
+   "from": "h1.solo@3",
+   "change": "本火修订，不升品阶：两份求解提示词的工具一行照 CLI 实际给的写（--bare 下自带文件工具只有 Read、Edit；新建文件用 Edit，找文件、搜内容用 exec）。cz 2026-12-06 真机看到写 PLAN.md 时 Write 不存在"
+  },
+  {
+   "fire": "h1.review@2",
+   "from": "h1.review@1",
+   "change": "本火修订，不升品阶：复核提示词的工具一行照 CLI 实际给的写（只有 Read；找文件、搜内容用 exec），原来写的 Glob、Grep 从没给到过"
+  },
+  {
+   "fire": "h1.solo@5",
+   "from": "h1.solo@4",
+   "change": "本火修订，不升品阶：做完模型的求解提示词加一步“对外的提交先验证再交”——交给外部判定前先在本地验证、留档编号写进计划那一行，判错先查原因，同一子问题连续判错 2 次就标卡住换路（焚决 19 YH6，第三轮 P11；吞 ZCode 证据先于提交、sapper 先核对再交的火意）"
+  },
+  {
+   "fire": "h3.base@4",
+   "from": "h3.base@3",
+   "change": "本火修订，不升品阶：做完模型的求解会话工具面多一样 plan（计划进账，体质修炼 010；17 二期 2a，焚决 19 YH3，吞 bb 共享黑板的火意）"
+  },
+  {
+   "fire": "h1.solo@6",
+   "from": "h1.solo@5",
+   "change": "本火修订，不升品阶：做完模型的求解提示词把计划从工作区的 PLAN.md 换成 plan 工具（开工先列、开始标 doing、做完标 done、卡住标 stuck；验证的留档编号写进那一项的 refs；简报里有前面会话的计划就接着做）（焚决 19 YH3）"
+  },
+  {
+   "fire": "h3.base@5",
+   "from": "h3.base@4",
+   "change": "本火修订，不升品阶：做完模型的求解会话工具面多一样 spawn（主循环把计划里的一项连同一份钱交给子任务，体质修炼 011）；子任务会话去掉 deliver、ask_human、spawn，多一样 writeback（只写回自己那项）（17 二期 2d，焚决 19 YH4，吞 swarm 多路并行、sapper 分工调度的火意）"
+  },
+  {
+   "fire": "h1.solo@7",
+   "from": "h1.solo@6",
+   "change": "本火修订，不升品阶：做完模型的求解提示词加一步“能分开做的项交给子任务”（spawn 带项、交代、钱、时限；交付前等子任务写回）；新加子任务提示词 solve-sub.md（只做交来的那一项，在自己的子目录里做，做完或卡住用 writeback 写回就收工）（焚决 19 YH4）"
+  },
+  {
+   "fire": "h2.sinan@4",
+   "from": "h2.sinan@3",
+   "change": "本火修订，不升品阶：参数加 broad_first（先广后深，缺省关）：做完模型的主循环列好计划后，第一遍把没开始的子题各交给一个子任务，每项的时限取离收尾的时间的 35% 按项数均分（至少 5 分钟、至多 30 分钟），钱取这次会话预留没花的 35% 按项数均分；开着时处境说这一遍怎么分，spawn 不给 minutes 就按这一份给（焚决 19 YH5，吞 Dsh 先快后深的火意）"
+  }
+ ]
+}
