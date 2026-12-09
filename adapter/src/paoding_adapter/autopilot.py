@@ -34,12 +34,18 @@
    工作目录里的东西、换一种做法。子任务在同一个工作目录（/workspace/sub/<项>）里接着做，前一次留下的文件都在。
 7. 交付闸（BJ3）。left 与 hands 同一个判断：此刻有空位就会交出去的项还有，主循环的交付先不收；没有了就收。
    闸拦下的，紧接着那次工具返回里就会被交出去，不会出现“闸在等、系统却不交”。
+8. 环境冷却（BJ7，设计 21 G1）。cooldown 里的项：一项的子任务接连因环境故障（起不来、流断在半路、被回收）结束，
+   由工具宿主判出并传进来。冷却中的项不作候选（既不是第一遍也不是轮转的）、不计入轮转时限的分母、也不算 left 里
+   “系统此刻还会交出去”的项——所以只剩冷却项时交付闸放行（别让主循环永远等一个坏环境，与 bb「预算耗尽转 blocked 不
+   挡收口」同一个意思）。cooldown 空集（缺省）时这一节不起作用，行为与原来逐字一样；真正据账判环境故障、排冷却时长，
+   在工具宿主与功法里（设计 21 第 4 节，单独一件，碰内核交 cz 过目）。
 """
 
 from __future__ import annotations
 
 import math
 from collections.abc import Iterable, Mapping
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from typing import Any
 
@@ -111,15 +117,22 @@ def lendable(reserve: int, spent: int) -> int:
     return max(0, min(keep_left, keep_line))
 
 
-def candidates(items: Iterable[Item], tries: Mapping[int, int], busy: set[int], p: Params) -> list[Item]:
-    """可以交给子任务的项（不看空位、时间与钱），交过次数少的先、同次数按计划次序。规则 1、2。"""
+def candidates(
+    items: Iterable[Item],
+    tries: Mapping[int, int],
+    busy: set[int],
+    p: Params,
+    cooldown: AbstractSet[int] = frozenset(),
+) -> list[Item]:
+    """可以交给子任务的项（不看空位、时间与钱），交过次数少的先、同次数按计划次序。规则 1、2、8。fan 按没做完的项数
+    算（冷却的项仍是没做完的，只是被搁置），不影响“单项计划不拆”。"""
     rows = list(items)
     open_rows = [x for x in rows if x.state != "done"]
     fan = len(open_rows) >= FAN_MIN
     out = []
     for x in open_rows:
         n = int(tries.get(x.id, 0))
-        if x.mine or x.id in busy or n >= p.max_tries:
+        if x.mine or x.id in busy or x.id in cooldown or n >= p.max_tries:
             continue
         if n == 0 and not fan:
             continue
@@ -138,11 +151,15 @@ def left(
     spent: int,
     p: Params,
     rate: float | None = None,
+    cooldown: AbstractSet[int] = frozenset(),
 ) -> list[int]:
     """交付闸看计划（BJ3）：此刻系统还会再交给子任务的项，与 hands 同一个判断（有空位就会交出去的那几项）。空的情形：
-    计划做完了；剩下的都交满了次数、或主循环自己在做；离收尾不到 item_min_s；分得出的钱不到一份。闸与自动分派
-    同源：闸拦下的，紧接着就会被交出去；闸放行的，自动分派也不会再交。"""
-    return [h.item for h in hands(items, tries, busy, ttc_s=ttc_s, reserve=reserve, spent=spent, p=p, rate=rate)]
+    计划做完了；剩下的都交满了次数、或主循环自己在做、或在环境冷却中（规则 8）；离收尾不到 item_min_s；分得出的钱不到
+    一份。闸与自动分派同源：闸拦下的，紧接着就会被交出去；闸放行的，自动分派也不会再交。"""
+    return [
+        h.item
+        for h in hands(items, tries, busy, ttc_s=ttc_s, reserve=reserve, spent=spent, p=p, rate=rate, cooldown=cooldown)
+    ]
 
 
 def hands(
@@ -155,19 +172,21 @@ def hands(
     spent: int,
     p: Params,
     rate: float | None = None,
+    cooldown: AbstractSet[int] = frozenset(),
 ) -> list[Hand]:
     """这一次该交给子任务的项。busy：此刻有子任务在做或等着派的项（同时没做完的子任务个数就是它的大小，内核不许同一项
     同时有两个）。ttc_s：离系统叫主循环收尾还有多久。reserve、spent：这次会话的预留与已花（毫美元）。rate：会话花钱的
-    速度（每秒毫美元），不知道给 None。"""
+    速度（每秒毫美元），不知道给 None。cooldown：环境冷却中的项（规则 8），不交、不计入时限分母。"""
     rows = list(items)
     free = p.parallel - len(busy)
     if free <= 0 or ttc_s < p.item_min_s:
         return []
-    cands = candidates(rows, tries, busy, p)
+    cands = candidates(rows, tries, busy, p, cooldown)
     if not cands:
         return []
     fresh = [x for x in cands if int(tries.get(x.id, 0)) == 0]
-    todo = [x for x in rows if x.state != "done" and not x.mine]  # 还要做的（含此刻有子任务在做的）
+    # 还要做的（含此刻有子任务在做的）；环境冷却中的项被搁置，不分它时间
+    todo = [x for x in rows if x.state != "done" and not x.mine and x.id not in cooldown]
     first_s = _box(ttc_s * p.pass_share * p.parallel / max(1, len(fresh)), p.item_min_s, p.item_cap_s, ttc_s)
     deep_s = _box(ttc_s * p.parallel / max(1, len(todo)), p.item_min_s, p.deep_cap_s, ttc_s)
     first_usd = int(max(0, reserve - spent) * p.pass_share / max(1, len(fresh)))
