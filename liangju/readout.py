@@ -10,6 +10,9 @@
   另记有访问申请没批的时长（可与任何状态同时；自动批的几秒就过去）。没有“到了界限”这一栏：到界限而没有会话的，
   记在“没有会话”里。
 - **逐会话**：运行流水的 session 起止两行，加上这个租约的模型请求（turn）、工具调用（tool）、出站（net）。
+- **上下文（分量账的动态半边，焚决 22 第 4 节）**：每个会话成功的模型请求里，头一次与最后一次的输入量（没缓存的、
+  读缓存的、写缓存的三段相加）、尾段（最后 TAIL 次）平均每次的输入量、耗时与首字节、读缓存占输入的千分比；
+  压缩接续（h4.carry，session 行 event=carry）接续了几次、各是哪一种。开局固定的那一半在评测台的分量账里。
 - **出站目标**：net 行按目标归（给了 group_re 就按它取的那一段归，比如平台题的实例名）。
 - **交付、求助、结束原因、告警**。
 
@@ -43,7 +46,7 @@ if str(ROOT) not in sys.path:  # 量具不是安装的包：从仓库根导入
 
 from liangju.common import read_json, read_jsonl, write_json  # noqa: E402
 
-VERSION = 1
+VERSION = 2  # 2：逐会话加上下文一栏（焚决 22 TN4）
 STATE_WORD = {
     "working": "在做",
     "idle": "没有会话",
@@ -55,6 +58,8 @@ STATE_WORD = {
 # 预算挡下的模型请求是定论，不算上游出错（与 scripts/alerts.py 同一套理由码）
 BUDGET_STOPS = frozenset({"task_reserve_exhausted", "problem_budget_exhausted", "global_cap_exhausted"})
 TOKENS = ("in", "out", "cache_read", "cache_write")
+INPUT = ("in", "cache_read", "cache_write")  # 一次请求的输入量：三段相加
+TAIL = 10  # 尾段：一个会话最后这么多次成功的模型请求
 
 
 # ---------------------------------------------------------------- 时间怎么花的
@@ -172,6 +177,8 @@ def sessions(rows: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
                 "max_in": 0,
                 "first_ms_max": 0,
                 "net": 0,
+                "carries": {},
+                "_ok": [],  # 成功的模型请求 (输入量, 读缓存, 耗时, 首字节)：算上下文一栏，出表前拿掉
             },
         )
 
@@ -187,6 +194,9 @@ def sessions(rows: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
                 s["start_ts"], s["role"], s["target"] = r.get("ts"), r.get("role"), r.get("target")
             elif ev == "launch":
                 s["model"] = r.get("model")
+            elif ev == "carry":  # 压缩接续：租约不换，按接续包的来路（模型交了摘要 / 机械包）计
+                mode = str(r.get("status") or "?")
+                s["carries"][mode] = s["carries"].get(mode, 0) + 1
             elif ev == "end":
                 s["end_ts"] = r.get("ts")
                 for f in ("status", "outcome", "cli_end", "delivered", "written", "asked_wait"):
@@ -212,14 +222,37 @@ def sessions(rows: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
                 s["tokens"][t] += int(r.get(t) or 0)
             s["max_in"] = max(s["max_in"], sum(int(r.get(t) or 0) for t in ("in", "cache_read", "cache_write")))
             s["first_ms_max"] = max(s["first_ms_max"], int(r.get("first_ms") or 0))
+            if int(r.get("status") or 0) == 200:
+                size = sum(int(r.get(t) or 0) for t in INPUT)
+                s["_ok"].append(
+                    (size, int(r.get("cache_read") or 0), int(r.get("ms") or 0), int(r.get("first_ms") or 0))
+                )
         elif k == "net":
             rec(lease)["net"] += 1
     out = []
     for s in by.values():
         if isinstance(s["start_ts"], int) and isinstance(s["end_ts"], int):
             s["minutes"] = round((s["end_ts"] - s["start_ts"]) / 60000, 1)
+        s["context"] = context(s.pop("_ok"))
         out.append(s)
     return sorted(out, key=lambda s: (s["start_ts"] is None, s["start_ts"] or 0, s["lease"]))
+
+
+def context(ok: Sequence[tuple[int, int, int, int]]) -> dict[str, Any] | None:
+    """一个会话的上下文读数（分量账的动态半边）：ok 是按先后的成功请求 (输入量, 读缓存, 耗时, 首字节)。没有即 None。"""
+    if not ok:
+        return None
+    tail = ok[-TAIL:]
+    total = sum(x[0] for x in ok)
+    return {
+        "requests": len(ok),
+        "first_in": ok[0][0],
+        "last_in": ok[-1][0],
+        "tail_in": round(sum(x[0] for x in tail) / len(tail)),
+        "tail_ms": round(sum(x[2] for x in tail) / len(tail)),
+        "tail_first_ms": round(sum(x[3] for x in tail) / len(tail)),
+        "cache_permille": round(1000 * sum(x[1] for x in ok) / total) if total else 0,
+    }
 
 
 def targets(rows: Iterable[Mapping[str, Any]], group_re: str | None = None) -> list[dict[str, Any]]:
@@ -318,6 +351,7 @@ def readout(
             "calls": sum(s["calls"] for s in ss),
             "gate_refusals": sum(s["gate_refusals"] for s in ss),
             "net": sum(s["net"] for s in ss),
+            "carries": sum(sum(s["carries"].values()) for s in ss),
         },
         "end_reasons": dict(sorted(ends.items())),
         "targets": targets(rows, group_re),
@@ -369,6 +403,34 @@ def markdown(r: Mapping[str, Any]) -> str:
         f"合计：{tot['sessions']} 个会话，模型请求 {tot['requests']} 次"
         f"（出错 {tot['request_errors']}、预算挡下 {tot['budget_stops']}），{tot['usd_milli']} 毫美元，"
         f"工具调用 {tot['calls']} 次，交付闸退回 {tot['gate_refusals']} 次，出站命令 {tot['net']} 条。",
+        "",
+        "## 上下文（分量账的动态半边）",
+        "",
+        f"成功的模型请求里：头一次与最后一次的输入量（token），尾段（最后 {TAIL} 次）平均每次的输入量、耗时与首字节，"
+        "读缓存占输入的比例，压缩接续了几次。",
+        "",
+        "| 租约 | 成功请求 | 头一次输入 | 最后一次输入 | 尾段输入 "
+        "| 尾段耗时（秒） | 尾段首字节（秒） | 读缓存 | 接续 |",
+        "|---|---|---|---|---|---|---|---|---|",
+    ]
+    for s in r["sessions"]:
+        c = s["context"]
+        if c is None:
+            continue
+        carried = "、".join(f"{k} {v}" for k, v in sorted(s["carries"].items())) or "—"
+        cells = [
+            s["lease"],
+            c["requests"],
+            c["first_in"],
+            c["last_in"],
+            c["tail_in"],
+            round(c["tail_ms"] / 1000, 1),
+            round(c["tail_first_ms"] / 1000, 1),
+            f"{round(c['cache_permille'] / 10)}%",
+            carried,
+        ]
+        lines.append("| " + " | ".join(str(x) for x in cells) + " |")
+    lines += [
         "",
         "## 结束原因",
         "",

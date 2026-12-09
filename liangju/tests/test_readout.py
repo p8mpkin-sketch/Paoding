@@ -18,6 +18,8 @@ if str(ROOT) not in sys.path:
 
 from liangju import readout as ro  # noqa: E402
 
+TAIL = ro.TAIL
+
 MIN = 60_000
 
 
@@ -177,6 +179,59 @@ def test_each_session_gets_its_requests_tools_and_outbound_and_how_it_ended():
     )
 
 
+def test_each_session_gets_how_its_context_grew_and_how_the_tail_ran():
+    """分量账的动态半边（焚决 22 TN4）：只数成功的请求；尾段是最后 TAIL 次；读缓存占输入的千分比。"""
+    a, b = ro.sessions(rows())
+    assert a["context"] == {
+        "requests": 1,
+        "first_in": 5000,
+        "last_in": 5000,
+        "tail_in": 5000,
+        "tail_ms": 4000,
+        "tail_first_ms": 900,
+        "cache_permille": 0,
+    }  # 502 与预算挡下的那两次不算
+    assert b["context"]["cache_permille"] == round(1000 * 90000 / 91000) and b["carries"] == {}
+
+
+def test_a_long_session_shows_its_tail_and_its_carries():
+    """一个长会话：输入量一路涨，到线接续了两次（一次模型交了摘要、一次机械包）。尾段只看最后 TAIL 次。"""
+    n = TAIL + 5
+    rs = [{"n": 1, "ts": 0, "kind": "session", "event": "start", "lease": "l_1", "role": "solve"}]
+    for i in range(n):
+        rs.append(
+            {
+                "n": len(rs) + 1,
+                "ts": (i + 1) * MIN,
+                "kind": "turn",
+                "lease": "l_1",
+                "req": i + 1,
+                "status": 200,
+                "in": 1000,
+                "cache_read": 10_000 * (i + 1),
+                "cache_write": 0,
+                "ms": 1000 * (i + 1),
+                "first_ms": 100 * (i + 1),
+            }
+        )
+    for mode in ("checkpoint", "mechanical"):
+        rs.append(
+            {"n": len(rs) + 1, "ts": n * MIN, "kind": "session", "event": "carry", "lease": "l_1", "status": mode}
+        )
+    (s,) = ro.sessions(rs)
+    tail = range(n - TAIL + 1, n + 1)
+    c = s["context"]
+    assert (c["requests"], c["first_in"], c["last_in"]) == (n, 11_000, 1000 + 10_000 * n)
+    assert c["tail_in"] == round(sum(1000 + 10_000 * i for i in tail) / TAIL)
+    assert c["tail_ms"] == round(sum(1000 * i for i in tail) / TAIL)
+    assert c["tail_first_ms"] == round(sum(100 * i for i in tail) / TAIL)
+    assert s["carries"] == {"checkpoint": 1, "mechanical": 1}
+    r = ro.readout([], rs, "p1")
+    assert r["totals"]["carries"] == 2
+    md = ro.markdown(r)
+    assert "## 上下文（分量账的动态半边）" in md and "| checkpoint 1、mechanical 1 |" in md
+
+
 def test_outbound_groups_by_the_platform_problem_when_given_a_pattern():
     raw = ro.targets(rows())
     assert [g["target"] for g in raw][0] in {
@@ -209,6 +264,7 @@ def test_the_whole_readout_and_its_markdown_carry_no_text_from_the_ledger(tmp_pa
         "calls": 3,
         "gate_refusals": 1,
         "net": 3,
+        "carries": 0,
     }
     assert r["end_reasons"] == {"released/done/success": 1, "released/nothing/success": 1}
     m = r["milestones"]
