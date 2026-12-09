@@ -21,12 +21,21 @@
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from .autopilot import FAN_MIN
+from .autopilot import Params as AutoParams
+
 VENV = "/workspace/.venv"  # pip 装的落在哪（执行层 taskenv.VENV；它不在执行层的契约里，这里抄一份，测试对齐）
 FAIL_STREAK = 3  # 同一签名连续失败到这么多次提醒换路（与网页过程页 story.ts 的 FAIL_STREAK 同一个数）
+# 原地打转（焚决 20 BJ4，吞 verialabs 求解群的 loop_detect）：同样的命令、同样的结果在最近 LOOP_WINDOW 次执行里出现到
+# LOOP_WARN 次提醒一句、到 LOOP_BREAK 次再说重一点。不论成败：命令与输出都没变，再跑也不会变出新东西
+LOOP_WINDOW = 12
+LOOP_WARN = 3
+LOOP_BREAK = 5
 IDLE_ROUNDS = 3  # 连续这么多次续接都是空转（一上来就停）：续接词换成三选一
 MARKS = (50, 75, 90)  # 余量越过这几条线时在工具返回里说一句
 TIER_WORDS = {
@@ -95,6 +104,8 @@ class Situation:
     # 关着（缺省）或开在旧功法下的题 None。只给主循环
     broad_first: dict[str, Any] | None = None
     plan_todo: int = 0  # 计划里没开始、也没交给子任务的项数（先广后深第一遍按它均分）
+    # 自动分派与轮转（h2.sinan@5 的 broad_first.auto，焚决 20 BJ1–BJ3）：开着时是那几个参数，关着 None。只给主循环
+    autopilot: AutoParams | None = None
 
     # ---------- 渲染 ----------
 
@@ -125,12 +136,14 @@ class Situation:
                 "- 无人值守：这个任务没有人会答复求助，要等的求助会被拒。不要停下等人；缺的东西换一条路，"
                 "实在拿不到，到收尾线时在交付里写明缺什么。"
             )
-        if self.spawn_tool:
+        if self.spawn_tool and self.autopilot is not None:
+            out.append(f"- 自动分派：{self.autopilot_line()}")
+        elif self.spawn_tool:
             out.append(
                 "- 子任务：计划里互相独立的项可以用 spawn 交给子任务，各自的上下文、各自的钱（从这次会话的预留里分），"
                 "同时做。子任务做完会把结果写回那一项，下一次工具返回里告诉你；只有你能交付。"
             )
-        if self.spawn_tool and self.broad_first:
+        if self.spawn_tool and self.broad_first and self.autopilot is None:
             out.append(f"- 先广后深：{self.first_pass_line()}")
         out.append(
             "- 交付：做完了就交（answered）。部分完成（partial）与受阻（blocked）要等钱或时间用到 "
@@ -143,6 +156,11 @@ class Situation:
             + (
                 "有子任务还没写回时，到收尾线之前哪一种都先不收：用 spawn 的 wait_s 等它们写回。"
                 if self.spawn_tool
+                else ""
+            )
+            + (
+                "计划里还有系统能再交给子任务的项时，到收尾线之前也一样不收（做完了也不收）：等它们做完或试满次数。"
+                if self.spawn_tool and self.autopilot is not None
                 else ""
             )
         )
@@ -243,6 +261,22 @@ class Situation:
         return (
             f"计划里还有 {self.plan_todo} 项没开始、也没交出去。先走一遍：每项交给一个子任务，"
             f"各给约 {duration(secs)}、{money(usd)}（{rule}）。{tail}"
+        )
+
+    def autopilot_line(self) -> str:
+        """自动分派那一行（焚决 20 BJ1–BJ3）：系统替主循环分题、到时换人、计划没做完不收交付。数取自功法参数。"""
+        p = self.autopilot
+        assert p is not None
+        pct = round(p.pass_share * 100)
+        return (
+            f"计划里没做完的有 {FAN_MIN} 项以上时，没做完的项系统会自动交给子任务，同时至多 {p.parallel} 个，"
+            "各自的上下文、各自的钱（从这次会话的预留里分）。第一遍每项给一段短时限（离收尾的时间取 "
+            f"{pct}%、按 {p.parallel} 个空位与没交过的项数均分，每项 {duration(p.item_min_s)}到 "
+            f"{duration(p.item_cap_s)}）。到时没做出来的，系统再交给一个新的子任务接着做：交代里带上次写回的做到哪，"
+            f"叫它换一种做法；剩下的项越少每次给得越长（至多 {duration(p.deep_cap_s)}），每项至多交 {p.max_tries} 次，"
+            f"离收尾不到 {duration(p.item_min_s)}就不再交。你不用自己 spawn 这些项，也不要自己去做它们；"
+            "你自己要做的项标 doing，系统就不分它；不用再做的项标 done、写一句为什么。你的事：看写回（下一次工具返回"
+            "里会告诉你）、把结论并进答案、核对、最后交付；等写回用 spawn 带 wait_s。"
         )
 
     def time_to_close_s(self) -> float:
@@ -347,6 +381,31 @@ def failed(tool: str, out: Mapping[str, Any]) -> bool:
 def plan_word(plan_tool: bool) -> str:
     """计划在哪：有 plan 工具的会话说“计划”（进账的那一份，人从进度板上看），没有的照旧是工作区里的文件。"""
     return "计划" if plan_tool else " /workspace/PLAN.md "
+
+
+def loop_signature(tool: str, args: Mapping[str, Any], out: Mapping[str, Any]) -> str | None:
+    """原地打转看的签名（焚决 20 BJ4，吞 verialabs 求解群的 LoopDetector）：exec 跑完了的一次，整条命令（空白归一）连同
+    退出码与输出的摘要。命令与结果都一样才算同一次：改了脚本再跑、输出变了，不算打转。别的工具、转到后台还没结束的
+    不看（主循环等子任务、看计划本来就要一遍遍地调）。"""
+    cmd = args.get("cmd") if tool == "exec" else None
+    if not isinstance(cmd, str) or not cmd.strip() or not isinstance(out.get("exit_code"), int):
+        return None
+    seen = hashlib.sha256(str(out.get("output") or "").encode()).hexdigest()[:16]
+    return f"{' '.join(cmd.split())[:500]}\0{out['exit_code']}\0{seen}"
+
+
+def loop_note(n: int, sub: bool) -> str:
+    """同一条命令、同样的结果在最近 LOOP_WINDOW 次执行里出现到第 n 次时的提醒。"""
+    if n < LOOP_BREAK:
+        return (
+            f"这条命令在你最近 {LOOP_WINDOW} 次执行里已经跑了 {n} 次，结果都一样。"
+            "退一步：换一种做法或换个工具，别再原样跑它。"
+        )
+    out = "写回 stuck，写清已经排除了什么" if sub else "在计划里把这一项标成卡住，先去做别的项"
+    return (
+        f"这条命令在你最近 {LOOP_WINDOW} 次执行里已经跑了 {n} 次，结果都一样，你在原地打转。别再走这条路：换一种"
+        f"完全不同的做法；实在没有别的路，就{out}。"
+    )
 
 
 def fail_note(sig: str, n: int, plan_tool: bool = False) -> str:

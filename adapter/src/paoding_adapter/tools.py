@@ -30,6 +30,7 @@ import logging
 import secrets
 import threading
 import time
+from collections import Counter, deque
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -51,6 +52,7 @@ from paoding_graph.contract import (
     wall_used_ms,
 )
 
+from . import autopilot as ap
 from . import creds, tunshi
 from . import situation as sit
 
@@ -103,7 +105,8 @@ class Session:
     # 有它时会话不交付、不求助、不再分，做完用 writeback 写回那一项；exec 缺省在 /workspace/sub/<项> 里跑
     sub: dict[str, Any] | None = None
     written: str | None = None  # 子任务写回时的状态（done | stuck）：会话运行器据此结束、释放租约
-    # 交付闸退回了几次，按缘由分（subtasks：子任务没写回；not_final：没到收尾线）。只计数，进会话记录与日志，
+    # 交付闸退回了几次，按缘由分（subtasks：子任务没写回；plan：计划里还有系统能再交的项，焚决 20 BJ3；
+    # not_final：没到收尾线）。只计数，进会话记录与日志，
     # 给评测与运维数闸的效果用（19 YH1）；不进事件账，不改会话看到的任何东西
     gate_refusals: dict[str, int] = field(default_factory=dict)
 
@@ -150,6 +153,18 @@ def _mask_deep(x: Any, secrets: tuple[str, ...]) -> tuple[Any, bool]:
 
 def _err(code: str, detail: str) -> dict[str, Any]:
     return {"ok": False, "code": code, "detail": detail}
+
+
+RATE_MIN_S = 60  # 估花钱速度至少要看这么多秒的会话（autopilot 规则 5）
+
+
+def _handed_words(handed: list[dict[str, Any]]) -> str:
+    """自动分派交出去之后，在工具返回里对主循环说的那一句。"""
+    items = "、".join(f"第 {h['item']} 项" for h in handed)
+    return (
+        f"系统把计划里{items}交给了子任务（各自的时限与钱见 handed）。这些项你不要再做；用 spawn 带 wait_s 等它们"
+        "写回，写回会在下一次工具返回里告诉你。你自己要做的项标 doing，系统就不分它。"
+    )
 
 
 class ToolHost:
@@ -203,6 +218,8 @@ class ToolHost:
         self._since_plan = 0  # 上一次更新计划以来的工具调用数（plan 工具的提醒，17 §9.2）
         self.on_reserve = on_reserve
         self._told: set[str] = set()  # 主循环已经被告知做完了的子任务（体质修炼 011）
+        self._refused: set[int] = set()  # 自动分派交不出去（内核拒了）的项：这次会话里不再自动交，闸也不再等它
+        self._recent: deque[str] = deque(maxlen=sit.LOOP_WINDOW)  # 最近几次 exec 的命令与结果（原地打转，焚决 20 BJ4）
         if situation is not None:
             self._used = self._usage()
             self._hints = {str(h["id"]) for h in self._open_hints()}  # 开起时已有的指导在任务包里，不再送一遍
@@ -250,6 +267,12 @@ class ToolHost:
         lines = self._crossed()
         if lines:
             extra["crossed"] = lines
+        loop = sit.loop_signature(name, args if isinstance(args, Mapping) else {}, out)
+        if loop is not None:  # 原地打转（焚决 20 BJ4）：同样的命令与结果在最近几次执行里到第 3、第 5 次各说一句
+            self._recent.append(loop)
+            n = self._recent.count(loop)
+            if n in (sit.LOOP_WARN, sit.LOOP_BREAK):
+                extra["loop"] = sit.loop_note(n, self.s.sub is not None)
         sig = sit.signature(name, args if isinstance(args, Mapping) else {})
         if sit.failed(name, out):
             n = self._fails[sig] = self._fails.get(sig, 0) + 1
@@ -270,6 +293,9 @@ class ToolHost:
                 {"id": h["id"], "text": h["text"], **({"answers": list(h["answers"])} if h.get("answers") else {})}
                 for h in news
             ]
+        handed = self._autopilot()
+        if handed:
+            extra["auto"] = {"handed": handed, "detail": _handed_words(handed)}
         return {**out, **extra} if extra else out
 
     def _usage(self) -> dict[str, float]:
@@ -307,6 +333,11 @@ class ToolHost:
         self._used = now
         return lines
 
+    def _round_start(self) -> int:
+        """这一轮从哪条事件起算：最后一次追问的 seq；没有追问即开题（与内核 work.open_round 同一个算法）。"""
+        p = self.reader.state["problems"][self.s.pid]
+        return max([int(p["opened_seq"]), *(int(u["seq"]) for u in p.get("follow_ups") or [])])
+
     def _not_final_yet(self, outcome: Any) -> dict[str, Any] | None:
         """交付闸（19 YH1；17 §8.3“交付只用于最终答案”）：做完模型的求解会话，钱和时间都还没到收尾线时，
         部分完成（partial）与受阻（blocked）不收，退回一句还剩多少、该怎么做；账里不记交付。
@@ -319,7 +350,7 @@ class ToolHost:
         if x is None or self.analysis is not None or self.s.closing or outcome not in ("partial", "blocked"):
             return None
         p = self.reader.state["problems"][self.s.pid]
-        start = max([int(p["opened_seq"]), *(int(u["seq"]) for u in p.get("follow_ups") or [])])
+        start = self._round_start()
         h = p.get("halted")
         if h is not None and int(h["seq"]) > start:
             return None
@@ -611,7 +642,7 @@ class ToolHost:
         if not busy:
             return None
         p = self.reader.state["problems"][self.s.pid]
-        start = max([int(p["opened_seq"]), *(int(u["seq"]) for u in p.get("follow_ups") or [])])
+        start = self._round_start()
         h = p.get("halted")
         if h is not None and int(h["seq"]) > start:
             return None
@@ -620,6 +651,149 @@ class ToolHost:
             "not_final",
             f"还没交出去：子任务 {names}还没写回。用 spawn 带 wait_s 等它们写回（做完会在工具返回里告诉你），"
             "把它们的结果并进答案再交；钱或时间到收尾线时可以直接交，在做的子任务会被叫停。",
+        )
+
+    # ---------- 自动分派与轮转（焚决 20 BJ1–BJ3；h2.sinan@5 的 broad_first.auto） ----------
+
+    def _auto_on(self) -> ap.Params | None:
+        """自动分派此刻管不管这次会话：做完模型的主循环、功法里开着、不在收尾、这一轮没交付也没叫停。"""
+        x = self.situation
+        if x is None or x.autopilot is None or "spawn" not in self.s.tools or self.s.sub is not None:
+            return None
+        if self.s.closing or self.s.delivered:
+            return None
+        p = self.reader.state["problems"][self.s.pid]
+        start = self._round_start()
+        h = p.get("halted")
+        if (h is not None and int(h["seq"]) > start) or any(int(d["seq"]) > start for d in p.get("deliveries") or []):
+            return None
+        return x.autopilot
+
+    def _auto_view(self) -> tuple[list[ap.Item], Counter[int], set[int]]:
+        """把账里的事实折成自动分派要的三样：计划里的各项（主循环自己标了在做的、这次会话里自动交被内核拒过的记
+        mine）、这一轮每项交过几次（没领到租约就过去了的不算）、此刻有子任务在做或等着派的项。"""
+        st = self.reader.state
+        p = st["problems"][self.s.pid]
+        start = self._round_start()
+        sps = [x for x in self._spawns() if int(x["seq"]) > start and x["state"] != "dropped"]
+        tries = Counter(int(x["item"]) for x in sps)
+        busy = {int(x["item"]) for x in sps if x["state"] in ("pending", "running")}
+        items = []
+        for r in p.get("plan") or []:
+            by = st["leases"].get(str(r.get("lease") or ""))
+            mine = r["state"] == "doing" and by is not None and by["kind"] == "solve" and by.get("target") is None
+            mine = mine or int(r["id"]) in self._refused
+            items.append(ap.Item(int(r["id"]), str(r["state"]), str(r["title"]), str(r.get("note") or ""), mine))
+        return items, tries, busy
+
+    def _rate(self) -> float | None:
+        """会话花钱的速度（每秒毫美元）的估计，按速度给子任务钱用（autopilot 规则 5）：这一轮做过的子任务合计花的
+        除以合计用的秒数（领租约起到结束，还在做的到此刻）；合计不到一分钟时用主循环这次会话自己的；都没有：None。"""
+        if self.wall_clock is None:
+            return None
+        st = self.reader.state
+        now = self.wall_clock()
+        start = self._round_start()
+        spent = secs = 0.0
+        for sp in self._spawns():
+            lease = st["leases"].get(str(sp.get("sub_lease") or ""))
+            issued: Any = lease.get("issued_ts") if lease is not None else None
+            if int(sp["seq"]) <= start or lease is None or not isinstance(issued, int):
+                continue
+            ended: Any = lease.get("ended_ts")
+            end = ended if isinstance(ended, int) else now
+            spent += int(sp.get("spent_usd_milli") or 0)
+            secs += max(0, end - issued) / 1000
+        if secs >= RATE_MIN_S and spent > 0:
+            return spent / secs
+        main: Mapping[str, Any] = st["leases"].get(self.s.lease_id) or {}
+        issued = main.get("issued_ts")
+        own = sit.lease_spent(st, self.s.lease_id)
+        if isinstance(issued, int) and (now - issued) / 1000 >= RATE_MIN_S and own > 0:
+            return own / ((now - issued) / 1000)
+        return None
+
+    def _autopilot(self) -> list[dict[str, Any]]:
+        """主循环每次工具调用之后看一眼：计划里有该交给子任务的项，就以这次会话的名义逐项交（内核照旧逐条校验）。
+        交出去的写进这次工具返回的 auto；被内核拒了就停在那一项，记一行日志，下一次调用再看。"""
+        pr = self._auto_on()
+        if pr is None:
+            return []
+        x = self.situation
+        assert x is not None
+        self._usage()  # 处境里用掉的钱与时间更新到此刻
+        self._sync_reserve()
+        items, tries, busy = self._auto_view()
+        todo = ap.hands(
+            items,
+            tries,
+            busy,
+            ttc_s=x.time_to_close_s(),
+            reserve=x.reserve,
+            spent=x.lease_spent,
+            p=pr,
+            rate=self._rate(),
+        )
+        out: list[dict[str, Any]] = []
+        for h in todo:
+            body = {"item": h.item, "brief": h.brief, "usd_milli": h.usd_milli, "wall_s": h.wall_s}
+            res = self.graph.submit(
+                self.s.token,
+                self.s.pid,
+                f"auto:{self.s.lease_id}:{self._nonce}:{self._n}:{h.item}:{h.nth}",
+                [{"op": "spawn", "body": body}],
+            )
+            r = res["results"][0]
+            if not r.get("ok"):  # 内核拒了（该交的数与内核的校验不一致）：这一项这次会话里留给主循环自己
+                self._refused.add(h.item)
+                LOG.warning("会话 %s 自动分派第 %d 项没交出去：%s", self.s.lease_id, h.item, r.get("code"))
+                break
+            out.append(
+                {
+                    "item": h.item,
+                    "subtask": r["id"],
+                    "nth": h.nth,
+                    "time_box": sit.duration(h.wall_s),
+                    "usd": sit.money(h.usd_milli),
+                }
+            )
+        if out:
+            self._sync_reserve()
+            LOG.info("会话 %s 自动分派了 %d 项：%s", self.s.lease_id, len(out), [o["item"] for o in out])
+        return out
+
+    def _plan_left(self) -> dict[str, Any] | None:
+        """交付闸看计划（焚决 20 BJ3，吞 ZCode 的完成核验与 DeepSeek Harness 的目标轮）：自动分派开着时，收尾线之前
+        计划里还有系统此刻就会交给子任务的项，哪一种交付都不收（做完了也不收）。都做完了（不用再做的主循环标 done），
+        或剩下的每项都交满了次数、主循环自己在做、自动交被内核拒过，或离收尾已经不到一次的时间、分得出的钱不到
+        一份，就收（与 autopilot.hands 同一个判断）。"""
+        pr = self._auto_on()
+        if pr is None:
+            return None
+        x = self.situation
+        assert x is not None
+        if any(v >= x.soft_line for v in self._usage().values()):  # 钱或时间到收尾线：与另两条闸同一个放行
+            return None
+        self._sync_reserve()
+        items, tries, busy = self._auto_view()
+        ids = ap.left(
+            items,
+            tries,
+            busy,
+            ttc_s=x.time_to_close_s(),
+            reserve=x.reserve,
+            spent=x.lease_spent,
+            p=pr,
+            rate=self._rate(),
+        )
+        if not ids:
+            return None
+        names = "、".join(f"第 {i} 项" for i in ids)
+        return _err(
+            "not_final",
+            f"还没交出去：计划里{names}还没做完，系统会接着把它们交给新的子任务（每项至多 {pr.max_tries} 次，"
+            f"到离收尾不到 {sit.duration(pr.item_min_s)}为止）。用 spawn 带 wait_s 等写回，把做出来的并进答案；"
+            "钱或时间到收尾线时可以直接交。做完了的、不用再做的项在计划里标 done（不用再做的写一句为什么）。",
         )
 
     def _spawn(self, a: Obj) -> dict[str, Any]:
@@ -909,9 +1083,10 @@ class ToolHost:
         if extra:
             raise BadBody(f"deliver 只收 {sorted(allowed)}，多了 {sorted(extra)}")
         busy = self._subtasks_busy()
-        early = busy or self._not_final_yet(a.get("outcome"))
+        plan_left = self._plan_left() if busy is None else None
+        early = busy or plan_left or self._not_final_yet(a.get("outcome"))
         if early is not None:
-            why = "subtasks" if busy is not None else "not_final"
+            why = "subtasks" if busy is not None else "plan" if plan_left is not None else "not_final"
             self.s.gate_refusals[why] = self.s.gate_refusals.get(why, 0) + 1
             said = a.get("outcome")  # 模型写的：只认三种取值，别的不照抄进日志
             LOG.info(

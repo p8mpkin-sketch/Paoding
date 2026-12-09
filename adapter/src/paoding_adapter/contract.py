@@ -2,6 +2,7 @@
 
 from typing import Any, Protocol
 
+from . import autopilot  # noqa: F401  自动分派与轮转的纯函数（焚决 20 BJ1–BJ3）：评测台的离线模拟赛用同一份
 from .activity import SEGMENT_MEDIA, ChainBroken, replay_segments  # noqa: F401
 from .backend import (  # noqa: F401
     DRIVER_LIB_IN_CONTAINER,

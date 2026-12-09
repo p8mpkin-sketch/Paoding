@@ -42,15 +42,17 @@
 
 ### 子任务（体质修炼 011，焚决 19 YH4）
 
-`/work` 给的带目标的 `solve`（`target` 是 `sp_<seq>`）是主循环交给子任务的一项。司南照常领租约：预留就是主循环分给它的那一份（`usd_milli`），时限是给的那段（`wall_s`，没给就是题的时限）。本模块不决定分不分、分多少：那是主循环（会话里的 `spawn` 工具）的事，内核做机械检查。
+`/work` 给的带目标的 `solve`（`target` 是 `sp_<seq>`）是主循环交给子任务的一项。司南照常领租约：预留就是主循环分给它的那一份（`usd_milli`），时限是给的那段（`wall_s`，没给就是题的时限）。本模块不决定分不分、分多少：那是主循环那条会话的事（会话里的 `spawn` 工具，或 `h2.sinan@5` 起适配层以主循环的名义自动分派，见下节），内核做机械检查。
 
-### 先广后深（h2.sinan@4 的 `broad_first`，焚决 19 YH5，缺省关）
+### 先广后深与自动分派（h2.sinan 的 `broad_first`，焚决 19 YH5、20 BJ1–BJ3；`@5` 起缺省开）
 
-功法参数 `broad_first = {on, pass_share, item_min_s, item_cap_s}`。`on` 为 `false`（`h2.sinan@4` 的取值）时什么都不变。开着时（要另升一版火、照功法换版的流程走）由适配层用：做完模型的主循环在处境里读到第一遍怎么分（每项的时限取离收尾的时间的 `pass_share` 按没开始、也没交出去的项数均分，夹在 `[item_min_s, item_cap_s]` 里；钱取这次会话预留没花的 `pass_share` 按项数均分），`spawn` 不给 `minutes` 时按这一份给时限。司南的派工不因它改变：子任务照 `/work` 的次序领租约，同时在做的个数仍受 `max_sessions` 约束。
+功法参数 `broad_first = {on, pass_share, item_min_s, item_cap_s, auto, parallel, deep_cap_s, max_tries}`（后四项 `h2.sinan@5` 起有）。`on` 为 `false`（`h2.sinan@4` 的取值）时什么都不变。`on` 开、`auto` 没开时由适配层用：做完模型的主循环在处境里读到第一遍怎么分（每项的时限取离收尾的时间的 `pass_share` 按没开始、也没交出去的项数均分，夹在 `[item_min_s, item_cap_s]` 里；钱取这次会话预留没花的 `pass_share` 按项数均分），`spawn` 不给 `minutes` 时按这一份给时限。`auto` 也开着（`h2.sinan@5`）时，适配层（`paoding_adapter.autopilot`）在主循环每次工具调用之后替它把计划里没做完的项交给子任务（同时至多 `parallel` 个；第一遍短时限，到时没做出来的换一个新的子任务接着做，剩下的项越少每次给得越长、至多 `deep_cap_s`，每项至多 `max_tries` 次），计划里还有它会再交的项时主循环的交付先不收。这些都以主循环的租约提交 `spawn`，内核照旧逐条校验。
+
+司南的派工不因它改变：子任务照 `/work` 的次序领租约，同时在做的个数仍受 `max_sessions` 约束。组装根的 `max_sessions` 缺省 5（主循环加 `parallel` 个子任务）；配得比 `parallel + 1` 小时，多出来的子任务排队，时限从领租约起算、排队不吃时限，只是一遍走得慢。
 
 司南提交的只有 `lease`（I8）；judge 项不归它领。M0 的循环在进程内经 `GraphPort`、`GraphReader` 读写，与 HTTP 的 `/work`、`/leases` 是同一个投影与同一条提议通道。
 
-部署形态：`scripts/run.py`（组装根 `scripts/stack.py`）在一个进程里起图服务、判官运行器、司南、哮天犬，各自一个循环并行；司南每道未关的题一个实例与一个调度循环，`collect` → `pick` → `dispatch`，会话在该实例的线程池里并行（配置 `max_sessions`，默认 3）；会话的开始与结束各记一行日志，等待与停机原因只在变化时记一行。关题时还在途的会话由该循环叫停。判官与司南并行，所以 `wait_for_judges` 也看在途的判官租约。
+部署形态：`scripts/run.py`（组装根 `scripts/stack.py`）在一个进程里起图服务、判官运行器、司南、哮天犬，各自一个循环并行；司南每道未关的题一个实例与一个调度循环，`collect` → `pick` → `dispatch`，会话在该实例的线程池里并行（配置 `max_sessions`，组装根缺省 5，`SinanConfig` 缺省 3）；会话的开始与结束各记一行日志，等待与停机原因只在变化时记一行。关题时还在途的会话由该循环叫停。判官与司南并行，所以 `wait_for_judges` 也看在途的判官租约。
 
 T-1 开关（`SinanConfig`）：`order_by_gain`（关掉后按 `/work` 的顺序）、`wait_for_judges`（判定未决时不开新任务；“未决”= `/work` 里还有 judge 项，或判官已领走请求而裁决未落盘）、`thin_bootstrap`（Bootstrap 的预留封顶）。
 
