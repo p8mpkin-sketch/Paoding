@@ -122,7 +122,7 @@
      "bytes": 108,
      "cache": "首条用户消息",
      "chars": 42,
-     "owner": "h1.solo@9"
+     "owner": "h1.solo@4"
     },
     "工具定义": {
      "bytes": 2495,
@@ -134,7 +134,7 @@
      "bytes": 3127,
      "cache": "稳定前缀",
      "chars": 1287,
-     "owner": "h1.solo@9"
+     "owner": "h1.solo@4"
     }
    },
    "conditional": {
@@ -149,7 +149,7 @@
    },
    "conditional_chars": 1307,
    "dispersible_permille": 405,
-   "fire": "h1.solo@9",
+   "fire": "h1.solo@4",
    "fixed_chars": 3278,
    "tools": [
     "exec",
@@ -160,22 +160,22 @@
   "solve·做完模型": {
    "cols": {
     "复述": {
-     "bytes": 171,
+     "bytes": 163,
      "cache": "首条用户消息",
-     "chars": 67,
-     "owner": "h1.solo@9"
+     "chars": 73,
+     "owner": "h1.solo@4"
     },
     "工具定义": {
-     "bytes": 5451,
+     "bytes": 4482,
      "cache": "稳定前缀",
-     "chars": 3861,
+     "chars": 3214,
      "owner": "适配层"
     },
     "角色提示": {
-     "bytes": 5448,
+     "bytes": 4057,
      "cache": "稳定前缀",
-     "chars": 2144,
-     "owner": "h1.solo@9"
+     "chars": 1651,
+     "owner": "h1.solo@4"
     }
    },
    "conditional": {
@@ -189,16 +189,15 @@
     }
    },
    "conditional_chars": 1286,
-   "dispersible_permille": 364,
-   "fire": "h1.solo@9",
-   "fixed_chars": 6072,
+   "dispersible_permille": 349,
+   "fire": "h1.solo@4",
+   "fixed_chars": 4938,
    "tools": [
     "exec",
     "show",
     "deliver",
     "jobs",
     "env",
-    "plan",
     "ask_human"
    ]
   },
@@ -245,12 +244,12 @@
   }
  },
  "gongfa": {
-  "digest": "7d7897593352cd8433ed384789720edec03a28823743fa8c4849db7788aced75",
+  "digest": "83d725fb8d1e3ff3bfc5d61b0703f2f0e4a46eb271cda1c6dcc1fb83fa9186de",
   "jie": 2
  },
  "rule": "1",
  "skipped": {
   "recall": "不是模型会话"
  },
- "why": "抬初值（焚决 23 第 5.3 节）：护栏 review-readonly——r5、r6 两场实战里复核会话都把已判过的答案又往外部判定交了一遍，h1.review@3 在复核提示词第 3 步加一句“会改变外部状态的自检不重跑”，verify 形态固定内容 3073 → 3166 字（+93）。其余形态不变。上一次（r5 结账）下调：做完模型求解会话 7114 → 6072 字。以后要加，单独提一份量具改动改这里，写明哪份炼档、什么读数说明值得。"
+ "why": "下调（焚决 23 第 5.4 节）：r7 对照结账，计划、截止感知、提交规矩一批汰，散火 h1.solo 回 @4、h3.base 回 @3（#306）：做完模型求解会话开局的固定内容 6072 → 4938 字（工具面少了 plan，提示词少了计划进账与提交规矩）。其余形态不变。上一次（r6 结账）为护栏 review-readonly 抬过 verify 3073 → 3166。以后要加，单独提一份量具改动改这里，写明哪份炼档、什么读数说明值得。"
 }
