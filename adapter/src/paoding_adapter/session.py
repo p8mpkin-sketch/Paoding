@@ -143,6 +143,7 @@ def stderr_file(cwd: Path) -> IO[bytes]:
 
 TTL_S = 120
 STALL_GRACE_S = 10  # 停滞中断之后这么久还不退就终止
+CARRY_SETTLE_S = 1.0  # 接续的中断点：工具不在途、结果都记下了，事件流还要静这么久（焚决 22 第 5.7 节）
 STALL_ROUNDS = 3  # 做完模型：连续这么多次停滞（一次请求过了停滞门槛没有任何输出）才按故障结束（17 §4.4）
 OUTCOME = {"found": "done", "nothing": "nothing", "unsolved": "nothing", "failed": "failed"}
 # 环境故障收场因由（焚决 21 BJ7 §4）：释放租约时如实填进 release.body.cause，归队算冷却时据它分「坏环境」与「真卡题」。
@@ -1232,6 +1233,8 @@ class SessionRunner:
             _terminate(proc)
         last = [self.clock()]
         turns = [0]
+        open_uses: set[str] = set()  # CLI 发出了、还没在事件流里见到结果的工具调用（接续只在它为空时中断）
+        wanted: list[float | None] = [None]  # 这一轮里头一次看到要接续的时刻
         # 提示词说有的工具，CLI 起来时报的清单里都该有（backend.FILE_TOOLS 的来历）。驱动程序的会话不报文件工具，不核
         expected = (
             {*be.FILE_TOOLS, *(f"mcp__{be.MCP_NAME}__{t}" for t in plan.proxy_tools)} if plan.program is None else set()
@@ -1264,6 +1267,7 @@ class SessionRunner:
                         self._maybe_anchor(lv["activity"].lease, pid, token, new)
                 if ev.get("type") == "assistant":
                     turns[0] += 1
+                _track_uses(ev, open_uses)
 
         t = threading.Thread(target=reader, daemon=True)
         t.start()
@@ -1281,9 +1285,17 @@ class SessionRunner:
             c = lv.get("carry")
             if c is not None and not c["cut"] and not lv.get("closing"):
                 # 接续（焚决 22 第 5 节）：到线了，或请模型交的摘要已经收下。等工具不在途时中断（不切开调用与结果）
+                # 还要等事件流静下来：到线的那次回复刚到、CLI 还没把它要的工具调用写进事件流的那一刻，看着也是“不在途”
                 want = c["s"].carry_note is not None if c["asking"] else c["due"] is not None
+                if want and wanted[0] is None:
+                    wanted[0] = now
                 host_now = lv.get("host")
-                if want and (host_now is None or not host_now.busy):
+                if (
+                    want
+                    and not open_uses
+                    and (host_now is None or not host_now.busy)
+                    and now - max(last[0], wanted[0] or now) >= CARRY_SETTLE_S
+                ):
                     c["cut"] = True
                     _signal(proc, signal.SIGINT)
             if lv.get("unbounded"):  # 做完模型（17 §4.4）：工具在途时不计时；模型一侧真的没有输出才中断，回头续接
@@ -1407,6 +1419,21 @@ def _scope_sig(state: Mapping[str, Any], pid: str) -> tuple[Any, ...]:
 
 class RegisterRefused(RuntimeError):
     pass
+
+
+def _track_uses(ev: Mapping[str, Any], open_uses: set[str]) -> None:
+    """按 CLI 的事件流记下哪些工具调用还没见到结果：工具宿主那边返回了，CLI 也要把结果记进对话，才算一对完整。"""
+    msg = ev.get("message")
+    content = msg.get("content") if isinstance(msg, Mapping) else None
+    if not isinstance(content, list):
+        return
+    for c in content:
+        if not isinstance(c, Mapping):
+            continue
+        if ev.get("type") == "assistant" and c.get("type") == "tool_use":
+            open_uses.add(str(c.get("id")))
+        elif ev.get("type") == "user" and c.get("type") == "tool_result":
+            open_uses.discard(str(c.get("tool_use_id")))
 
 
 def _tool_uses(ev: Mapping[str, Any]) -> int:

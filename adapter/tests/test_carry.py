@@ -185,6 +185,21 @@ def test_pairs_take_only_complete_call_and_result_pairs_and_clip_long_text():
     assert cy.pairs(events, 0) == []
 
 
+def test_the_cut_waits_until_the_cli_has_recorded_every_result():
+    """工具宿主返回了还不够：CLI 把结果记进对话（事件流里见到 tool_result）才算一对完整，接续才中断。
+    另外还要等事件流静 CARRY_SETTLE_S：到线的回复刚到、调用还没写进事件流时，集合是空的，不能切。"""
+    open_uses: set[str] = set()
+    se._track_uses(_use("t1", "exec", {}), open_uses)
+    se._track_uses(_use("t2", "plan", {}), open_uses)
+    assert open_uses == {"t1", "t2"}
+    se._track_uses(_res("t1", "ok"), open_uses)
+    assert open_uses == {"t2"}
+    se._track_uses(_res("t2", "{}"), open_uses)
+    se._track_uses({"type": "system", "subtype": "init"}, open_uses)
+    assert open_uses == set()
+    assert se.CARRY_SETTLE_S >= 1.0
+
+
 def test_the_workspace_listing_is_sorted_bounded_and_does_not_walk_into_hidden_dirs(tmp_path):
     (tmp_path / "b").mkdir()
     (tmp_path / "b" / "c.txt").write_text("hello")
@@ -326,7 +341,8 @@ def test_every_confirmed_fact_in_a_carry_package_has_a_checked_ref(rig, upstream
     ]
     assert note["ruled_out"] == ["换端口重试：没有用"] and note["next"] == ["交付 42"]
     # 模型在工具返回里看到了哪几条没核过
-    back = next(c["result"] for c in reversed(rec_calls(rec)) if c["tool"] == "checkpoint")
+    calls = json.loads(_blob(g, r, rec.transcript_ref))["tool_calls"]  # 工具宿主记下的那一份（不靠 CLI 的事件流）
+    back = next(c["result"] for c in reversed(calls) if c["tool"] == "checkpoint")
     assert back["confirmed"] == 1 and [x["why"] for x in back["unverified"]] == ["没带留档编号", "a_nope 不存在"]
     # 账里原样带入的：计划、后台任务、工作区目录、摘要那一轮之前最近的调用—结果对（不含 checkpoint 那一对）
     carried = pkg["carried"]
@@ -337,19 +353,6 @@ def test_every_confirmed_fact_in_a_carry_package_has_a_checked_ref(rig, upstream
     (row,) = _carry_rows(tmp_path)
     assert row["status"] == "checkpoint" and row["lease"] == lease and row["window"] == WINDOW
     assert {e.get("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE") for e in r.envs_seen} == {"78"}
-
-
-def rec_calls(rec):
-    """会话记录里的工具调用（登记的会话记录里也有，这里直接从工具宿主那一份看）。"""
-    return [
-        {"tool": c["name"].removeprefix("mcp__paoding__"), "result": json.loads(r["content"])}
-        for e, nxt in zip(rec.events, rec.events[1:], strict=False)
-        if e.get("type") == "assistant"
-        for c in e["message"]["content"]
-        if c.get("type") == "tool_use"
-        for r in nxt.get("message", {}).get("content", [])
-        if nxt.get("type") == "user" and r.get("tool_use_id") == c["id"]
-    ]
 
 
 def test_a_carry_package_replays_byte_for_byte(rig, upstream):  # noqa: F811
