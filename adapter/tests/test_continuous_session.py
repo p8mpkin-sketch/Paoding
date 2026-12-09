@@ -20,7 +20,7 @@ import time
 from pathlib import Path
 
 import pytest
-from adapter_rig import upstream  # noqa: F401  fixture
+from adapter_rig import pre_r7, upstream  # noqa: F401  fixture
 from test_solve import lease_solve
 from test_task_env_session import ASK, DELIVER, EXEC, FakeEnvs, make, results
 
@@ -97,7 +97,7 @@ def test_the_prompt_tells_the_situation_from_the_values_the_system_runs_with(rig
     assert "本任务开始时没有任何出站权限" not in text  # 开题即批：不再说“没有任何出站权限”
 
 
-def test_the_prompt_asks_for_evidence_before_an_external_submission(rig):
+def test_the_prompt_asks_for_evidence_before_an_external_submission(pre_r7, rig):
     """h1.solo@5（19 YH6，P11）起：交给外部判定的提交要有依据、留档编号写进计划那一项；判错先查原因，
     同一子问题连续判错 2 次就标卡住、先做别的。h1.solo@8（YH6 补）：先弄清对方的规矩，写明错交不扣分、
     不限次数的，有依据的候选交上去看判定就是验证；写明扣分、限次数、会锁定或查不到的，仍先在本地验证。"""
@@ -383,7 +383,7 @@ def test_the_same_thing_failing_three_times_gets_a_hint(rig):
     r.script([*run, {"tool": EXEC, "input": {"cmd": "/bin/false d"}}, {"tool": EXEC, "input": {"cmd": "false e"}}])
     out = results(r.run(lease_solve(g)))
     assert [("hint" in o) for o in out] == [False, False, False, True, False, False]
-    assert out[3]["hint"] == "这件事（false）已经连续失败 3 次：换一条路，或者在计划里把它标成卡住，先做别的。"
+    assert out[3]["hint"] == "这件事（false）已经连续失败 3 次：换一条路，或者在 PLAN.md 里把它标成卡住，先做别的。"
     # 别的事成功不清零（与网页同一个规则）；同一件事成功一次才清零
     cmds = ("false", "false", "echo ok", "false", "false x || true", "false", "false", "false")
     r.script([{"tool": EXEC, "input": {"cmd": c}} for c in cmds])
@@ -601,11 +601,13 @@ def test_the_situation_says_the_same_closing_line_the_gate_uses(rig):
 
 
 # ---------------------------------------------------------------- 计划（19 YH3，17 §9.2；h3.base@4、h1.solo@6）
+# 焚决 23 §5.4：r7 对照后计划那一批散火（h3.base 回 @3、h1.solo 回 @4），
+# 这几条钉在散火前的功法（adapter_rig.PRE_R7）上量。
 
 PLAN = "mcp__paoding__plan"
 
 
-def test_the_solver_writes_its_plan_into_the_ledger_and_reads_it_back(rig):
+def test_the_solver_writes_its_plan_into_the_ledger_and_reads_it_back(pre_r7, rig):
     g, r = rig
     two = [{"title": "算 6 乘 7", "state": "doing"}, {"title": "核对", "state": "todo"}]
     r.script(
@@ -633,7 +635,7 @@ def test_the_solver_writes_its_plan_into_the_ledger_and_reads_it_back(rig):
     assert [(x["id"], x["state"], x["lease"]) for x in rows] == [(1, "done", lease), (2, "todo", lease)]
 
 
-def test_plan_refs_name_the_execution_that_supports_them(rig):
+def test_plan_refs_name_the_execution_that_supports_them(pre_r7, rig):
     g, r = rig
     r.script([{"tool": EXEC, "input": {"cmd": "echo 42"}}, ANSWER])
     ran = results(r.run(lease_solve(g)))[0]
@@ -652,7 +654,7 @@ def test_plan_refs_name_the_execution_that_supports_them(rig):
     assert unknown["code"] == "unknown_ref"
 
 
-def test_credentials_in_a_plan_are_masked(tmp_path, upstream):  # noqa: F811
+def test_credentials_in_a_plan_are_masked(pre_r7, tmp_path, upstream):  # noqa: F811
     from test_task_env_session import TOKEN
 
     statement = f"用我的令牌 token: {TOKEN} 查一下我有几个仓库。"
@@ -668,7 +670,7 @@ def test_credentials_in_a_plan_are_masked(tmp_path, upstream):  # noqa: F811
         r.close()
 
 
-def test_twenty_calls_without_a_plan_update_get_a_note(rig):
+def test_twenty_calls_without_a_plan_update_get_a_note(pre_r7, rig):
     """17 §9.2：连续 20 次工具调用没有更新计划，工具返回里提醒一句（只提醒）。更新了（带 items 且收下）清零；
     不带 items 的看一眼不算更新。"""
     g, r = rig
@@ -687,7 +689,7 @@ def test_twenty_calls_without_a_plan_update_get_a_note(rig):
     assert out[2 * n]["plan"] == [{"id": 1, "state": "doing", "title": "算 6 乘 7"}]  # 工具自己的返回不被盖掉
 
 
-def test_the_brief_carries_the_plan_the_earlier_session_left(rig):
+def test_the_brief_carries_the_plan_the_earlier_session_left(pre_r7, rig):
     g, r = rig
     r.script(
         [
@@ -755,7 +757,7 @@ def _some_situation() -> sit.Situation:
 # ---------------------------------------------------------------- 截止感知（19 YH7）
 
 
-def test_the_situation_says_how_much_time_each_open_plan_item_gets(rig):
+def test_the_situation_says_how_much_time_each_open_plan_item_gets(pre_r7, rig):
     """处境：列过计划的题多一行，还有几项没完成、离收尾还有多久、平均每项多少。没列过的不加（逐字不变）。"""
     g, r = rig
     three = [
@@ -778,7 +780,7 @@ def test_the_situation_says_how_much_time_each_open_plan_item_gets(rig):
     assert m and 50 <= int(m[1]) <= 54 and int(m[2]) == int(m[1]) // 2, text
 
 
-def test_a_time_line_crossed_also_tells_the_plan_pace(rig):
+def test_a_time_line_crossed_also_tells_the_plan_pace(pre_r7, rig):
     g, r = rig
     p = g.state["problems"]["p1"]
     cap_ms = p["budget"]["wall_s"] * 1000
