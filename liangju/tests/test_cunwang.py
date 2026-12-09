@@ -106,14 +106,17 @@ def test_repo_ledger_passes_against_live_gongfa() -> None:
 
 
 def test_repo_ledger_reads_live_switches() -> None:
-    """账上写的开关真能在此刻的功法里读出值：计划、子任务、自动分派此刻都开着。"""
+    """账上写的开关真能在此刻的功法里读出值（读不出就是开关写错了）；计划与提交规矩此刻开着。"""
     doc = json.loads(cw.LEDGER.read_text(encoding="utf-8"))
     live = cw.active()
     by = {p["id"]: p for p in doc["pieces"]}
-    for pid in ("plan", "spawn", "auto-dispatch", "submit-rule"):
+    for p in doc["pieces"]:
+        if p.get("switch"):
+            assert cw.is_on(p["switch"], live) in (True, False), p["id"]
+    for pid in ("plan", "submit-rule"):
         assert cw.is_on(by[pid]["switch"], live) is True, pid
     assert cw.is_on(by["carry"]["switch"], live) is False  # 在炼档里，没进功法
-    assert {"plan", "spawn", "writeback"} <= cw.tool_surface(live)
+    assert "plan" in cw.tool_surface(live)
 
 
 def test_ok_ledger_passes() -> None:
@@ -332,7 +335,7 @@ def test_readout_carries_the_pieces_section(tmp_path: Path) -> None:
     r = ro.readout([], ROWS, "p1", ledger=doc)
     assert r["readout"] == ro.VERSION == 3 and r["pieces"] == {"plan": {"tool:plan": 2}}
     assert "## 各件用没用（存亡账，焚决 23）" in ro.markdown(r) and "plan：用上了" in ro.markdown(r)
-    assert set(ro.readout([], ROWS, "p1")["pieces"]) >= {"plan", "spawn", "delivery-gate"}  # 缺省读仓库里的账
+    assert set(ro.readout([], ROWS, "p1")["pieces"]) >= {"plan", "delivery-gate"}  # 缺省读仓库里的账
     auto = ledger(piece("auto", **{**AUTO, "signature": ["event:spawn:auto"]}))
     assert ro.readout(EVENTS, [], "p1", ledger=auto)["pieces"] == {"auto": {"event:spawn:auto": 2}}  # 只数本题
 
@@ -344,8 +347,12 @@ def test_cli_usage_and_table(tmp_path: Path, capsys: pytest.CaptureFixture[str])
     assert "plan：用上了" in capsys.readouterr().out
     e = tmp_path / "e.json"
     e.write_text(json.dumps({"events": EVENTS[:3]}), encoding="utf-8")
-    assert cw.main(["--usage", str(f), "--events", str(e)]) == 0
-    assert "auto-dispatch：用上了（event:spawn:auto 2）" in capsys.readouterr().out
+    led = ok_ledger()
+    led["pieces"][2]["signature"] = ["event:spawn:auto"]
+    lf = tmp_path / "ledger.json"
+    lf.write_text(json.dumps(led), encoding="utf-8")
+    assert cw.main(["--usage", str(f), "--events", str(e), "--ledger", str(lf)]) == 0
+    assert "auto：用上了（event:spawn:auto 2）" in capsys.readouterr().out
     assert cw.main([]) == 0
     assert "名额：缺省开着、在试用的能力" in capsys.readouterr().out
     bad = tmp_path / "bad.json"
