@@ -33,11 +33,7 @@
    "h8.kaiti@1"
   ]
  },
- "holdout": {
-  "H6": [
-   "h6.activity@1"
-  ]
- },
+ "holdout": {},
  "holdout_permille": 100,
  "history": [
   {

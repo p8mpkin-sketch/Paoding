@@ -8,6 +8,9 @@ from pathlib import Path
 
 from trials import ROOT, TRIALS, targets
 
+# 焚决 23 汰掉 H6 常设留出之前的最后一版功法
+HELD = "a445d5e94673b3d3da73e3ed399e21fea35e29409945b4f2bf198b00da8e806f"
+
 
 def test_five_pillars_in_order():
     assert list(TRIALS) == ["T1", "T2", "T3", "T4", "T5"]
@@ -39,11 +42,14 @@ def test_targets_dedupes_and_rejects_unknown():
 
 def test_trials_take_a_gongfa_as_a_parameter(tmp_path, monkeypatch):
     """F5：--gongfa 换一套功法，--holdout 把留出比例拉满；功法组件经环境变量读到它，摘要随之变。"""
+    from importlib import resources
+
     from trials import GONGFA_ENV, with_gongfa
 
     from paoding_fenjue import shapes
 
-    names, path = with_gongfa(["T4", "--holdout"])
+    held = resources.files("paoding_fenjue").joinpath(f"archive/gongfa/{HELD}.json")  # 带 H6 常设留出的那一版
+    names, path = with_gongfa(["T4", "--gongfa", str(held), "--holdout"])
     assert names == ["T4"] and path is not None
     assert json.loads(Path(path).read_text(encoding="utf-8"))["holdout_permille"] == 1000
     base = shapes.gongfa()["digest"]

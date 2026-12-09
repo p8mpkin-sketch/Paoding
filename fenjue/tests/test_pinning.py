@@ -26,6 +26,10 @@ def switch(tmp_path, monkeypatch):
     shapes.gongfa.cache_clear()
 
 
+# 焚决 23 汰掉 H6 常设留出之前的最后一版功法
+HELD = "a445d5e94673b3d3da73e3ed399e21fea35e29409945b4f2bf198b00da8e806f"
+
+
 def stamp(g: dict, pid: str = "p1") -> dict:
     return {"id": pid, "gongfa": {"jie": g["jie"], "digest": g["digest"]}}
 
@@ -56,7 +60,7 @@ def test_the_previous_release_is_still_reachable():
 
 
 def test_holdout_split_follows_the_pinned_permille(switch):
-    g0 = shapes.gongfa()
+    g0 = switch(shapes._read(f"archive/gongfa/{HELD}.json"))  # 带 H6 常设留出的那一版（焚决 23 汰掉之前）
     switch({**g0, "holdout_permille": 1000})  # 此刻的功法把比例拉满
     assert shapes.in_holdout("p1", "H6")
     assert not shapes.for_problem(stamp(g0)).in_holdout("p1", "H6")  # 开题时的 10%：p1 不在留出

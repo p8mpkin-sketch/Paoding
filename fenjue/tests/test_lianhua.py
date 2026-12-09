@@ -161,4 +161,4 @@ def test_the_candidate_gongfa_is_valid():
     """验体用 install 造候选功法：新火装进火位、上一团进留出，品阶不动，已有的留出照旧。"""
     g, old = lh.install(shapes._read("gongfa.json"), placed())
     assert old == "h7.result@1" and g["jie"] == shapes._read("gongfa.json")["jie"]
-    assert g["holdout"]["H7"] == ["h7.result@1"] and g["holdout"]["H6"] == ["h6.activity@1"]
+    assert g["holdout"] == {**shapes._read("gongfa.json")["holdout"], "H7": ["h7.result@1"]}

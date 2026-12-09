@@ -36,9 +36,8 @@ def test_evolution_reads_the_gongfa_dossiers_and_the_tasks(stack):
     assert out["history"][-1]["dossier"] == "001" and out["outcomes"]["huolian"] >= 1
     [v] = [v for v in out["versions"] if v["digest"] == live["digest"]]
     assert v["tasks"] == 1 and v["open"] == 1 and v["current"]
-    [h] = [h for h in out["holdout"] if h["slot"] == "H6"]
-    side = "held" if for_problem(s.graph.state["problems"]["p1"]).in_holdout("p1", "H6") else "main"
-    assert h[side]["tasks"] == 1 and h["live"]
+    assert out["holdout"] == []  # 焚决 23：此刻的功法没有常设留出，开在它下面的题不进任何一臂
+    assert not for_problem(s.graph.state["problems"]["p1"]).in_holdout("p1", "H6")
     with pytest.raises(urllib.error.HTTPError):
         call(url, "/v1/evolution", {"x": 1}, token=s.human_token)  # 只读
 
