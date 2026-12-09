@@ -20,6 +20,27 @@ CFG = Config(
 )
 
 
+# 子任务与自动分派散火之前的那一版功法（存档原件；焚决 23 §5：r5 判输，h3.base、h2.sinan 散火回 @4，h1.solo@9）。
+# 子任务、writeback、自动分派的代码留着，它们的测试在这一版上量。
+PRE_CUT = "0e7fa437b4af0c3336b3acb0d58b74026a6f42abd9da3d975223edb8f98110e0"
+
+
+@pytest.fixture
+def pre_cut(monkeypatch, tmp_path):
+    """此刻的功法换成散火之前的那一版：工具面上有 spawn，子任务会话有 writeback，编排是 h2.sinan@5。"""
+    from paoding_fenjue.contract import GONGFA_ENV, at, gongfa
+
+    v = at(PRE_CUT)
+    assert v is not None
+    f = tmp_path / "gongfa-pre-cut.json"
+    f.write_text(json.dumps({k: x for k, x in v.g.items() if k != "digest"}, ensure_ascii=False), encoding="utf-8")
+    monkeypatch.setenv(GONGFA_ENV, str(f))
+    gongfa.cache_clear()
+    yield
+    monkeypatch.delenv(GONGFA_ENV, raising=False)
+    gongfa.cache_clear()
+
+
 def open_problem(svc, pid="p1", usd_milli=5000):
     st = b"statement " + pid.encode()
     return svc.submit(

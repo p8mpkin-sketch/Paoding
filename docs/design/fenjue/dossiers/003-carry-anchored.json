@@ -159,7 +159,6 @@
      "M1:plan",
      "M1:request_scope",
      "M1:review",
-     "M1:spawn",
      "M2",
      "M4"
     ],
@@ -172,8 +171,6 @@
       "show",
       "request_access",
       "plan",
-      "spawn",
-      "writeback",
       "ask_human",
       "deliver",
       "review",
@@ -185,19 +182,8 @@
       "jobs",
       "env",
       "plan",
-      "ask_human",
-      "spawn"
-     ],
-     "sub": {
-      "drop": [
-       "deliver",
-       "ask_human",
-       "spawn"
-      ],
-      "add": [
-       "writeback"
-      ]
-     }
+      "ask_human"
+     ]
     },
     "assets": [],
     "organ": {
@@ -209,12 +195,12 @@
     "lineage": {
      "dossier": "003",
      "from": [
-      "h3.base@5"
+      "h3.base@4"
      ]
     },
     "switch": "fires.H3"
    },
-   "replaces": "h3.base@5"
+   "replaces": "h3.base@4"
   }
  ]
 }

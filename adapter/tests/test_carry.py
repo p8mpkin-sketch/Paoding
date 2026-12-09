@@ -51,7 +51,7 @@ def member() -> dict:
 
 class CarryView:
     """此刻的功法换上炼档 003 的火组：H3 的 h3.base 用火组成员 @6，H4 多 h4.carry@1（缺省打开；参数可改）。
-    别的都交给此刻的功法。h3=False：H3 仍是 @5（没有 carry_tool）。"""
+    别的都交给此刻的功法。h3=False：H3 用此刻功法里那一版（没有 carry_tool）。"""
 
     def __init__(self, base, h3=True, **over):
         self.base = base
@@ -224,12 +224,13 @@ def test_the_checkpoint_tool_is_only_given_when_the_fire_is_on():
     base = current()
     _, off = pk.surface(base, "solve", task_env=True)
     _, on = pk.surface(CarryView(base), "solve", task_env=True)
-    _, on_sub = pk.surface(CarryView(base), "solve", task_env=True, sub=True)
     _, closed = pk.surface(CarryView(base, on=False), "solve", task_env=True)
-    _, old_face = pk.surface(CarryView(base, h3=False), "solve", task_env=True)  # H3 还是 @5：没有 carry_tool
+    _, old_face = pk.surface(
+        CarryView(base, h3=False), "solve", task_env=True
+    )  # H3 是此刻功法里那一版：没有 carry_tool
     _, not_cont = pk.surface(CarryView(base), "solve")  # 不是做完模型
     assert "checkpoint" not in off and closed == off and old_face == off and "checkpoint" not in not_cont
-    assert on == (*off, "checkpoint") and on_sub[-1] == "checkpoint"
+    assert on == (*off, "checkpoint")
 
 
 # ---------------------------------------------------------------- 会话运行器：假 CLI 剧本

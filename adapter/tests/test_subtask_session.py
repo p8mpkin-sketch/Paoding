@@ -17,7 +17,7 @@ import json
 import re
 
 import pytest
-from adapter_rig import upstream  # noqa: F401  fixture
+from adapter_rig import PRE_CUT, pre_cut, upstream  # noqa: F401  fixture
 from test_continuous_session import ANSWER, PLAN, _some_situation, prompts, rig, system_md  # noqa: F401
 from test_solve import lease_solve
 from test_task_env_session import ASK, DELIVER, EXEC, results
@@ -34,6 +34,11 @@ TWO = [{"title": "子题甲", "state": "todo"}, {"title": "子题乙", "state": 
 HAND = {"tool": SPAWN, "input": {"item": 1, "brief": "把子题甲做出来", "usd": 0.5, "minutes": 10}}
 BROAD = {"on": True, "pass_share": 0.35, "item_min_s": 300, "item_cap_s": 1800}
 AUTO = {**BROAD, "auto": True, "parallel": 4, "deep_cap_s": 3600, "max_tries": 6}  # h2.sinan@5 的那一份
+
+
+@pytest.fixture(autouse=True)
+def _on_the_pre_cut_gongfa(pre_cut):  # noqa: F811
+    """焚决 23 §5：子任务与自动分派在 r5 判输、散火了；代码留着，这个文件在散火之前的那一版功法上量它们。"""
 
 
 @pytest.fixture(autouse=True)
@@ -400,12 +405,12 @@ def broad(monkeypatch):
     monkeypatch.setattr(ses, "broad_first_of", lambda gf, pid: dict(BROAD))
 
 
-def test_broad_first_with_autopilot_is_on_in_the_live_orchestration_and_read_from_the_pinned_version():
+def test_broad_first_with_autopilot_is_on_in_the_pre_cut_orchestration_and_read_from_the_pinned_version():
     from paoding_fenjue.contract import at, current, fire_at
 
     broad_first_of = BROAD_FIRST_OF  # 没被这个文件的 fixture 换过的那一个
 
-    assert current().params("H2", "h2.sinan")["broad_first"] == AUTO  # h2.sinan@5：缺省开，带自动分派
+    assert current().params("H2", "h2.sinan")["broad_first"] == AUTO  # 散火之前的 h2.sinan@5：开着，带自动分派
     assert broad_first_of(current(), "p1") == AUTO
     assert fire_at("h2.sinan@4")["params"]["broad_first"]["on"] is False  # 上一版关着，开在它下面的题照旧
     before = at(BEFORE)  # 上一版主功法，存档只增不改

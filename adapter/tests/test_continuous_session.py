@@ -106,15 +106,16 @@ def test_the_prompt_asks_for_evidence_before_an_external_submission(rig):
     lease = lease_solve(g)
     r.run(lease)
     text = system_md(r, lease)
-    assert "4. 对外的提交要有依据，先弄清对方的规矩。" in text  # h1.solo@7 在第 2 步插了“交给子任务”，这一步是第 4 步
+    assert "3. 对外的提交要有依据，先弄清对方的规矩。" in text  # h1.solo@9 拿掉了“交给子任务”那一步，这一步回到第 3 步
     assert "猜的、换个写法碰运气的不交" in text
     assert "写明错交不扣分、也不限次数的，对方的判定就是最直接的验证" in text
     assert "写明扣分、限次数、会锁定，或者说明里查不到的，先在本地验证一遍再交" in text
     assert "验证或提交那次执行的留档编号写进计划里那一项的 refs" in text  # h1.solo@6：计划进账
     assert "同一个子问题连续判错 2 次，就把它标成“卡住”，先去做别的项，回来时换一种做法。" in text
     assert "交错的也算数" not in text and "不再拿提交去试" not in text  # @8 拿掉的两句
+    assert "spawn" not in text and "子任务" not in text  # 焚决 23 §5：子任务散火，h1.solo@9 不再提它
     assert "超过处境“计划”那一行说的平均每项的时间、还没有拿到候选答案" in text  # 按时间算的卡住（YH7 的那一行）
-    assert "5. 环境出了问题" in text and "6. 原话里如果有密码" in text  # 后面两步顺延
+    assert "4. 环境出了问题" in text and "5. 原话里如果有密码" in text  # 后面两步跟着前移
 
 
 def test_changing_a_value_the_system_runs_with_changes_what_the_agent_reads(rig):
