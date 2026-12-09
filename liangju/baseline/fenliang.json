@@ -208,7 +208,7 @@
      "bytes": 137,
      "cache": "首条用户消息",
      "chars": 51,
-     "owner": "h1.review@2"
+     "owner": "h1.review@3"
     },
     "工具定义": {
      "bytes": 2395,
@@ -217,10 +217,10 @@
      "owner": "适配层"
     },
     "角色提示": {
-     "bytes": 2763,
+     "bytes": 3002,
      "cache": "稳定前缀",
-     "chars": 1143,
-     "owner": "h1.review@2"
+     "chars": 1236,
+     "owner": "h1.review@3"
     }
    },
    "conditional": {
@@ -234,9 +234,9 @@
     }
    },
    "conditional_chars": 1307,
-   "dispersible_permille": 388,
-   "fire": "h1.review@2",
-   "fixed_chars": 3073,
+   "dispersible_permille": 406,
+   "fire": "h1.review@3",
+   "fixed_chars": 3166,
    "tools": [
     "exec",
     "show",
@@ -245,12 +245,12 @@
   }
  },
  "gongfa": {
-  "digest": "6a222c1c832bb19b362ea064b73366e46a9500ad10cf66d71cefa0a1e5c4504f",
+  "digest": "7d7897593352cd8433ed384789720edec03a28823743fa8c4849db7788aced75",
   "jie": 2
  },
  "rule": "1",
  "skipped": {
   "recall": "不是模型会话"
  },
- "why": "下调（焚决 23 第 5.1 节）：r5 结账，子任务与自动分派散火（#300），做完模型求解会话开局的固定内容 7114 → 6072 字，子任务那一形不再有。以后要加，单独提一份量具改动改这里，写明哪份炼档、什么读数说明值得。"
+ "why": "抬初值（焚决 23 第 5.3 节）：护栏 review-readonly——r5、r6 两场实战里复核会话都把已判过的答案又往外部判定交了一遍，h1.review@3 在复核提示词第 3 步加一句“会改变外部状态的自检不重跑”，verify 形态固定内容 3073 → 3166 字（+93）。其余形态不变。上一次（r5 结账）下调：做完模型求解会话 7114 → 6072 字。以后要加，单独提一份量具改动改这里，写明哪份炼档、什么读数说明值得。"
 }
