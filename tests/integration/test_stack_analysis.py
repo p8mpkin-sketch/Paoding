@@ -114,8 +114,13 @@ def test_an_analysis_instance_runs_an_analysis_through_its_first_two_confirmatio
             "light": "claude-sonnet-5-5",
         }
         assert prof["prices"]["heavy"] == [2000, 10000] and prof["bang"]
-        # 在途的记录占着模块槽：此刻只有引擎自己的升级记录 002（H1，设计已裁、读数未出），cz 裁决后释放
-        assert prof["locks"] == [{"slot": "H1", "dossier": "002"}]
+        # 在途的记录占着模块槽：引擎自己的升级记录 002（H1，设计已裁、读数未出），cz 裁决后释放；
+        # 压缩接续带锚 003（H4 的新火与 H3 的火组成员，焚决 22 TN2，入位了、读数等真跑）
+        assert prof["locks"] == [
+            {"slot": "H1", "dossier": "002"},
+            {"slot": "H3", "dossier": "003"},
+            {"slot": "H4", "dossier": "003"},
+        ]
         assert (prof["parallel"], prof["own_repo"], prof["question_led"]) == (4, "", True)
         assert (prof["run_limit_s"], prof["wall_lines"]) == (None, False)  # 缺省不设总时限、开关关着
         assert prof["budget_lines"] is False  # 预算的回退开关缺省关：预算只认一本账
