@@ -1,0 +1,307 @@
+{
+ "forms": {
+  "bootstrap": {
+   "cols": {
+    "复述": {
+     "bytes": 57,
+     "cache": "首条用户消息",
+     "chars": 19,
+     "owner": "h1.triad@1"
+    },
+    "工具定义": {
+     "bytes": 1504,
+     "cache": "稳定前缀",
+     "chars": 1224,
+     "owner": "适配层"
+    },
+    "角色提示": {
+     "bytes": 1970,
+     "cache": "稳定前缀",
+     "chars": 980,
+     "owner": "h1.triad@1"
+    }
+   },
+   "conditional": {
+    "扩权": {
+     "bytes": 1041,
+     "chars": 569
+    },
+    "资料库": {
+     "bytes": 1241,
+     "chars": 739
+    }
+   },
+   "conditional_chars": 1308,
+   "dispersible_permille": 449,
+   "fire": "h1.triad@1",
+   "fixed_chars": 2223,
+   "tools": [
+    "exec",
+    "submit",
+    "show"
+   ]
+  },
+  "explore": {
+   "cols": {
+    "工具定义": {
+     "bytes": 1504,
+     "cache": "稳定前缀",
+     "chars": 1224,
+     "owner": "适配层"
+    },
+    "角色提示": {
+     "bytes": 2068,
+     "cache": "稳定前缀",
+     "chars": 1046,
+     "owner": "h1.triad@1"
+    }
+   },
+   "conditional": {
+    "扩权": {
+     "bytes": 1041,
+     "chars": 569
+    },
+    "资料库": {
+     "bytes": 1241,
+     "chars": 739
+    }
+   },
+   "conditional_chars": 1308,
+   "dispersible_permille": 460,
+   "fire": "h1.triad@1",
+   "fixed_chars": 2270,
+   "tools": [
+    "exec",
+    "submit",
+    "show"
+   ]
+  },
+  "reason": {
+   "cols": {
+    "复述": {
+     "bytes": 43,
+     "cache": "首条用户消息",
+     "chars": 19,
+     "owner": "h1.triad@1"
+    },
+    "工具定义": {
+     "bytes": 1109,
+     "cache": "稳定前缀",
+     "chars": 939,
+     "owner": "适配层"
+    },
+    "角色提示": {
+     "bytes": 2154,
+     "cache": "稳定前缀",
+     "chars": 1078,
+     "owner": "h1.triad@1"
+    }
+   },
+   "conditional": {
+    "扩权": {
+     "bytes": 1041,
+     "chars": 569
+    },
+    "资料库": {
+     "bytes": 1241,
+     "chars": 739
+    }
+   },
+   "conditional_chars": 1308,
+   "dispersible_permille": 538,
+   "fire": "h1.triad@1",
+   "fixed_chars": 2036,
+   "tools": [
+    "submit",
+    "show"
+   ]
+  },
+  "solve": {
+   "cols": {
+    "复述": {
+     "bytes": 108,
+     "cache": "首条用户消息",
+     "chars": 42,
+     "owner": "h1.solo@8"
+    },
+    "工具定义": {
+     "bytes": 2495,
+     "cache": "稳定前缀",
+     "chars": 1949,
+     "owner": "适配层"
+    },
+    "角色提示": {
+     "bytes": 3127,
+     "cache": "稳定前缀",
+     "chars": 1287,
+     "owner": "h1.solo@8"
+    }
+   },
+   "conditional": {
+    "扩权": {
+     "bytes": 1041,
+     "chars": 569
+    },
+    "资料库": {
+     "bytes": 1238,
+     "chars": 738
+    }
+   },
+   "conditional_chars": 1307,
+   "dispersible_permille": 405,
+   "fire": "h1.solo@8",
+   "fixed_chars": 3278,
+   "tools": [
+    "exec",
+    "show",
+    "deliver"
+   ]
+  },
+  "solve·做完模型": {
+   "cols": {
+    "复述": {
+     "bytes": 223,
+     "cache": "首条用户消息",
+     "chars": 89,
+     "owner": "h1.solo@8"
+    },
+    "工具定义": {
+     "bytes": 6801,
+     "cache": "稳定前缀",
+     "chars": 4555,
+     "owner": "适配层"
+    },
+    "角色提示": {
+     "bytes": 6342,
+     "cache": "稳定前缀",
+     "chars": 2470,
+     "owner": "h1.solo@8"
+    }
+   },
+   "conditional": {
+    "扩权": {
+     "bytes": 978,
+     "chars": 548
+    },
+    "资料库": {
+     "bytes": 1238,
+     "chars": 738
+    }
+   },
+   "conditional_chars": 1286,
+   "dispersible_permille": 359,
+   "fire": "h1.solo@8",
+   "fixed_chars": 7114,
+   "tools": [
+    "exec",
+    "show",
+    "deliver",
+    "jobs",
+    "env",
+    "plan",
+    "ask_human",
+    "spawn"
+   ]
+  },
+  "solve·子任务": {
+   "cols": {
+    "复述": {
+     "bytes": 164,
+     "cache": "首条用户消息",
+     "chars": 62,
+     "owner": "h1.solo@8"
+    },
+    "子任务交代": {
+     "bytes": 384,
+     "cache": "稳定前缀",
+     "chars": 162,
+     "owner": "适配层"
+    },
+    "工具定义": {
+     "bytes": 3741,
+     "cache": "稳定前缀",
+     "chars": 2577,
+     "owner": "适配层"
+    },
+    "角色提示": {
+     "bytes": 3751,
+     "cache": "稳定前缀",
+     "chars": 1481,
+     "owner": "h1.solo@8"
+    }
+   },
+   "conditional": {
+    "扩权": {
+     "bytes": 978,
+     "chars": 548
+    },
+    "资料库": {
+     "bytes": 1238,
+     "chars": 738
+    }
+   },
+   "conditional_chars": 1286,
+   "dispersible_permille": 360,
+   "fire": "h1.solo@8",
+   "fixed_chars": 4282,
+   "tools": [
+    "exec",
+    "show",
+    "jobs",
+    "env",
+    "plan",
+    "writeback"
+   ]
+  },
+  "verify": {
+   "cols": {
+    "复述": {
+     "bytes": 137,
+     "cache": "首条用户消息",
+     "chars": 51,
+     "owner": "h1.review@2"
+    },
+    "工具定义": {
+     "bytes": 2395,
+     "cache": "稳定前缀",
+     "chars": 1879,
+     "owner": "适配层"
+    },
+    "角色提示": {
+     "bytes": 2763,
+     "cache": "稳定前缀",
+     "chars": 1143,
+     "owner": "h1.review@2"
+    }
+   },
+   "conditional": {
+    "扩权": {
+     "bytes": 1041,
+     "chars": 569
+    },
+    "资料库": {
+     "bytes": 1238,
+     "chars": 738
+    }
+   },
+   "conditional_chars": 1307,
+   "dispersible_permille": 388,
+   "fire": "h1.review@2",
+   "fixed_chars": 3073,
+   "tools": [
+    "exec",
+    "show",
+    "review"
+   ]
+  }
+ },
+ "gongfa": {
+  "digest": "a445d5e94673b3d3da73e3ed399e21fea35e29409945b4f2bf198b00da8e806f",
+  "jie": 2
+ },
+ "rule": "1",
+ "skipped": {
+  "recall": "不是模型会话"
+ },
+ "why": "初值：焚决 22 TN1b 落地时此刻功法（第 2 阶 a445d5e9…）的分量。以后要加，单独提一份量具改动改这里，写明哪份炼档、什么读数说明值得。"
+}
