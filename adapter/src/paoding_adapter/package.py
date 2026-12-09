@@ -11,7 +11,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -105,6 +105,43 @@ def overlay(form: Mapping[str, Any], continuous: bool, sub: bool = False) -> dic
         layer = cont.get("sub") if sub and isinstance(cont.get("sub"), dict) else {}
         return {**form, **cont, **layer}
     return dict(form)
+
+
+def _no() -> bool:
+    return False
+
+
+def surface(
+    gf: View,
+    role: str,
+    pid: str | None = None,
+    *,
+    task_env: bool = False,
+    sub: bool = False,
+    grants: Callable[[], bool] = _no,
+    kb: Callable[[], bool] = _no,
+) -> tuple[dict[str, Any], tuple[str, ...]]:
+    """一个会话的形态与工具面：功法 H1 的形态（叠上做完模型与子任务那两层）、H3 的基础工具面。会话运行器与分量账
+    （评测台的 fenliang，焚决 22 第 4 节）用同一个函数，两边算的是同一个东西。
+    task_env：任务级环境上的会话（做完模型）；sub：子任务（体质修炼 011）。
+    grants、kb：运行时扩权开着没有、这道题有没有可检索的资料；形态把工具面写死（fixed_tools）时不问。"""
+    shape = gf.form(role, pid)
+    cont = task_env and isinstance(shape.get("continuous"), dict)
+    shape = overlay(shape, cont, sub=sub)
+    tools: tuple[str, ...] = tuple(shape["tools"])
+    face = gf.params("H3", "h3.base")
+    if task_env:  # 后台任务、环境现状、求助：只有任务级环境上的做完模型会话有（h3.base@3）
+        tools = (*tools, *(t for t in face.get("continuous", ()) if t not in tools))
+    if sub:  # 子任务（h3.base@5 的 sub）：不交付、不求助、不再分，多一样写回
+        cut = face.get("sub") or {}
+        tools = tuple(t for t in tools if t not in cut.get("drop", ()))
+        tools += tuple(t for t in cut.get("add", ()) if t not in tools)
+    fixed = bool(shape.get("fixed_tools"))  # 工具面由形态写死：不追加申请工具与资料工具
+    if not fixed and grants():  # 运行时扩权开着才给申请工具
+        tools += (face["grant_tool"],)
+    if not fixed and kb():  # 知识选项不是“不用”、范围里有可检索的资料
+        tools += tuple(gf.params("H3", "h3.kb")["tools"])
+    return shape, tools
 
 
 def sub_brief(sub: Mapping[str, Any]) -> str:
