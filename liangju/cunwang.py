@@ -43,7 +43,7 @@ CLASSES = ("能力", "护栏")
 DEFAULTS = ("on", "off")
 VERDICTS = ("+", "-", "0", "?")
 RUN_KINDS = ("real", "sim")
-SIG_KINDS = ("tool", "gate", "carry")
+SIG_KINDS = ("tool", "gate", "carry", "event")
 TOOL_KEYS = {"H1": ("tools",), "H3": ("tools", "order", "continuous", "add", "drop")}
 
 
@@ -248,11 +248,22 @@ def check(doc: Mapping[str, Any], fires: Mapping[str, Mapping[str, Any]]) -> lis
 # ---------------------------------------------------------------- 一场跑完各件用没用
 
 
-def usage(rows: Iterable[Mapping[str, Any]], doc: Mapping[str, Any]) -> dict[str, dict[str, int] | None]:
-    """从运行流水数各件的读数签名：`tool:<名>` 数这个工具被调了几次，`gate` 数交付闸退回了几次，`carry` 数压缩接续
-    了几次。没写签名的件给 None（这一场量不到，只能靠关掉它的对照）。只看元数据。"""
+def usage(
+    rows: Iterable[Mapping[str, Any]], doc: Mapping[str, Any], events: Iterable[Mapping[str, Any]] = ()
+) -> dict[str, dict[str, int] | None]:
+    """从运行流水与这道题的事件账数各件的读数签名：`tool:<名>` 数这个工具被调了几次，`gate` 数交付闸退回了几次，
+    `carry` 数压缩接续了几次，`event:<种类>` 数账上记下的这种事件，`event:<种类>:<前缀>` 只数幂等键以 `<前缀>:`
+    打头的（比如 `event:spawn:auto` 是代码自动派的子任务，模型自己派的是 `spawn:`）。内核拒了的操作不成事件，不算。
+    没写签名的件给 None（这一场量不到，只能靠关掉它的对照）。只看元数据。"""
     rows = list(rows)
     count: dict[str, int] = {}
+    for e in events:
+        ek = f"event:{e.get('kind')}"
+        count[ek] = count.get(ek, 0) + 1
+        idem = str(e.get("idem_key") or "")
+        if ":" in idem:
+            kp = f"{ek}:{idem.split(':', 1)[0]}"
+            count[kp] = count.get(kp, 0) + 1
     for r in rows:
         k = r.get("kind")
         if k == "tool":
@@ -322,10 +333,13 @@ def main(argv: list[str] | None = None) -> int:
     mode = ap.add_mutually_exclusive_group()
     mode.add_argument("--check", action="store_true", help="CI：七条规则，不过就非零退出")
     mode.add_argument("--usage", type=Path, help="一场的运行流水（.jsonl）：各件用没用")
+    ap.add_argument("--events", type=Path, help="与 --usage 一起：这道题存下来的事件（JSON 列表，或 {events: [...]}）")
     a = ap.parse_args(argv)
     doc = read_json(a.ledger)
     if a.usage:
-        print("\n".join(usage_lines(usage(read_jsonl(a.usage), doc))))
+        raw = read_json(a.events) if a.events else []
+        evs = raw["events"] if isinstance(raw, dict) else raw
+        print("\n".join(usage_lines(usage(read_jsonl(a.usage), doc, evs))))
         return 0
     fires = active(a.root)
     if a.check:

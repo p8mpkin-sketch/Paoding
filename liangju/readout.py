@@ -360,7 +360,11 @@ def readout(
         "targets": targets(rows, group_re),
         "milestones": milestones(events, pid),
         "alerts": alerts(rows),
-        "pieces": cunwang.usage(rows, ledger if ledger is not None else read_json(cunwang.LEDGER)),
+        "pieces": cunwang.usage(
+            rows,
+            ledger if ledger is not None else read_json(cunwang.LEDGER),
+            [e for e in events if e.get("problem_id") == pid],
+        ),
     }
 
 

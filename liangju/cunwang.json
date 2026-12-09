@@ -179,7 +179,9 @@
     "off": false
    },
    "tools": [],
-   "signature": [],
+   "signature": [
+    "event:spawn:auto"
+   ],
    "evidence": [
     {
      "run": "sim-bj6",

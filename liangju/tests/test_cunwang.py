@@ -296,12 +296,43 @@ def test_usage_counts_signatures() -> None:
     assert "plan：用上了（tool:plan 2）" in lines and "spawn：没用上" in lines and "auto：量不到" in lines
 
 
+EVENTS = [
+    {"seq": 1, "ts": 1000, "problem_id": "p1", "kind": "spawn", "idem_key": "auto:l1:n:1:2:1#0"},
+    {"seq": 2, "ts": 2000, "problem_id": "p1", "kind": "spawn", "idem_key": "auto:l1:n:2:3:1#0"},
+    {"seq": 3, "ts": 3000, "problem_id": "p1", "kind": "spawn", "idem_key": "spawn:l1:n:3#0"},
+    {"seq": 4, "ts": 4000, "problem_id": "p1", "kind": "release", "idem_key": "rel#0"},
+    {"seq": 5, "ts": 5000, "problem_id": "p2", "kind": "spawn", "idem_key": "auto:l9:n:1:1:1#0"},
+]
+
+
+def test_usage_counts_events_by_kind_and_idem_prefix() -> None:
+    """自动派的子任务（幂等键 `auto:` 打头）与模型自己派的（`spawn:`）分开数；没有冒号的幂等键只算种类。"""
+    doc = ledger(
+        piece("auto", **{**AUTO, "signature": ["event:spawn:auto"]}),
+        piece("all", signature=["event:spawn", "event:spawn:spawn", "event:release", "event:release:rel#0"]),
+    )
+    own = [e for e in EVENTS if e["problem_id"] == "p1"]
+    assert cw.usage([], doc, own) == {
+        "auto": {"event:spawn:auto": 2},
+        "all": {"event:spawn": 3, "event:spawn:spawn": 1, "event:release": 1, "event:release:rel#0": 0},
+    }
+    assert cw.usage([], doc) == {
+        "auto": {"event:spawn:auto": 0},
+        "all": dict.fromkeys(doc["pieces"][1]["signature"], 0),
+    }
+    ok = ok_ledger()
+    ok["pieces"][2]["signature"] = ["event:spawn:auto"]
+    assert cw.check(ok, fires()) == []  # 账上认得 event 签名
+
+
 def test_readout_carries_the_pieces_section(tmp_path: Path) -> None:
     doc = ledger(piece("plan", **PLAN))
     r = ro.readout([], ROWS, "p1", ledger=doc)
     assert r["readout"] == ro.VERSION == 3 and r["pieces"] == {"plan": {"tool:plan": 2}}
     assert "## 各件用没用（存亡账，焚决 23）" in ro.markdown(r) and "plan：用上了" in ro.markdown(r)
     assert set(ro.readout([], ROWS, "p1")["pieces"]) >= {"plan", "spawn", "delivery-gate"}  # 缺省读仓库里的账
+    auto = ledger(piece("auto", **{**AUTO, "signature": ["event:spawn:auto"]}))
+    assert ro.readout(EVENTS, [], "p1", ledger=auto)["pieces"] == {"auto": {"event:spawn:auto": 2}}  # 只数本题
 
 
 def test_cli_usage_and_table(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -309,6 +340,10 @@ def test_cli_usage_and_table(tmp_path: Path, capsys: pytest.CaptureFixture[str])
     f.write_text("\n".join(json.dumps(r) for r in ROWS) + "\n", encoding="utf-8")
     assert cw.main(["--usage", str(f)]) == 0
     assert "plan：用上了" in capsys.readouterr().out
+    e = tmp_path / "e.json"
+    e.write_text(json.dumps({"events": EVENTS[:3]}), encoding="utf-8")
+    assert cw.main(["--usage", str(f), "--events", str(e)]) == 0
+    assert "auto-dispatch：用上了（event:spawn:auto 2）" in capsys.readouterr().out
     assert cw.main([]) == 0
     assert "名额：缺省开着、在试用的能力" in capsys.readouterr().out
     bad = tmp_path / "bad.json"
