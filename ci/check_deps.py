@@ -31,6 +31,7 @@ ALLOWED: dict[str, set[str]] = {
 }
 ALLOWED["adapter"].add("fenjue")
 ALLOWED["sinan"].add("fenjue")
+ALLOWED["eval"].add("fenjue")  # 评测台量功法：分量账按摘要读此刻与存档里的那一版（焚决 22 第 4 节）；fenjue 不依赖 eval
 
 # 功法组件不许 import 的标准库模块（顶层名）
 FORBIDDEN: dict[str, set[str]] = {
