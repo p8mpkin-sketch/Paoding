@@ -19,6 +19,7 @@ from typing import Any
 from paoding_fenjue.contract import View, current, for_problem
 from paoding_graph.contract import State, as_of_seq, intent_status, node_levels, spawns
 
+from .carry import params_of as carry_params
 from .situation import Situation
 
 PROMPTS = Path(__file__).resolve().parents[2] / "prompts"
@@ -124,7 +125,9 @@ def surface(
     """一个会话的形态与工具面：功法 H1 的形态（叠上做完模型与子任务那两层）、H3 的基础工具面。会话运行器与分量账
     （评测台的 fenliang，焚决 22 第 4 节）用同一个函数，两边算的是同一个东西。
     task_env：任务级环境上的会话（做完模型）；sub：子任务（体质修炼 011）。
-    grants、kb：运行时扩权开着没有、这道题有没有可检索的资料；形态把工具面写死（fixed_tools）时不问。"""
+    grants、kb：运行时扩权开着没有、这道题有没有可检索的资料；形态把工具面写死（fixed_tools）时不问。
+    接续工具（h3.base@6 的 carry_tool，焚决 22 第 5 节）只在做完模型那一层、且这一版功法的 h4.carry 开着时给：
+    关着（缺省）时工具面与分量一字不变。"""
     shape = gf.form(role, pid)
     cont = task_env and isinstance(shape.get("continuous"), dict)
     shape = overlay(shape, cont, sub=sub)
@@ -141,6 +144,8 @@ def surface(
         tools += (face["grant_tool"],)
     if not fixed and kb():  # 知识选项不是“不用”、范围里有可检索的资料
         tools += tuple(gf.params("H3", "h3.kb")["tools"])
+    if not fixed and cont and face.get("carry_tool") and carry_params(gf) is not None:
+        tools += (face["carry_tool"],)
     return shape, tools
 
 

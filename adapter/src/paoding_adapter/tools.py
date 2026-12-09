@@ -53,7 +53,7 @@ from paoding_graph.contract import (
 )
 
 from . import autopilot as ap
-from . import creds, tunshi
+from . import carry, creds, tunshi
 from . import situation as sit
 
 LOG = logging.getLogger("adapter")
@@ -109,6 +109,10 @@ class Session:
     # not_final：没到收尾线）。只计数，进会话记录与日志，
     # 给评测与运维数闸的效果用（19 YH1）；不进事件账，不改会话看到的任何东西
     gate_refusals: dict[str, int] = field(default_factory=dict)
+    # 压缩接续带锚（焚决 22 第 5 节，h4.carry 开着时会话运行器置上）：anchored 即火的同名参数（核不核留档编号）；
+    # note 是 checkpoint 交来、核过的那份摘要，会话运行器拿去拼接续包后清掉
+    carry_anchored: bool = True
+    carry_note: dict[str, Any] | None = None
 
 
 class EnvPort(TaskEnvPort, Protocol):
@@ -574,6 +578,31 @@ class ToolHost:
             }
             for x in rows
         ]
+
+    # ---------- checkpoint（压缩接续带锚，焚决 22 第 5 节；h4.carry 开着才有） ----------
+
+    def _checkpoint(self, a: Obj) -> dict[str, Any]:
+        """接续摘要：会话运行器到线时请模型交一份。已确认的事实每条要带留档编号，这里按计划引用的同一套检查核对
+        （存在、属于本题、类别可采信），核不过的不丢、挪进 unverified 并告诉模型为什么。不提交事件：核过的摘要交给
+        会话运行器，它连同账里的数据拼成接续包登记（求解席位已有的 register_artifact）。凭据先遮掉。"""
+        try:
+            got = carry.parse(a.raw)
+        except carry.Bad as e:
+            raise BadBody(str(e)) from None
+        got, masked = _mask_deep(got, self.s.secrets)
+        arts = self.reader.state["artifacts"]
+        note = carry.check(got, lambda r: carry.ref_why(arts, self.s.pid, r), self.s.carry_anchored)
+        self.s.carry_note = note
+        res: dict[str, Any] = {
+            "ok": True,
+            "confirmed": len(note["confirmed"]),
+            "detail": "收下了。不要再调用别的工具，直接结束这一轮；系统换一个新窗口，带着计划、摘要与工作区接着做。",
+        }
+        if note["unverified"]:
+            res["unverified"] = [{"fact": x["fact"], "why": x["why"]} for x in note["unverified"]]
+        if masked:
+            res["masked"] = "摘要里有原话里的凭据，已遮盖后再记；以后不要把凭据写进摘要"
+        return res
 
     # ---------- spawn 与 writeback（做完模型的子任务，17 §8.5；体质修炼 011） ----------
 
@@ -1530,6 +1559,7 @@ class ToolHost:
         "plan": _plan,
         "spawn": _spawn,
         "writeback": _writeback,
+        "checkpoint": _checkpoint,
         "kb_search": _kb_search,
         "kb_read": _kb_read,
         "intake": tunshi.intake,
@@ -1859,6 +1889,36 @@ _TASK_TOOLS: dict[str, dict[str, Any]] = {
                 "state": {"enum": ["done", "stuck"]},
                 "note": {"type": "string"},
                 "refs": {"type": "array", "items": {"type": "string"}},
+            },
+        },
+    },
+    "checkpoint": {
+        "description": "接续摘要：上下文快到线时系统会请你交一份，交了之后换一个新窗口接着做。"
+        "confirmed 是已经确认的事实，每条写 fact 与支撑它的留档编号 refs"
+        "（exec 返回的 artifact、题目材料或资料的编号），编号核不过或没写的挪进“未验证”；"
+        "ruled_out 是排除了的路（各带原因），in_flight 是在途的事（后台任务、等着的申请与求助），"
+        "next 是下一步，open 是还没想明白的问题。每条一句话。"
+        "计划、工作区与最近几次调用的原文系统会原样带过去，不用抄。",
+        "inputSchema": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "confirmed": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "additionalProperties": False,
+                        "required": ["fact"],
+                        "properties": {
+                            "fact": {"type": "string"},
+                            "refs": {"type": "array", "items": {"type": "string"}},
+                        },
+                    },
+                },
+                "ruled_out": {"type": "array", "items": {"type": "string"}},
+                "in_flight": {"type": "array", "items": {"type": "string"}},
+                "next": {"type": "array", "items": {"type": "string"}},
+                "open": {"type": "array", "items": {"type": "string"}},
             },
         },
     },

@@ -44,10 +44,11 @@ from paoding_graph.contract import Actor, BlobPort, GraphPort, GraphReader, Toke
 
 from . import activity as act
 from . import backend as be
+from . import carry as cy
 from . import creds, tunshi
 from .autopilot import Params as AutoParams
 from .mcp import ToolEndpoint
-from .package import MEDIA_TYPE, render, surface
+from .package import MEDIA_TYPE, Rendered, render, surface
 from .proxy import EndpointProxy
 from .situation import VENV, Situation, lease_spent, plan_counts, todo_unhanded
 from .telemetry import OFF as NO_TELEMETRY
@@ -142,6 +143,7 @@ def stderr_file(cwd: Path) -> IO[bytes]:
 
 TTL_S = 120
 STALL_GRACE_S = 10  # 停滞中断之后这么久还不退就终止
+CARRY_SETTLE_S = 1.0  # 接续的中断点：工具不在途、结果都记下了，事件流还要静这么久（焚决 22 第 5.7 节）
 STALL_ROUNDS = 3  # 做完模型：连续这么多次停滞（一次请求过了停滞门槛没有任何输出）才按故障结束（17 §4.4）
 OUTCOME = {"found": "done", "nothing": "nothing", "unsolved": "nothing", "failed": "failed"}
 # 环境故障收场因由（焚决 21 BJ7 §4）：释放租约时如实填进 release.body.cause，归队算冷却时据它分「坏环境」与「真卡题」。
@@ -233,6 +235,7 @@ class SessionRecord:
     written: str | None = None
     asked_wait: bool = False
     gate_refusals: dict[str, int] = field(default_factory=dict)
+    carries: list[str] = field(default_factory=list)  # 压缩接续带锚（焚决 22 第 5 节）：每次接续登记的接续包，按序
 
 
 def local_launcher(argv: list[str], env: dict[str, Any], cwd: Path) -> subprocess.Popen[Any]:
@@ -272,6 +275,7 @@ class SessionRunner:
         self.issuer, self.proxy, self.endpoint, self.executor = issuer, proxy, endpoint, executor
         self.launcher, self.clock = launcher, clock
         self.live: dict[str, dict[str, Any]] = {}  # 在途会话：哮天犬经 soft_line / kill 操作它们
+        self._heard: set[int] = set()  # 已经在听的运行流水（接续的触发读 turn 行，焚决 22 第 5 节）
 
     # ---------- 哮天犬的两个动作（watchdog.contract.TaskControl，结构化实现） ----------
 
@@ -371,6 +375,8 @@ class SessionRunner:
         )
         if shape["relay"] and not tenv:  # 任务级环境：工作区本来就是这道题的那一个，不拷
             self._relay(pid, lease_id, ws, shape["relay"])
+        # 压缩接续带锚（h4.carry，缺省关）：做完模型那一层的会话（求解主循环与子任务）才有
+        carry = cy.params_of(gf) if cont else None
         driver: str | None = shape.get("driver")  # 固定流程的驱动程序代替 CLI（方案分析，焚决 13 §3）
         boxed = "exec" in tools or bool(shape.get("sandbox"))  # 形态可以要沙箱而不给模型 exec（宿主工具自己用）
         owned = None  # 本会话自己起的执行容器：会话结束即销毁（3.5.5 的 3）
@@ -418,6 +424,7 @@ class SessionRunner:
         s.kb_cite = shape["kb_cite"]
         s.tool_order = tool_order(gf)
         s.secrets = creds.found(statement)  # 原话里的凭据：写进扩权申请与交付之前逐字遮盖（creds.py）
+        s.carry_anchored = bool(carry.get("anchored", True)) if carry is not None else True
         host = ToolHost(
             s,
             self.graph,
@@ -460,6 +467,7 @@ class SessionRunner:
             "ledgered": self._ledgered(pid, role, gf),
             "anchor_at": self.clock(),
             "anchor_lock": threading.Lock(),
+            "carry": None,  # 接续开着且知道线在哪时的状态（见下面 LaunchPlan 之后）
         }
         try:
             limits = {
@@ -468,20 +476,24 @@ class SessionRunner:
                 "ops_quota": {"facts": 20, "intents": 8},
                 "tools": list(tools),
             }
-            pkg = render(
-                self.reader.state,
-                pid,
-                lease,
-                statement=statement,
-                judges_cfg=self.cfg.judges_cfg,
-                budget=self.reader.budget(pid),
-                kits=kits,
-                focus=focus,
-                limits=limits,
-                continuous=bool(cont),
-                situation=sit,
-                sub=sub,
-            )
+
+            def pack() -> Rendered:  # 任务包：开起时一次，每次接续按此刻的账再渲染一次（新窗口的稳定前缀照旧）
+                return render(
+                    self.reader.state,
+                    pid,
+                    lease,
+                    statement=statement,
+                    judges_cfg=self.cfg.judges_cfg,
+                    budget=self.reader.budget(pid),
+                    kits=kits,
+                    focus=focus,
+                    limits=limits,
+                    continuous=bool(cont),
+                    situation=sit,
+                    sub=sub,
+                )
+
+            pkg = pack()
             rec.package_ref = self._register(token, pid, f"package:{lease_id}", pkg.as_bytes(), MEDIA_TYPE)
             (sdir / "system.md").write_text(pkg.system, encoding="utf-8")
             # CLI 在模型容器里时，它看到的端点是内部网络上的中继，不是本机回环
@@ -517,6 +529,24 @@ class SessionRunner:
                 compact_at=int(prof.get("compact_at") or 0),
                 program=(self.cfg.drivers.get(driver) or be.driver_program(driver)) if driver else None,
             )
+            tel = self.cfg.telemetry
+            at = cy.line(plan.context_window, plan.compact_at, carry) if carry is not None else 0
+            if carry is not None and at > 0 and tel is not None:  # 没登记窗口、没接运行流水：不接续，CLI 自己压
+                lv["carry"] = {
+                    "p": carry,
+                    "line": at,
+                    "tool": gf.params("H3", "h3.base").get("carry_tool"),
+                    "s": s,
+                    "pack": pack,
+                    "n": 0,
+                    "due": None,  # 到线的那次请求的上下文大小（token）：运行流水的 turn 行置上
+                    "cut": False,  # 已经为这次接续中断过 CLI
+                    "asking": False,  # 正在请模型交摘要的那一轮
+                    "mark": 0,  # 上一次接续时的事件位置：这之后一次工具调用都没有就不再接续
+                    "parent": rec.package_ref,
+                }
+                plan.compact_at = cy.cli_pct(at, plan.context_window, carry)  # CLI 的压缩线抬到触发线之上，只作兜底
+                self._hear(tel)
             rec.status = "running"
             (self.cfg.telemetry or NO_TELEMETRY).emit(
                 pid,
@@ -595,6 +625,7 @@ class SessionRunner:
                 "proxy": {"requests": t.requests if t else 0, "usd_milli": t.spent_usd_milli if t else 0},
                 **({"tools_missing": rec.tools_missing} if rec.tools_missing else {}),
                 **({"gate_refusals": dict(s.gate_refusals)} if s.gate_refusals else {}),
+                **({"carries": list(rec.carries)} if rec.carries else {}),
             }
             data = json.dumps(transcript, ensure_ascii=False, sort_keys=True).encode()
             body = {"lease": lease_id, "outcome": outcome}
@@ -1000,6 +1031,11 @@ class SessionRunner:
                 s.closing = True  # 交付闸放行部分完成与受阻（19 YH1）
                 plan.resume, plan.user_prompt = True, be.SUB_CLOSING if s.sub is not None else be.SOLVE_CLOSING_BUDGET
                 return self._round(plan, rec, pid, token)
+            c = lv.get("carry")
+            if c is not None and c["due"] is not None:  # 上下文到线（焚决 22 第 5 节）：换一个新窗口接着做
+                lv.pop("stalled", None)
+                status = self._carry(plan, rec, pid, token, s, sit, c)
+                continue
             if lv.pop("stalled", None) is not None:
                 stalls += 1
                 if stalls >= STALL_ROUNDS:
@@ -1023,6 +1059,101 @@ class SessionRunner:
             plan.resume, plan.user_prompt = True, sit.continue_prompt(idle)
             status = self._round(plan, rec, pid, token)
         return status
+
+    # ---------- 压缩接续带锚（焚决 22 第 5 节；17 §8.2 标〔22〕的那几条） ----------
+
+    def _hear(self, tel: Telemetry) -> None:
+        """听运行流水（同一份只挂一次）：端点代理每记一条 turn，看它是不是哪个在途会话到线了。代理不动。"""
+        if id(tel) not in self._heard:
+            self._heard.add(id(tel))
+            tel.listen(self._turn_row)
+
+    def _turn_row(self, pid: str, row: dict[str, Any]) -> None:
+        if row.get("kind") != "turn":
+            return
+        lv = self.live.get(str(row.get("lease") or ""))
+        c = lv.get("carry") if lv is not None else None
+        if c is None or c["due"] is not None or c["asking"]:
+            return
+        n = cy.size(row)
+        if n >= c["line"]:
+            c["due"] = n  # 会话运行器在工具不在途时中断这一轮，回头在 _carry_on 里接续
+
+    def _carry(
+        self,
+        plan: be.LaunchPlan,
+        rec: SessionRecord,
+        pid: str,
+        token: str,
+        s: Session,
+        sit: Situation,
+        c: dict[str, Any],
+    ) -> str | None:
+        """接续：先在当前窗口请模型交一份摘要（工具面有 checkpoint 时），核过；再按此刻的账渲染任务包，后面接
+        “⑧ 接续”一节（计划、后台任务、工作区目录、最近几对完整的调用与结果，连同摘要）与续接词，整体登记为接续包
+        （parents 指上一份），起一个新的 CLI 会话（同一个租约、新的会话标识）。写不出摘要就拼机械的接续包，循环不断。
+        上一次接续以来一次工具调用都没有（新窗口一开就到线）：不再接续，交给 CLI 自己压，免得原地打转。"""
+        lv = self.live[plan.lease_id]
+        p, tokens = c["p"], int(c["due"])
+        if c["n"] and not any(_tool_uses(e) for e in rec.events[c["mark"] :]):
+            LOG.warning("会话 %s 接续后一次工具调用都没有就又到线：不再接续，交给 CLI 自己压", plan.lease_id)
+            lv["carry"] = None
+            plan.resume, plan.user_prompt = True, sit.continue_prompt(0)
+            return self._round(plan, rec, pid, token)
+        mark = len(rec.events)  # 摘要那一轮之前：最近的调用与结果从这里往前取
+        s.carry_note = None
+        if c["tool"] and c["tool"] in s.tools:
+            c["asking"], c["cut"] = True, False
+            plan.resume, plan.user_prompt = True, str(p["ask"])
+            status = self._round(plan, rec, pid, token)
+            c["asking"] = False
+            if status is not None or lv["killed"] or s.delivered or s.written or s.asked_wait:
+                c["due"], c["cut"] = None, False  # 这一轮里交付了、被停了或出错了：不接续，照常收场
+                return status
+        note, s.carry_note = s.carry_note, None
+        n = c["n"] + 1
+        envs = self.cfg.task_envs
+        carried = {
+            "summary": note,
+            "plan": [
+                {k: x[k] for k in ("id", "state", "title", "note", "refs") if x.get(k)}
+                for x in self.reader.state["problems"][pid].get("plan") or []
+            ],
+            "jobs": envs.jobs(pid) if envs is not None else [],
+            "workspace": cy.listing(plan.workspace),
+            "pairs": cy.pairs(rec.events[:mark], int(p["recent_pairs"])),
+        }
+        view = self.reader.budget(pid)  # 处境取此刻的数（与续接时同一组）
+        sit.usd_spent = int(view["spent"].get("usd_milli", 0))
+        sit.lease_spent = lease_spent(self.reader.state, plan.lease_id)
+        sit.wall_used_s = wall_used_ms(self.reader.state, pid, self.cfg.wall_clock()) / 1000
+        pkg: Rendered = c["pack"]()
+        user = f"{pkg.user}\n{cy.section(n, carried)}\n{p['resume']}\n"
+        mode = "checkpoint" if note is not None else "mechanical"
+        body = cy.package(
+            n=n,
+            lease=plan.lease_id,
+            mode=mode,
+            tokens=tokens,
+            trigger=c["line"],
+            carried=carried,
+            system=pkg.system,
+            user=user,
+        )
+        parent = c["parent"]
+        ref = self._register(
+            token, pid, f"carry:{plan.lease_id}:{n}", cy.as_bytes(body), cy.MEDIA_TYPE, [parent] if parent else None
+        )
+        rec.carries.append(ref)
+        plan.system_prompt_file.write_text(pkg.system, encoding="utf-8")
+        plan.window += 1  # 新窗口：新的会话标识，不 --resume 旧的那一个
+        plan.resume, plan.user_prompt = False, user
+        c.update(n=n, parent=ref, due=None, cut=False, mark=len(rec.events))
+        (self.cfg.telemetry or NO_TELEMETRY).emit(
+            pid, "session", event="carry", lease=plan.lease_id, role=s.role, status=mode, window=plan.context_window
+        )
+        LOG.info("会话 %s 第 %d 次接续（%s，%d token 到线 %d）", plan.lease_id, n, mode, tokens, c["line"])
+        return self._round(plan, rec, pid, token)
 
     def _task_env(self, pid: str, role: str, gf: View) -> bool:
         """这个会话用不用任务级环境：接了它、题是做完模型、席位是求解，并且这道题开题时的那一版功法的工具面
@@ -1102,6 +1233,8 @@ class SessionRunner:
             _terminate(proc)
         last = [self.clock()]
         turns = [0]
+        open_uses: set[str] = set()  # CLI 发出了、还没在事件流里见到结果的工具调用（接续只在它为空时中断）
+        wanted: list[float | None] = [None]  # 这一轮里头一次看到要接续的时刻
         # 提示词说有的工具，CLI 起来时报的清单里都该有（backend.FILE_TOOLS 的来历）。驱动程序的会话不报文件工具，不核
         expected = (
             {*be.FILE_TOOLS, *(f"mcp__{be.MCP_NAME}__{t}" for t in plan.proxy_tools)} if plan.program is None else set()
@@ -1134,6 +1267,7 @@ class SessionRunner:
                         self._maybe_anchor(lv["activity"].lease, pid, token, new)
                 if ev.get("type") == "assistant":
                     turns[0] += 1
+                _track_uses(ev, open_uses)
 
         t = threading.Thread(target=reader, daemon=True)
         t.start()
@@ -1148,6 +1282,22 @@ class SessionRunner:
                 scope_seen = sig
                 self.reconcile(plan.lease_id)
             now = self.clock()
+            c = lv.get("carry")
+            if c is not None and not c["cut"] and not lv.get("closing"):
+                # 接续（焚决 22 第 5 节）：到线了，或请模型交的摘要已经收下。等工具不在途时中断（不切开调用与结果）
+                # 还要等事件流静下来：到线的那次回复刚到、CLI 还没把它要的工具调用写进事件流的那一刻，看着也是“不在途”
+                want = c["s"].carry_note is not None if c["asking"] else c["due"] is not None
+                if want and wanted[0] is None:
+                    wanted[0] = now
+                host_now = lv.get("host")
+                if (
+                    want
+                    and not open_uses
+                    and (host_now is None or not host_now.busy)
+                    and now - max(last[0], wanted[0] or now) >= CARRY_SETTLE_S
+                ):
+                    c["cut"] = True
+                    _signal(proc, signal.SIGINT)
             if lv.get("unbounded"):  # 做完模型（17 §4.4）：工具在途时不计时；模型一侧真的没有输出才中断，回头续接
                 host = lv.get("host")
                 if host is not None and host.busy:
@@ -1269,6 +1419,21 @@ def _scope_sig(state: Mapping[str, Any], pid: str) -> tuple[Any, ...]:
 
 class RegisterRefused(RuntimeError):
     pass
+
+
+def _track_uses(ev: Mapping[str, Any], open_uses: set[str]) -> None:
+    """按 CLI 的事件流记下哪些工具调用还没见到结果：工具宿主那边返回了，CLI 也要把结果记进对话，才算一对完整。"""
+    msg = ev.get("message")
+    content = msg.get("content") if isinstance(msg, Mapping) else None
+    if not isinstance(content, list):
+        return
+    for c in content:
+        if not isinstance(c, Mapping):
+            continue
+        if ev.get("type") == "assistant" and c.get("type") == "tool_use":
+            open_uses.add(str(c.get("id")))
+        elif ev.get("type") == "user" and c.get("type") == "tool_result":
+            open_uses.discard(str(c.get("tool_use_id")))
 
 
 def _tool_uses(ev: Mapping[str, Any]) -> int:

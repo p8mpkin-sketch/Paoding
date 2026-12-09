@@ -83,9 +83,11 @@ def context_env(model: str, window: int, compact_at: int) -> dict[str, str]:
     return env
 
 
-def session_uuid(lease_id: str) -> str:
-    """--session-id 取租约派生的 UUID：同一租约恒得同一 UUID，收尾轮据此 --resume。"""
-    return str(uuid.uuid5(uuid.NAMESPACE_URL, f"paoding:lease:{lease_id}"))
+def session_uuid(lease_id: str, window: int = 0) -> str:
+    """--session-id 取租约派生的 UUID：同一租约恒得同一 UUID，收尾轮据此 --resume。
+    window：压缩接续（焚决 22 第 5 节）换过几次窗口；换了窗口是新的会话标识，0 即开起时的那一个（与从前相同）。"""
+    tail = f":window:{window}" if window else ""
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, f"paoding:lease:{lease_id}{tail}"))
 
 
 @dataclass
@@ -105,6 +107,7 @@ class LaunchPlan:
     context_window: int = 0  # 模型档案登记的上下文窗口（token）；0 即没登记，CLI 按它自己认的
     compact_at: int = 0  # 模型档案登记的压缩比例（百分数）；0 即 CLI 缺省
     program: list[str] | None = None  # 驱动程序的会话：代替 CliBinding.program，其余参数与环境照旧（焚决 13 §3）
+    window: int = 0  # 压缩接续换过几次窗口（焚决 22 第 5 节）：决定会话标识
 
 
 # CLI 等一次工具调用的上限（毫秒，环境变量 MCP_TOOL_TIMEOUT）。exec 与 jobs wait 至多 WAIT_MAX_S 秒才回，
@@ -121,7 +124,7 @@ class CliBinding:
 
     def command(self, plan: LaunchPlan) -> tuple[list[str], dict[str, str]]:
         allowed = list(FILE_TOOLS) + [f"mcp__{MCP_NAME}__{t}" for t in plan.proxy_tools]
-        sid = session_uuid(plan.lease_id)
+        sid = session_uuid(plan.lease_id, plan.window)
         argv = [
             *(plan.program or self.program),
             "-p",
