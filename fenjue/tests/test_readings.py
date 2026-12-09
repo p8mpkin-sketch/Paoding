@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import json
+from importlib import resources
 from pathlib import Path
+
+import pytest
 
 from paoding_fenjue import shapes
 from paoding_fenjue.readings import evolution
@@ -11,6 +14,20 @@ from paoding_fenjue.readings import evolution
 ROOT = Path(__file__).resolve().parents[2]
 D001 = json.loads((ROOT / "docs/design/fenjue/dossiers/001-replayable-live.json").read_text(encoding="utf-8"))
 OLD = "9770a71f87236df2e29e320e75b1c9a6c3bc2ef64d449fb54954dd25a390ace9"  # #125 之前：没有常设留出
+
+# 焚决 23 汰掉 H6 常设留出之前的最后一版功法：留出的机制照旧（炼化装新火时上一团进留出），测试在它上面量
+HELD = "a445d5e94673b3d3da73e3ed399e21fea35e29409945b4f2bf198b00da8e806f"
+
+
+@pytest.fixture
+def held(monkeypatch):
+    """此刻的功法换成带 H6 常设留出的那一版（存档里的原件）。"""
+    path = resources.files("paoding_fenjue").joinpath(f"archive/gongfa/{HELD}.json")
+    monkeypatch.setenv(shapes.GONGFA_ENV, str(path))
+    shapes.gongfa.cache_clear()
+    yield
+    monkeypatch.delenv(shapes.GONGFA_ENV, raising=False)
+    shapes.gongfa.cache_clear()
 
 
 def task(pid: str, stamp: str | None, terminal: str | None = "delivered", spent: int = 100, wall: int = 60):
@@ -57,6 +74,7 @@ def test_undecided_and_reverted_dossiers_are_counted_apart():
     assert (t["huolian"], t["decided"], t["pending"], t["reverted"]) == (2, 2, 1, 1)
 
 
+@pytest.mark.usefixtures("held")
 def test_holdout_arms_follow_the_version_each_task_was_opened_under():
     main, held = split(80)
     assert main and held  # 10% 留出：八十道题里两边都有
@@ -85,11 +103,13 @@ def test_tasks_are_grouped_by_the_version_they_were_opened_under():
     assert vs[(0, None)]["done_rate"] == 0.0
 
 
+@pytest.mark.usefixtures("held")
 def test_a_live_holdout_is_listed_before_any_task_lands_in_it():
     [h] = run([])["holdout"]
     assert h["main"]["tasks"] == 0 and h["held"]["done_rate"] is None
 
 
+@pytest.mark.usefixtures("held")
 def test_repinned_tasks_get_their_own_row_and_stay_out_of_both_arms():
     """体质修炼 003：改钉过的题前后用了两版，版本表里单列一行（按改钉到的那一版），不进常设留出的任何一臂。"""
     main, held = split(40)

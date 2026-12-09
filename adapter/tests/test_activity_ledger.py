@@ -207,7 +207,8 @@ def test_a_problem_in_the_standing_holdout_runs_the_previous_fire(tmp_path, grap
     from paoding_fenjue.contract import GONGFA_ENV, gongfa
 
     g = {k: v for k, v in gongfa().items() if k != "digest"}
-    (tmp_path / "gongfa.json").write_text(json.dumps({**g, "holdout_permille": 1000}), encoding="utf-8")
+    held = {**g, "holdout": {"H6": ["h6.activity@1"]}, "holdout_permille": 1000}  # 焚决 23 起此刻的功法没有留出
+    (tmp_path / "gongfa.json").write_text(json.dumps(held), encoding="utf-8")
     monkeypatch.setenv(GONGFA_ENV, str(tmp_path / "gongfa.json"))
     gongfa.cache_clear()
     rig = make(tmp_path, graph, upstream)
@@ -239,7 +240,8 @@ def test_a_running_problem_keeps_the_gongfa_it_was_opened_under(tmp_path, upstre
     p1 = g.state["problems"]["p1"]
     assert p1["gongfa"]["digest"] == gongfa()["digest"]
     live = {k: v for k, v in gongfa().items() if k != "digest"}
-    (tmp_path / "gongfa.json").write_text(json.dumps({**live, "holdout_permille": 1000}), encoding="utf-8")
+    held = {**live, "holdout": {"H6": ["h6.activity@1"]}, "holdout_permille": 1000}  # 换功法：拉出一条满比例的留出
+    (tmp_path / "gongfa.json").write_text(json.dumps(held), encoding="utf-8")
     monkeypatch.setenv(GONGFA_ENV, str(tmp_path / "gongfa.json"))
     gongfa.cache_clear()
     try:

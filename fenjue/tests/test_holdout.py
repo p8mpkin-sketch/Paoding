@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import copy
 import json
+from importlib import resources
 
 import pytest
 
@@ -17,13 +18,35 @@ from paoding_fenjue.contract import arm_of, gongfa, holdout_permille, in_holdout
 
 PIDS = [f"kt-{i:04d}" for i in range(4000)]
 
+# 焚决 23 汰掉 H6 常设留出之前的最后一版功法：留出的机制照旧（炼化装新火时上一团进留出），测试在它上面量
+HELD = "a445d5e94673b3d3da73e3ed399e21fea35e29409945b4f2bf198b00da8e806f"
 
+
+@pytest.fixture
+def held(monkeypatch):
+    """此刻的功法换成带 H6 常设留出的那一版（存档里的原件）。"""
+    path = resources.files("paoding_fenjue").joinpath(f"archive/gongfa/{HELD}.json")
+    monkeypatch.setenv(shapes.GONGFA_ENV, str(path))
+    shapes.gongfa.cache_clear()
+    yield
+    monkeypatch.delenv(shapes.GONGFA_ENV, raising=False)
+    shapes.gongfa.cache_clear()
+
+
+def test_the_live_gongfa_has_no_standing_holdout():
+    """焚决 23：H6 的常设留出量的是已撤掉的会话活动面板（#187），一个人用的产品也攒不够样本，汰了。"""
+    assert gongfa()["holdout"] == {}
+    assert not any(in_holdout(p, slot) for p in PIDS[:500] for slot in shapes.SLOTS)
+
+
+@pytest.mark.usefixtures("held")
 def test_the_previous_fire_of_dossier_001_is_in_the_standing_holdout():
     g = gongfa()
     assert g["holdout"] == {"H6": ["h6.activity@1"]}
     assert shapes.stand_ins("H6") == {"h6.activity-ledger": shapes.fire("h6.activity")}
 
 
+@pytest.mark.usefixtures("held")
 def test_allocation_is_deterministic_and_near_the_ratio():
     picked = [p for p in PIDS if in_holdout(p, "H6")]
     assert picked == [p for p in PIDS if in_holdout(p, "H6")]  # 纯函数
@@ -32,6 +55,7 @@ def test_allocation_is_deterministic_and_near_the_ratio():
     assert not any(in_holdout(p, "H1") for p in PIDS)  # 没有留出的火位从不分
 
 
+@pytest.mark.usefixtures("held")
 def test_a_held_out_problem_gets_the_previous_fire_and_only_that_one():
     held = next(p for p in PIDS if in_holdout(p, "H6"))
     main = next(p for p in PIDS if not in_holdout(p, "H6"))
@@ -42,6 +66,7 @@ def test_a_held_out_problem_gets_the_previous_fire_and_only_that_one():
     assert [f["id"] for f in shapes.active("H6", held)] == ["h6.workbench", "h6.activity", "h6.pd"]
 
 
+@pytest.mark.usefixtures("held")
 def test_the_arm_is_readable_from_the_log():
     g = gongfa()
     held = next(p for p in PIDS if in_holdout(p, "H6"))
@@ -52,6 +77,7 @@ def test_the_arm_is_readable_from_the_log():
     assert arm_of({"id": held}, "H6") is None  # 焚决之前
 
 
+@pytest.mark.usefixtures("held")
 def test_ratio_and_holdout_are_in_the_gongfa_digest():
     g = {k: v for k, v in gongfa().items() if k != "digest"}
     base = shapes.gongfa_digest(g)
