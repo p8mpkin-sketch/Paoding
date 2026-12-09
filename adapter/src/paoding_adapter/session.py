@@ -1107,7 +1107,7 @@ class SessionRunner:
             status = self._round(plan, rec, pid, token)
             c["asking"] = False
             if status is not None or lv["killed"] or s.delivered or s.written or s.asked_wait:
-                c["due"] = None
+                c["due"], c["cut"] = None, False  # 这一轮里交付了、被停了或出错了：不接续，照常收场
                 return status
         note, s.carry_note = s.carry_note, None
         n = c["n"] + 1
