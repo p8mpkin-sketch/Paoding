@@ -1,0 +1,366 @@
+{
+ "doc": "docs/design/fenjue/23-survival.md",
+ "rules": {
+  "trial_cap": 7,
+  "trial_runs": 2,
+  "no_switch": [
+   "deadline-line",
+   "loop-warn",
+   "env-cooldown"
+  ]
+ },
+ "cap_history": [
+  {
+   "cap": 7,
+   "when": "2026-12-09",
+   "why": "初次登记：第四轮 B 臂之后合入、缺省开着、没有实战证据的能力一共 7 件。名额只往下走：一件汰了或证明了，名额跟着减，不留给新件"
+  }
+ ],
+ "runs": [
+  {
+   "id": "r1",
+   "kind": "real",
+   "lane": "shifts",
+   "note": "第一轮：班次模型、最多 3 个会话并行；借了网络资料，只作对照"
+  },
+  {
+   "id": "r2",
+   "kind": "real",
+   "lane": "shifts",
+   "note": "第二轮：四处基建缺陷叠加，读数只说明基建"
+  },
+  {
+   "id": "r3-shifts",
+   "kind": "real",
+   "when": "2026-12-08",
+   "lane": "shifts",
+   "commit": "53fea07",
+   "note": "第三轮班次道（run 39）：一班之后交部分完成，之后不再派班"
+  },
+  {
+   "id": "r3-cont",
+   "kind": "real",
+   "when": "2026-12-08",
+   "lane": "continuous",
+   "commit": "53fea07",
+   "note": "第三轮做完模型（run 42）：同秒接续生效；CLI 自估花费偏高把会话提前停掉（#257 修）；中途交部分完成后停到窗口结束"
+  },
+  {
+   "id": "r4-B",
+   "kind": "real",
+   "when": "2026-12-08",
+   "lane": "continuous",
+   "commit": "211e0cb",
+   "gongfa": "12b258851ebfa4423c8e4f62c44852b4f488e9ae4fad2862e3c46ee4feb95a48",
+   "note": "第四轮 B 臂：基建修好、交付闸在、h1.solo@5；最后一份实战读数，基线就是这一套"
+  },
+  {
+   "id": "sim-bj6",
+   "kind": "sim",
+   "when": "2026-12-09",
+   "commit": "2f75357",
+   "note": "离线模拟赛（#285）：serial、switch、auto 三种编排在合成题组上"
+  },
+  {
+   "id": "sim-bj7",
+   "kind": "sim",
+   "when": "2026-12-09",
+   "commit": "5fb1250",
+   "note": "离线模拟赛加坏环境窗口（#288），合后 50 个种子复核"
+  }
+ ],
+ "base": {
+  "note": "基线：第四轮 B 臂跑的那一套（功法 12b258851ebf…、代码 211e0cb）与之后的基建修复、观测。基线不占名额，不在这里逐件结账；基线里没被实战量过的（严格道三段式、召回、资料库）在设计 23 第 1.3 节另列",
+  "accounted": {
+   "h1.triad": 1,
+   "h1.solo": 8,
+   "h1.recall": 1,
+   "h1.review": 2,
+   "h2.sinan": 5,
+   "h3.base": 5,
+   "h3.kb": 1,
+   "h4.views-notes": 1,
+   "h5.shuku": 1,
+   "h5.tongjian-recall": 1,
+   "h6.workbench": 1,
+   "h6.activity-ledger": 1,
+   "h6.activity": 1,
+   "h6.pd": 1,
+   "h7.result": 1,
+   "h8.kaiti": 1
+  },
+  "tools": [
+   "exec",
+   "jobs",
+   "env",
+   "submit",
+   "show",
+   "request_access",
+   "ask_human",
+   "deliver",
+   "review",
+   "kb_search",
+   "kb_read"
+  ]
+ },
+ "pieces": [
+  {
+   "id": "plan",
+   "name": "计划工具",
+   "class": "能力",
+   "status": "trial",
+   "default": "on",
+   "since": [
+    263,
+    264,
+    267
+   ],
+   "origin": "19 YH3，吞 bb 共享黑板的火意",
+   "switch": {
+    "fire": "h3.base",
+    "from": 4
+   },
+   "tools": [
+    "plan"
+   ],
+   "signature": [
+    "tool:plan"
+   ],
+   "evidence": []
+  },
+  {
+   "id": "spawn",
+   "name": "子任务（主循环把一项连同一份钱交出去，子任务写回）",
+   "class": "能力",
+   "status": "trial",
+   "default": "on",
+   "since": [
+    268,
+    269,
+    272
+   ],
+   "origin": "19 YH4，吞 swarm 多路并行、sapper 分工调度的火意",
+   "switch": {
+    "fire": "h3.base",
+    "from": 5
+   },
+   "tools": [
+    "spawn",
+    "writeback"
+   ],
+   "signature": [
+    "tool:spawn",
+    "tool:writeback"
+   ],
+   "evidence": [
+    {
+     "run": "sim-bj6",
+     "on": true,
+     "used": true,
+     "verdict": "+",
+     "note": "钱够时并行（switch、auto）胜一个会话串着做（serial）；模拟赛里子任务的本事是假定的"
+    }
+   ]
+  },
+  {
+   "id": "auto-dispatch",
+   "name": "自动分派、轮转与按计划收尾",
+   "class": "能力",
+   "status": "trial",
+   "default": "on",
+   "since": [
+    270,
+    284
+   ],
+   "origin": "19 YH5、20 BJ1–BJ3、BJ5，吞 sapper-v2、Cairn、ctf-agent 把分题交给代码",
+   "switch": {
+    "fire": "h2.sinan",
+    "param": "broad_first.auto",
+    "off": false
+   },
+   "tools": [],
+   "signature": [],
+   "evidence": [
+    {
+     "run": "sim-bj6",
+     "on": true,
+     "used": true,
+     "verdict": "+",
+     "note": "钱够时 auto 不输 switch、胜 serial；钱很紧时不一定胜 switch；钱够时把预算用得更满"
+    }
+   ]
+  },
+  {
+   "id": "env-cooldown",
+   "name": "环境故障熔断（连坏两次的项冷却再派）",
+   "class": "能力",
+   "status": "trial",
+   "default": "on",
+   "since": [
+    286,
+    291,
+    294,
+    296
+   ],
+   "origin": "21 BJ7，吞 verialabs 求解群的冷却",
+   "switch": null,
+   "tools": [],
+   "signature": [],
+   "evidence": [
+    {
+     "run": "sim-bj7",
+     "on": true,
+     "used": true,
+     "verdict": "+",
+     "note": "坏环境题组上 auto-breaker 解出更多、空耗更少；没有坏环境时与 auto 逐字相同；仍不胜 switch"
+    }
+   ]
+  },
+  {
+   "id": "deadline-line",
+   "name": "截止感知（处境说计划还剩几项、每项能分到多少）",
+   "class": "能力",
+   "status": "trial",
+   "default": "on",
+   "since": [
+    265
+   ],
+   "origin": "19 YH7",
+   "switch": null,
+   "tools": [],
+   "signature": [],
+   "evidence": []
+  },
+  {
+   "id": "loop-warn",
+   "name": "原地打转提醒",
+   "class": "能力",
+   "status": "trial",
+   "default": "on",
+   "since": [
+    284
+   ],
+   "origin": "20 BJ4，吞 verialabs 求解群的 loop_detect",
+   "switch": null,
+   "tools": [],
+   "signature": [],
+   "evidence": []
+  },
+  {
+   "id": "submit-rule",
+   "name": "对外提交先弄清对方的规矩、按时间算的卡住",
+   "class": "能力",
+   "status": "trial",
+   "default": "on",
+   "ver": "h1.solo@8",
+   "since": [
+    262,
+    280
+   ],
+   "origin": "19 YH6 与补，吞 ZCode 证据先于提交、sapper 先核对再交",
+   "switch": {
+    "fire": "h1.solo",
+    "from": 8
+   },
+   "tools": [],
+   "signature": [],
+   "evidence": [
+    {
+     "run": "r4-B",
+     "ver": "h1.solo@5",
+     "on": true,
+     "used": true,
+     "verdict": "-",
+     "note": "@5 的“交错也算数、连错 2 次不再拿提交去试”在错交不罚的平台上管太紧，交得少；@8 改成先弄清对方规矩，这一句已汰"
+    }
+   ]
+  },
+  {
+   "id": "carry",
+   "name": "压缩接续带锚",
+   "class": "能力",
+   "status": "trial",
+   "default": "off",
+   "since": [
+    290,
+    295
+   ],
+   "origin": "22，吞 ZCode 与 DeepSeek Harness 的压缩接续",
+   "switch": {
+    "fire": "h4.carry",
+    "param": "on",
+    "off": false
+   },
+   "tools": [
+    "checkpoint"
+   ],
+   "signature": [
+    "carry"
+   ],
+   "evidence": [],
+   "note": "在炼档 003 里，还没进功法；打开那一版要实战读数"
+  },
+  {
+   "id": "ctx-window",
+   "name": "模型档案登记上下文窗口，告诉 CLI 真话",
+   "class": "能力",
+   "status": "trial",
+   "default": "off",
+   "since": [
+    260
+   ],
+   "origin": "19 YH2",
+   "switch": null,
+   "tools": [],
+   "signature": [],
+   "evidence": [],
+   "note": "档案不写就不生效；第四轮 F 臂准备时判断真窗口大于 CLI 的猜测、写了反让上下文涨长，没写"
+  },
+  {
+   "id": "delivery-gate",
+   "name": "交付闸（收尾线之前不收部分完成与受阻）",
+   "class": "护栏",
+   "status": "stays",
+   "default": "on",
+   "since": [
+    259,
+    275
+   ],
+   "origin": "19 YH1；真故障：第三轮做完模型中途交部分完成即停",
+   "origin_run": "r3-cont",
+   "switch": null,
+   "tools": [],
+   "signature": [
+    "gate"
+   ],
+   "evidence": [
+    {
+     "run": "r4-B",
+     "on": true,
+     "used": null,
+     "verdict": "+",
+     "note": "对照 r3-cont：没有闸时会话中途交部分完成、题停到窗口结束；r4-B 有闸，交付落在收尾线。跨轮对照，不是同轮 A/B；第四轮看不到退回次数（#275 起记）"
+    }
+   ]
+  },
+  {
+   "id": "unattended",
+   "name": "无人值守的题不停下等人",
+   "class": "护栏",
+   "status": "trial",
+   "default": "off",
+   "since": [
+    273
+   ],
+   "origin": "19 YH11；真故障：第四轮 B 臂停下等人",
+   "origin_run": "r4-B",
+   "switch": null,
+   "tools": [],
+   "signature": [
+    "tool:ask_human"
+   ],
+   "evidence": [],
+   "note": "开题的偏好 prefs.unattended，缺省不开"
+  }
+ ]
+}

@@ -44,9 +44,10 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:  # 量具不是安装的包：从仓库根导入
     sys.path.insert(0, str(ROOT))
 
+from liangju import cunwang  # noqa: E402
 from liangju.common import read_json, read_jsonl, write_json  # noqa: E402
 
-VERSION = 2  # 2：逐会话加上下文一栏（焚决 22 TN4）
+VERSION = 3  # 2：逐会话加上下文一栏（焚决 22 TN4）；3：各件用没用（存亡账，焚决 23）
 STATE_WORD = {
     "working": "在做",
     "idle": "没有会话",
@@ -326,7 +327,9 @@ def readout(
     start_ts: int | None = None,
     end_ts: int | None = None,
     group_re: str | None = None,
+    ledger: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
+    """ledger 是存亡账（缺省读 liangju/cunwang.json）：按各件的读数签名数这一场用没用（焚决 23）。"""
     ss = sessions(rows)
     split = time_split(events, pid, start_ts, end_ts)
     total = sum(split["ms"].values()) or 1
@@ -357,6 +360,7 @@ def readout(
         "targets": targets(rows, group_re),
         "milestones": milestones(events, pid),
         "alerts": alerts(rows),
+        "pieces": cunwang.usage(rows, ledger if ledger is not None else read_json(cunwang.LEDGER)),
     }
 
 
@@ -448,6 +452,8 @@ def markdown(r: Mapping[str, Any]) -> str:
     lines.append(f"- 求助：{asks}；追问 {m['follow_ups']} 次；叫停 {m['halts']} 次")
     lines += ["", "## 告警", ""]
     lines += [f"- {a.get('alert')}（{a.get('level')}）{a.get('why') or ''}" for a in r["alerts"]] or ["- 没有告警"]
+    lines += ["", "## 各件用没用（存亡账，焚决 23）", ""]
+    lines += cunwang.usage_lines(r.get("pieces") or {}) or ["- 存亡账里没有在试用或留下的件"]
     return "\n".join(lines) + "\n"
 
 
