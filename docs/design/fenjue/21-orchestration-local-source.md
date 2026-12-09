@@ -115,9 +115,9 @@
 | --- | --- | --- |
 | `done` | 写了 final（outcome=done） | 否（清连击） |
 | `cant` | 跑了没做出（failed/nothing 无 cause） | 否（清连击） |
-| `env:launch` | 起不来（现 `no_box`；release `cause=launch_fault`） | 是 |
-| `env:stream` | 流断在半路（release `cause=stream_break`；**排除 carry**） | 是 |
-| `env:reap` | 被回收（孤儿/OOM/宿主回收；release `cause=reaped`） | 是 |
+| `env:launch` | 起不来（容器/环境抛非 `ScopeError`；release `cause=launch_fault`）**〔已接〕** | 是 |
+| `env:stream` | 流断在半路（release `cause=stream_break`；**排除 carry**）**〔子任务路径暂未接：流断在 CLI 子进程内重试，不透到释放层〕** | 是 |
+| `env:reap` | 被回收（孤儿/OOM/宿主回收；release `cause=reaped`）**〔子任务路径暂未接：到期回收归 watchdog，真 reap 暂无独立信号〕** | 是 |
 | `carry` | 设计 22 的压缩接续（主动结束 CLI 再起，租约不换不 release） | 否（对分类器隐形） |
 | `watchdog` | 硬超时（`expire_lease`，outcome=expired） | 否（归 cant） |
 
@@ -126,7 +126,11 @@
 **三步接线（都被量、各一份 PR、不碰 `eval/`）**：
 
 1. **内核加 `cause`（本 PR）**：`graph` 的 `state.Lease.cause`（`NotRequired`）+ `reducer/lease.py`（`_v_release` 校验 `CAUSE_KINDS`、`_a_end_lease` 记上）+ 租约单测。参考模型解耦、不受影响；`cause` 只在 raw state，读端（`tools.py`）直接读，不进 `wire_schema`/前端类型（不触发 `gen-types`）。
-2. **执行层据实填 `cause`**：容器起不来（已有 `no_box`）、流断、被回收时，释放子任务租约带对应 `cause`（排除设计 22 的 carry 主动重启）。
+2. **执行层据实填 `cause`（本 PR 做完）**：会话运行器（`adapter/session.py`）释放子任务租约时，按实际收场填 `cause`，`_fail` 多一个缺省不填的 `cause` 参数。审计后落点收窄为**只填 `launch_fault`**，据证据如下：
+   - **起不来 → `launch_fault`**：起执行容器/任务级环境时抛的非 `ScopeError` 异常（容器命令超时/失败、磁盘错误等，`launch_fault(e)` 洗过的那几类）记 `launch_fault`。**`ScopeError`（授权编不了，例如范围里有连不了的外部主机）不记**——那是配置/真卡题，不是暂时性坏环境，归队不该冷却。
+   - **流断（`stream_break`）在子任务路径里不透到释放层**：`StreamFailed` 发生在 CLI 子进程内部（`tunshi_cli.py`），按暂时性失败在进程内重试；重试耗尽只表现为 CLI 非零退出码，`_round` 对非零退出返回 `None`（照常收尾），不产生独立的释放结局。故子任务释放这层**没有可靠的 `stream_break` 信号**，暂不填（量具里仍保留该档，真信号要等驱动/分析路径或专门的流断上报）。
+   - **被回收（`reaped`）暂无独立信号**：租约到期回收由哮天犬记 `expired` → 归 `watchdog`（不冷却）；真正的容器被宿主回收（孤儿/OOM）在释放这层没有单独结局，待日后加专门的 reap 上报再填。
+   以上收窄已反映进上面的 end_cause 表（`env:stream`/`env:reap` 列标注「子任务路径暂未接」）。
 3. **`tools.py` 据账点火**：`_autopilot`/`_plan_left` 加一个据本轮各项租约结束的 `cause` 史算 env 连击 + 退避的 `cooldown`，传进 `ap.hands`/`ap.left`。冷却说明只走工具返回的动态字，不往固定形态/提示词/Schema 里加（不踩设计 22 的 fenliang 门 TN1b）。
 
 **与已有闸的关系**：BJ3 的 `left` 与 `hands` 仍同源（闸拦下的紧接着就会被交）；冷却项同时从两处退出，所以「闸在等、系统却不交」不会出现。BJ4（打转）看的是同会话内重复的命令签名，G1 看的是跨子任务的环境故障结局，两者不互斥。
@@ -154,7 +158,7 @@
 | 1 | BJ7 的纯函数 `cooldown`（`autopilot`）+ 单测 + 本设计 | 被量 | 0 | **#286 已合** |
 | 2 | BJ7 的离线模拟赛（环境故障题组 + 带冷却对比） | 量具 | 0 | **#288 已合**（单独一份，`eval/` 在量具表里） |
 | 3 | G1 接线①：内核 `release` 加 `cause`（`state` + `reducer/lease.py` + 单测） | 被量 | 0 | 本 PR；CI 绿 |
-| 4 | G1 接线②：执行层据实填 `cause`（起不来/流断/被回收，排除 carry） | 被量 | 视件 | CI 绿；离线证据 |
+| 4 | G1 接线②：执行层据实填 `cause`（审计后收窄为只填 `launch_fault`；流断/回收在子任务路径暂无独立信号） | 被量 | 本 PR | CI 绿 |
 | 5 | G1 接线③：`tools.py` 据 `cause` 史算冷却传 `cooldown`（`_autopilot`/`_plan_left`） | 被量 | 视件 | CI 绿；模拟赛方向复核 |
 | 6 起 | 第 6 节后排（G2/G3/G4），逐个 | 视件 | 视件 | CI 绿 |
 

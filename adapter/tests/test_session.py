@@ -500,6 +500,7 @@ def test_sandbox_that_cannot_start_releases_the_lease_as_failed(rig, monkeypatch
     lease = lease_of(rig, lid)
     assert rec.status == "failed(error)" and rec.release["ok"] and f"执行容器起不来：{why}" == rec.release["why"]
     assert not lease["active"] and lease["outcome"] == "failed"
+    assert "cause" not in lease  # 授权编不了（ScopeError）算真卡题，不记环境故障因由、归队不冷却
     assert rig.upstream.seen == [] and rig.endpoint._hosts == {} and rig.executor.destroyed == []
     assert why in (rig.cfg.root / lid / "cli.stderr.log").read_text(encoding="utf-8")
 
@@ -546,6 +547,7 @@ def test_environment_fault_at_launch_releases_the_lease_as_failed_with_a_clean_r
     assert rec.status == "failed(error)" and rec.release["ok"] and rec.release["why"] == why
     lease = lease_of(rig, lid)
     assert not lease["active"] and lease["outcome"] == "failed"  # 当场按失败释放，不悬到过期
+    assert lease["cause"] == "launch_fault"  # 焚决 21 BJ7：容器起不来记环境故障因由，供归队熔断（冷却）
     # 原因留在会话目录与日志里，都洗过：没有整条命令、没有本机路径、没有异常原文
     on_disk = (rig.cfg.root / lid / "cli.stderr.log").read_text(encoding="utf-8")
     logged = "\n".join(r.getMessage() for r in caplog.records)
