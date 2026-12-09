@@ -384,7 +384,8 @@ def test_readout_carries_the_pieces_section(tmp_path: Path) -> None:
     r = ro.readout([], ROWS, "p1", ledger=doc)
     assert r["readout"] == ro.VERSION == 3 and r["pieces"] == {"plan": {"tool:plan": 2}}
     assert "## 各件用没用（存亡账，焚决 23）" in ro.markdown(r) and "plan：用上了" in ro.markdown(r)
-    assert set(ro.readout([], ROWS, "p1")["pieces"]) >= {"plan", "delivery-gate"}  # 缺省读仓库里的账
+    live = ro.readout([], ROWS, "p1")["pieces"]  # 缺省读仓库里的账：只列没汰的
+    assert set(live) >= {"delivery-gate", "carry"} and "plan" not in live
     auto = ledger(piece("auto", **{**AUTO, "signature": ["event:spawn:auto"]}))
     assert ro.readout(EVENTS, [], "p1", ledger=auto)["pieces"] == {"auto": {"event:spawn:auto": 2}}  # 只数本题
 
@@ -393,7 +394,7 @@ def test_cli_usage_and_table(tmp_path: Path, capsys: pytest.CaptureFixture[str])
     f = tmp_path / "t.jsonl"
     f.write_text("\n".join(json.dumps(r) for r in ROWS) + "\n", encoding="utf-8")
     assert cw.main(["--usage", str(f)]) == 0
-    assert "plan：用上了" in capsys.readouterr().out
+    assert "delivery-gate：用上了（gate 2）" in capsys.readouterr().out
     e = tmp_path / "e.json"
     e.write_text(json.dumps({"events": EVENTS[:3]}), encoding="utf-8")
     led = ok_ledger()
