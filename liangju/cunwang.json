@@ -1,12 +1,11 @@
 {
  "doc": "docs/design/fenjue/23-survival.md",
  "rules": {
-  "trial_cap": 7,
+  "trial_cap": 4,
   "trial_runs": 2,
   "no_switch": [
    "deadline-line",
-   "loop-warn",
-   "env-cooldown"
+   "loop-warn"
   ]
  },
  "cap_history": [
@@ -14,6 +13,11 @@
    "cap": 7,
    "when": "2026-12-09",
    "why": "初次登记：第四轮 B 臂之后合入、缺省开着、没有实战证据的能力一共 7 件。名额只往下走：一件汰了或证明了，名额跟着减，不留给新件"
+  },
+  {
+   "cap": 4,
+   "when": "2026-12-09",
+   "why": "r5 结账：子任务、自动分派判输散火，环境熔断随之汰；名额跟着降到剩下的四件（计划、截止感知、原地打转、提交规矩），再加一件得先汰一件"
   }
  ],
  "runs": [
@@ -67,6 +71,15 @@
    "when": "2026-12-09",
    "commit": "5fb1250",
    "note": "离线模拟赛加坏环境窗口（#288），合后 50 个种子复核"
+  },
+  {
+   "id": "r5",
+   "kind": "real",
+   "when": "2026-12-09",
+   "lane": "continuous",
+   "commit": "5fb1250",
+   "gongfa": "a445d5e94673b3d3da73e3ed399e21fea35e29409945b4f2bf198b00da8e806f",
+   "note": "第五场（焚决 23 第 4 节）：第四轮碰过的两道题、一美元上限、开题标无人值守；与 r4-B 同两题持平。开题不久交部分完成、整题停下，大部分时间没用上"
   }
  ],
  "base": {
@@ -126,14 +139,22 @@
    "signature": [
     "tool:plan"
    ],
-   "evidence": []
+   "evidence": [
+    {
+     "run": "r5",
+     "on": true,
+     "used": true,
+     "verdict": "?",
+     "note": "主循环一直在用，少数被拒；单臂归不了功"
+    }
+   ]
   },
   {
    "id": "spawn",
    "name": "子任务（主循环把一项连同一份钱交出去，子任务写回）",
    "class": "能力",
-   "status": "trial",
-   "default": "on",
+   "status": "retired",
+   "default": "off",
    "since": [
     268,
     269,
@@ -159,15 +180,27 @@
      "used": true,
      "verdict": "+",
      "note": "钱够时并行（switch、auto）胜一个会话串着做（serial）；模拟赛里子任务的本事是假定的"
+    },
+    {
+     "run": "r5",
+     "on": true,
+     "used": true,
+     "verdict": "-",
+     "note": "与自动分派一批判输（见 auto-dispatch）。模型调 spawn 只用来等子任务，一个也没派；子任务会话的 writeback 多半被拒"
     }
-   ]
+   ],
+   "retired": {
+    "when": "2026-12-09",
+    "run": "r5",
+    "why": "r5 判输（与自动分派一批）：散火，h3.base 指回 @4、h1.solo@9 不再提子任务（#300）。代码与测试留着，改一版重新试从零计"
+   }
   },
   {
    "id": "auto-dispatch",
    "name": "自动分派、轮转与按计划收尾",
    "class": "能力",
-   "status": "trial",
-   "default": "on",
+   "status": "retired",
+   "default": "off",
    "since": [
     270,
     284
@@ -189,15 +222,27 @@
      "used": true,
      "verdict": "+",
      "note": "钱够时 auto 不输 switch、胜 serial；钱很紧时不一定胜 switch；钱够时把预算用得更满"
+    },
+    {
+     "run": "r5",
+     "on": true,
+     "used": true,
+     "verdict": "-",
+     "note": "子任务都是它派的。派出去的钱当场从主循环会话的预留里扣，主循环很快被预算挡下，司南接连起新的主循环、刚开口就被挡；最后那个主循环预留很小，交付闸按会话预留算到了收尾线，开题不久收下部分完成、整题停下；几路会话对同一道题反复起实例。与 r4-B 同两题持平，看不出帮忙"
     }
-   ]
+   ],
+   "retired": {
+    "when": "2026-12-09",
+    "run": "r5",
+    "why": "r5 判输：散火，h2.sinan 指回 @4，自动分派、轮转、先广后深一起关（#300）。要回来得先解决子任务的钱从主循环预留里扣、交付闸按会话预留算收尾线这两处，再跑一场对照赢下来"
+   }
   },
   {
    "id": "env-cooldown",
    "name": "环境故障熔断（连坏两次的项冷却再派）",
    "class": "能力",
-   "status": "trial",
-   "default": "on",
+   "status": "retired",
+   "default": "off",
    "since": [
     286,
     291,
@@ -215,8 +260,20 @@
      "used": true,
      "verdict": "+",
      "note": "坏环境题组上 auto-breaker 解出更多、空耗更少；没有坏环境时与 auto 逐字相同；仍不胜 switch"
+    },
+    {
+     "run": "r5",
+     "on": true,
+     "used": false,
+     "verdict": "0",
+     "note": "这一场没有环境故障，冷却一次没起"
     }
-   ]
+   ],
+   "retired": {
+    "when": "2026-12-09",
+    "run": "r5",
+    "why": "只作用于自动分派（冷却的是自动派工的项）；自动分派汰了，它没有起作用的地方，随之汰。内核记的环境故障因由（cause）留着，是观测不是件"
+   }
   },
   {
    "id": "deadline-line",
@@ -231,7 +288,15 @@
    "switch": null,
    "tools": [],
    "signature": [],
-   "evidence": []
+   "evidence": [
+    {
+     "run": "r5",
+     "on": true,
+     "used": null,
+     "verdict": "?",
+     "note": "量不到：没有读数签名"
+    }
+   ]
   },
   {
    "id": "loop-warn",
@@ -246,7 +311,15 @@
    "switch": null,
    "tools": [],
    "signature": [],
-   "evidence": []
+   "evidence": [
+    {
+     "run": "r5",
+     "on": true,
+     "used": null,
+     "verdict": "?",
+     "note": "量不到：没有读数签名"
+    }
+   ]
   },
   {
    "id": "submit-rule",
@@ -274,6 +347,14 @@
      "used": true,
      "verdict": "-",
      "note": "@5 的“交错也算数、连错 2 次不再拿提交去试”在错交不罚的平台上管太紧，交得少；@8 改成先弄清对方规矩，这一句已汰"
+    },
+    {
+     "run": "r5",
+     "ver": "h1.solo@8",
+     "on": true,
+     "used": true,
+     "verdict": "?",
+     "note": "解出的那道交了几次（其中一次判错）；解出后又重交，其中有复核会话交的；没解出的那道一次没交——整题停得太早，归不了功也定不了罪"
     }
    ]
   },
@@ -342,6 +423,13 @@
      "used": null,
      "verdict": "+",
      "note": "对照 r3-cont：没有闸时会话中途交部分完成、题停到窗口结束；r4-B 有闸，交付落在收尾线。跨轮对照，不是同轮 A/B；第四轮看不到退回次数（#275 起记）"
+    },
+    {
+     "run": "r5",
+     "on": true,
+     "used": true,
+     "verdict": "?",
+     "note": "退回过几次；最后放行是因为主循环会话的预留被自动分派分走、按会话预留算到了收尾线——故障记在自动分派那一批，闸本身没改"
     }
    ]
   },
@@ -361,7 +449,15 @@
    "signature": [
     "tool:ask_human"
    ],
-   "evidence": [],
+   "evidence": [
+    {
+     "run": "r5",
+     "on": true,
+     "used": false,
+     "verdict": "0",
+     "note": "没有要等的求助，拒求助这一条没碰上；交付后整题停下是开放道交付即结束这一轮，与它无关"
+    }
+   ],
    "note": "开题的偏好 prefs.unattended，缺省不开"
   }
  ]
