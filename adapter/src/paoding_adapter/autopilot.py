@@ -23,7 +23,11 @@
    [item_min_s, item_cap_s]；轮转（交过的）每项取离收尾的时间乘 parallel、按还要做的项数均分，夹在
    [item_min_s, deep_cap_s]。都不超过离收尾的时间。项越少、每次给得越长：这就是 sapper 的升级表（越往后给的
    时间越长），由剩余量算出来，不写死分钟数。
-5. 钱。第一遍每项取这次会话预留没花的 pass_share，按没交过的项数均分；轮转每项取此刻分得出的，按候选项数均分。
+5. 钱。知道会话花钱的速度（rate，每秒多少毫美元：做过的子任务合计花的除以合计用的秒数，还没有就用主循环自己的）
+   时，按时限给足：每项给 rate × 时限 × FUND_MARGIN（至少一份）；分得出的不够给足，就按分得出的把时限缩短，缩到
+   不足 item_min_s 就不交。不摊薄：钱紧时一次少交几项、每项都给够，没交的等钱回来（离线模拟赛里，按份额摊的分法在
+   钱只够一个会话跑半程时会输给不换题的串行，见设计 20 第 5 节）。不知道速度（刚开题、还没花钱）时按份额：第一遍
+   每项取这次会话预留没花的 pass_share，按没交过的项数均分；轮转每项取此刻分得出的，按候选项数均分。
    一项一项往下扣，都不超过此刻分得出的（与内核 work.lendable 同一个算法：主循环自己没花的至少留三分之一、已花的
    不超过新预留的 80%），不到一份的下限（SPAWN_MIN）就停。
 6. 交代。一段话：第几次、这一项是什么、计划里这一项现在写着什么；交过的再说前面的没做出来、先读写回与它留在
@@ -34,6 +38,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -45,6 +50,8 @@ BRIEF_MAX = 600  # 交代至多这么多字（与内核 reducer.spawn.BRIEF_MAX 
 KEEP_DIV = 3  # 与内核 work.SPAWN_KEEP_DIV 同一个数
 SPENT_PCT = 80  # 与内核 work.SPAWN_SPENT_PCT 同一个数
 AUTO_MARK = "（系统自动分派"  # 交代的开头：账里、进度板上一眼分得出是系统交的
+# 按速度给钱时多给的比例：子任务用到预留的收尾线（九成）就被叫收尾，速度也只是估计；多给的没花完会回到主循环
+FUND_MARGIN = 1.25
 
 
 @dataclass(frozen=True)
@@ -130,11 +137,12 @@ def left(
     reserve: int,
     spent: int,
     p: Params,
+    rate: float | None = None,
 ) -> list[int]:
     """交付闸看计划（BJ3）：此刻系统还会再交给子任务的项，与 hands 同一个判断（有空位就会交出去的那几项）。空的情形：
     计划做完了；剩下的都交满了次数、或主循环自己在做；离收尾不到 item_min_s；分得出的钱不到一份。闸与自动分派
     同源：闸拦下的，紧接着就会被交出去；闸放行的，自动分派也不会再交。"""
-    return [h.item for h in hands(items, tries, busy, ttc_s=ttc_s, reserve=reserve, spent=spent, p=p)]
+    return [h.item for h in hands(items, tries, busy, ttc_s=ttc_s, reserve=reserve, spent=spent, p=p, rate=rate)]
 
 
 def hands(
@@ -146,9 +154,11 @@ def hands(
     reserve: int,
     spent: int,
     p: Params,
+    rate: float | None = None,
 ) -> list[Hand]:
     """这一次该交给子任务的项。busy：此刻有子任务在做或等着派的项（同时没做完的子任务个数就是它的大小，内核不许同一项
-    同时有两个）。ttc_s：离系统叫主循环收尾还有多久。reserve、spent：这次会话的预留与已花（毫美元）。"""
+    同时有两个）。ttc_s：离系统叫主循环收尾还有多久。reserve、spent：这次会话的预留与已花（毫美元）。rate：会话花钱的
+    速度（每秒毫美元），不知道给 None。"""
     rows = list(items)
     free = p.parallel - len(busy)
     if free <= 0 or ttc_s < p.item_min_s:
@@ -165,10 +175,20 @@ def hands(
     out: list[Hand] = []
     for x in cands[:free]:
         n = int(tries.get(x.id, 0)) + 1
-        usd = min(first_usd if n == 1 else deep_usd, lendable(reserve, spent))
+        box = first_s if n == 1 else deep_s
+        can = lendable(reserve, spent)
+        if rate is not None and rate > 0:  # 按速度给足（规则 5）
+            want = max(SPAWN_MIN, math.ceil(rate * box * FUND_MARGIN))
+            usd = min(want, can)
+            if usd < want:
+                box = min(box, int(usd / rate / FUND_MARGIN))
+                if box < p.item_min_s:
+                    break
+        else:
+            usd = min(first_usd if n == 1 else deep_usd, can)
         if usd < SPAWN_MIN:
             break
-        out.append(Hand(x.id, n, first_s if n == 1 else deep_s, usd, brief(x, n)))
+        out.append(Hand(x.id, n, max(WALL_MIN_S, box), usd, brief(x, n)))
         reserve -= usd  # 分出去的当场从预留里扣下（与内核同一个记法）：下一项按扣过的算
     return out
 

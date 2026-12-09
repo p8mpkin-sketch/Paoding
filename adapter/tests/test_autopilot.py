@@ -154,3 +154,26 @@ def test_the_brief_says_who_handed_it_which_item_and_on_a_retry_to_change_course
     assert "/workspace/sub/3" in again and "换一种做法，别重复已经排除的路" in again
     assert "writeback" in again
     assert len(ap.brief(ap.Item(1, "todo", "长" * 200, "长" * 500), 3)) == ap.BRIEF_MAX
+
+
+# ---------------------------------------------------------------- 知道花钱的速度时按时限给足（规则 5）
+
+
+def test_with_a_known_rate_each_hand_is_funded_for_its_box_not_a_share():
+    hs = ap.hands(items(6), {}, set(), ttc_s=3000, reserve=6000, spent=0, p=P, rate=0.25)
+    # 第一遍时限 700 秒；0.25 毫美元每秒 × 700 × 1.25 = 219（按份额是 350）
+    assert [(h.wall_s, h.usd_milli) for h in hs] == [(700, 219)] * 4
+
+
+def test_when_money_is_tight_fewer_hands_are_made_each_fully_funded():
+    # 速度 1 毫美元每秒、预留 2000：第一项要 875、给足；第二项分得出的只剩 750，时限缩到 600 秒；
+    # 第三项分得出的 250 只够 200 秒，不到 5 分钟：不交（不摊薄）
+    hs = ap.hands(items(6), {}, set(), ttc_s=3000, reserve=2000, spent=0, p=P, rate=1.0)
+    assert [(h.item, h.wall_s, h.usd_milli) for h in hs] == [(1, 700, 875), (2, 600, 750)]
+    assert ap.left(items(6), {}, set(), ttc_s=3000, reserve=2000, spent=0, p=P, rate=1.0) == [1, 2]
+    assert ap.hands(items(6), {}, set(), ttc_s=3000, reserve=300, spent=0, p=P, rate=1.0) == []
+
+
+def test_a_tiny_rate_still_gets_one_share():
+    (h, *_) = ap.hands(items(2), {}, set(), ttc_s=3000, reserve=2000, spent=0, p=P, rate=0.001)
+    assert h.usd_milli == ap.SPAWN_MIN

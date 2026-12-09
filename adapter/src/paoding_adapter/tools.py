@@ -155,6 +155,9 @@ def _err(code: str, detail: str) -> dict[str, Any]:
     return {"ok": False, "code": code, "detail": detail}
 
 
+RATE_MIN_S = 60  # 估花钱速度至少要看这么多秒的会话（autopilot 规则 5）
+
+
 def _handed_words(handed: list[dict[str, Any]]) -> str:
     """自动分派交出去之后，在工具返回里对主循环说的那一句。"""
     items = "、".join(f"第 {h['item']} 项" for h in handed)
@@ -683,6 +686,33 @@ class ToolHost:
             items.append(ap.Item(int(r["id"]), str(r["state"]), str(r["title"]), str(r.get("note") or ""), mine))
         return items, tries, busy
 
+    def _rate(self) -> float | None:
+        """会话花钱的速度（每秒毫美元）的估计，按速度给子任务钱用（autopilot 规则 5）：这一轮做过的子任务合计花的
+        除以合计用的秒数（领租约起到结束，还在做的到此刻）；合计不到一分钟时用主循环这次会话自己的；都没有：None。"""
+        if self.wall_clock is None:
+            return None
+        st = self.reader.state
+        now = self.wall_clock()
+        start = self._round_start()
+        spent = secs = 0.0
+        for sp in self._spawns():
+            lease = st["leases"].get(str(sp.get("sub_lease") or ""))
+            issued: Any = lease.get("issued_ts") if lease is not None else None
+            if int(sp["seq"]) <= start or lease is None or not isinstance(issued, int):
+                continue
+            ended: Any = lease.get("ended_ts")
+            end = ended if isinstance(ended, int) else now
+            spent += int(sp.get("spent_usd_milli") or 0)
+            secs += max(0, end - issued) / 1000
+        if secs >= RATE_MIN_S and spent > 0:
+            return spent / secs
+        main: Mapping[str, Any] = st["leases"].get(self.s.lease_id) or {}
+        issued = main.get("issued_ts")
+        own = sit.lease_spent(st, self.s.lease_id)
+        if isinstance(issued, int) and (now - issued) / 1000 >= RATE_MIN_S and own > 0:
+            return own / ((now - issued) / 1000)
+        return None
+
     def _autopilot(self) -> list[dict[str, Any]]:
         """主循环每次工具调用之后看一眼：计划里有该交给子任务的项，就以这次会话的名义逐项交（内核照旧逐条校验）。
         交出去的写进这次工具返回的 auto；被内核拒了就停在那一项，记一行日志，下一次调用再看。"""
@@ -694,7 +724,16 @@ class ToolHost:
         self._usage()  # 处境里用掉的钱与时间更新到此刻
         self._sync_reserve()
         items, tries, busy = self._auto_view()
-        todo = ap.hands(items, tries, busy, ttc_s=x.time_to_close_s(), reserve=x.reserve, spent=x.lease_spent, p=pr)
+        todo = ap.hands(
+            items,
+            tries,
+            busy,
+            ttc_s=x.time_to_close_s(),
+            reserve=x.reserve,
+            spent=x.lease_spent,
+            p=pr,
+            rate=self._rate(),
+        )
         out: list[dict[str, Any]] = []
         for h in todo:
             body = {"item": h.item, "brief": h.brief, "usd_milli": h.usd_milli, "wall_s": h.wall_s}
@@ -737,7 +776,16 @@ class ToolHost:
             return None
         self._sync_reserve()
         items, tries, busy = self._auto_view()
-        ids = ap.left(items, tries, busy, ttc_s=x.time_to_close_s(), reserve=x.reserve, spent=x.lease_spent, p=pr)
+        ids = ap.left(
+            items,
+            tries,
+            busy,
+            ttc_s=x.time_to_close_s(),
+            reserve=x.reserve,
+            spent=x.lease_spent,
+            p=pr,
+            rate=self._rate(),
+        )
         if not ids:
             return None
         names = "、".join(f"第 {i} 项" for i in ids)

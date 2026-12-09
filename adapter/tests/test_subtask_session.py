@@ -611,3 +611,17 @@ def test_the_loop_signature_counts_a_rerun_only_when_the_output_is_the_same_too(
     assert sit.loop_signature("exec", {"cmd": "sleep 900"}, {"exit_code": None, "job": "j_1"}) is None  # 转后台的
     assert sit.loop_signature("spawn", {"wait_s": 60}, {"ok": True}) is None
     assert "写回 stuck" in sit.loop_note(5, sub=True)
+
+
+def test_once_the_session_has_a_spending_rate_each_item_gets_money_for_its_time_box(rig, auto):
+    """开起一段时间之后（主循环自己花过钱、看得出速度），自动分派按速度 × 时限给钱，不按预留的份额摊：测试的假上游
+    花得很少，每项就是一份的下限（0.05 美元）。"""
+    g, r = rig
+    lease = lease_solve(g)
+    issued = g.state["leases"][lease]["issued_ts"]
+    r.cfg.wall_clock = lambda: max(g.state["now"], issued + 600 * 1000)  # 开起十分钟之后
+    r.script([{"tool": EXEC, "input": {"cmd": "echo warm"}}, {"tool": PLAN, "input": {"items": THREE}}])
+    r.run(lease)
+    sps = spawns(g.state, "p1")
+    assert [sp["item"] for sp in sps] == [1, 2, 3]
+    assert all(sp["usd_milli"] == 50 for sp in sps), [sp["usd_milli"] for sp in sps]
