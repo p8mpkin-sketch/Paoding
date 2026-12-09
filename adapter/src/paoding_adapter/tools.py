@@ -156,6 +156,11 @@ def _err(code: str, detail: str) -> dict[str, Any]:
 
 
 RATE_MIN_S = 60  # 估花钱速度至少要看这么多秒的会话（autopilot 规则 5）
+# 环境冷却的排期（autopilot 规则 8，设计 21 BJ7）：与离线模拟赛 eval/.../sim.py 的 ENV_STREAK/ENV_COOL_* 对齐，
+# 两边一致模拟赛的读数才作得了数。一项的子任务接连这么多次因环境故障结束就冷却它，窗口越等越长、封顶 CAP。
+ENV_STREAK = 2  # 连续这么多次环境故障才冷却
+ENV_COOL_BASE_S = 600.0  # 第一次冷却的秒数
+ENV_COOL_CAP_S = 1800.0  # 冷却窗口的上限（退避封顶）
 
 
 def _handed_words(handed: list[dict[str, Any]]) -> str:
@@ -165,6 +170,40 @@ def _handed_words(handed: list[dict[str, Any]]) -> str:
         f"系统把计划里{items}交给了子任务（各自的时限与钱见 handed）。这些项你不要再做；用 spawn 带 wait_s 等它们"
         "写回，写回会在下一次工具返回里告诉你。你自己要做的项标 doing，系统就不分它。"
     )
+
+
+def _cooldown_words(cooled: list[int]) -> str:
+    """有项在环境冷却中时，在工具返回里对主循环说的那一句（autopilot 规则 8）。"""
+    items = "、".join(f"第 {i} 项" for i in cooled)
+    return (
+        f"计划里{items}的子任务接连因环境故障（起不来、流断、被回收，不是没做出来）结束，系统暂缓再分它们、"
+        "等环境恢复，其余项照常。你也先别手动再交这几项——不是题难，是环境在闹。"
+    )
+
+
+def _cooled_items(ended: list[tuple[int, int, str, str]], now: int) -> set[int]:
+    """环境冷却的排期（autopilot 规则 8，设计 21 BJ7），纯函数，与账怎么取无关。ended 是各项已结束的子任务租约
+    (结束时刻 ms, 计划项, outcome, cause)；内部按结束时刻排好再逐条走一个小状态机：接连因环境故障（cause 非空，
+    内核 #291/#294 已校验落在白名单里）结束满 ENV_STREAK 次就冷却那一项，窗口 min(ENV_COOL_BASE_S·2^k,
+    ENV_COOL_CAP_S) 毫秒越等越长；做出来（outcome=done）把连击、退避、冷却全清；真做不出（无 cause）清连击、
+    留退避指数。返回此刻（now，ms）仍在冷却的项。与离线模拟赛 sim.py 的 run_auto_breaker 同一套算法。"""
+    cool_until: dict[int, float] = {}
+    streak: dict[int, int] = {}
+    rounds: dict[int, int] = {}
+    for ets, item, outcome, cause in sorted(ended):
+        if outcome == "done":
+            streak.pop(item, None)
+            cool_until.pop(item, None)
+            rounds.pop(item, None)
+        elif cause:
+            streak[item] = streak.get(item, 0) + 1
+            if streak[item] >= ENV_STREAK:
+                k = rounds.get(item, 0)
+                cool_until[item] = ets + min(ENV_COOL_BASE_S * 2**k, ENV_COOL_CAP_S) * 1000
+                rounds[item] = k + 1
+        else:
+            streak.pop(item, None)
+    return {i for i, until in cool_until.items() if until > now}
 
 
 class ToolHost:
@@ -293,9 +332,18 @@ class ToolHost:
                 {"id": h["id"], "text": h["text"], **({"answers": list(h["answers"])} if h.get("answers") else {})}
                 for h in news
             ]
-        handed = self._autopilot()
+        cooled = self._cooldown() if self._auto_on() is not None else set()
+        handed = self._autopilot(cooled)
+        auto: dict[str, Any] = {}
         if handed:
-            extra["auto"] = {"handed": handed, "detail": _handed_words(handed)}
+            auto["handed"] = handed
+            auto["detail"] = _handed_words(handed)
+        if cooled:  # 有项在环境冷却中：动态字说明一句（规则 8），不进固定形态、提示词或工具 Schema
+            cool_ids = sorted(cooled)
+            auto["cooldown"] = cool_ids
+            auto["cooldown_detail"] = _cooldown_words(cool_ids)
+        if auto:
+            extra["auto"] = auto
         return {**out, **extra} if extra else out
 
     def _usage(self) -> dict[str, float]:
@@ -713,7 +761,26 @@ class ToolHost:
             return own / ((now - issued) / 1000)
         return None
 
-    def _autopilot(self) -> list[dict[str, Any]]:
+    def _cooldown(self) -> set[int]:
+        """此刻在环境冷却中的计划项（autopilot 规则 8，设计 21 BJ7）。据账取料：把这一轮各项已结束的子任务租约的
+        (结束时刻, 项, outcome, cause) 收起来交给 _cooled_items 重放（cause 由内核 #291/#294 记）。没有钟、或这一轮
+        没有环境故障时返回空集，传给 autopilot 行为与缺省 frozenset 逐字一样。"""
+        if self.wall_clock is None:
+            return set()
+        st = self.reader.state
+        start = self._round_start()
+        ended: list[tuple[int, int, str, str]] = []  # (结束时刻, 项, outcome, cause)
+        for sp in self._spawns():
+            if int(sp["seq"]) <= start or sp["state"] == "dropped":
+                continue
+            lease = st["leases"].get(str(sp.get("sub_lease") or ""))
+            ets = lease.get("ended_ts") if lease is not None else None
+            if lease is None or not isinstance(ets, int):  # 还在做、或非做完模型的题没记结束时刻：不参与
+                continue
+            ended.append((ets, int(sp["item"]), str(lease.get("outcome") or ""), str(lease.get("cause") or "")))
+        return _cooled_items(ended, self.wall_clock())
+
+    def _autopilot(self, cooled: set[int] | None = None) -> list[dict[str, Any]]:
         """主循环每次工具调用之后看一眼：计划里有该交给子任务的项，就以这次会话的名义逐项交（内核照旧逐条校验）。
         交出去的写进这次工具返回的 auto；被内核拒了就停在那一项，记一行日志，下一次调用再看。"""
         pr = self._auto_on()
@@ -733,6 +800,7 @@ class ToolHost:
             spent=x.lease_spent,
             p=pr,
             rate=self._rate(),
+            cooldown=self._cooldown() if cooled is None else cooled,
         )
         out: list[dict[str, Any]] = []
         for h in todo:
@@ -785,6 +853,7 @@ class ToolHost:
             spent=x.lease_spent,
             p=pr,
             rate=self._rate(),
+            cooldown=self._cooldown(),
         )
         if not ids:
             return None

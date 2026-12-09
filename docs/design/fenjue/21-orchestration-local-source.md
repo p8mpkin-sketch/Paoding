@@ -131,7 +131,7 @@
    - **流断（`stream_break`）在子任务路径里不透到释放层**：`StreamFailed` 发生在 CLI 子进程内部（`tunshi_cli.py`），按暂时性失败在进程内重试；重试耗尽只表现为 CLI 非零退出码，`_round` 对非零退出返回 `None`（照常收尾），不产生独立的释放结局。故子任务释放这层**没有可靠的 `stream_break` 信号**，暂不填（量具里仍保留该档，真信号要等驱动/分析路径或专门的流断上报）。
    - **被回收（`reaped`）暂无独立信号**：租约到期回收由哮天犬记 `expired` → 归 `watchdog`（不冷却）；真正的容器被宿主回收（孤儿/OOM）在释放这层没有单独结局，待日后加专门的 reap 上报再填。
    以上收窄已反映进上面的 end_cause 表（`env:stream`/`env:reap` 列标注「子任务路径暂未接」）。
-3. **`tools.py` 据账点火**：`_autopilot`/`_plan_left` 加一个据本轮各项租约结束的 `cause` 史算 env 连击 + 退避的 `cooldown`，传进 `ap.hands`/`ap.left`。冷却说明只走工具返回的动态字，不往固定形态/提示词/Schema 里加（不踩设计 22 的 fenliang 门 TN1b）。
+3. **`tools.py` 据账点火（本 PR 做完）**：`ToolHost._cooldown()` 把本轮（同一问题轮，`_round_start` 起）各项已结束的子任务租约的 `(结束时刻, 项, outcome, cause)` 收起来，交给纯函数 `_cooled_items(ended, now)` 重放——接连因环境故障（`cause` 非空）结束满 `ENV_STREAK=2` 次就冷却那一项，窗口 `min(ENV_COOL_BASE_S·2^k, ENV_COOL_CAP_S)` 毫秒越等越长（与 `eval/sim.py` 的 `run_auto_breaker` 同一套算法、同一组常量：600/1800 秒）；做出来（`outcome=done`）连击退避全清，真做不出（无 `cause`）清连击、留退避指数。得出的集合传进 `_autopilot` 的 `ap.hands` 与 `_plan_left` 的 `ap.left`（规则 8）。有项在冷却时，`_situated` 在工具返回里加一段**动态** `auto.cooldown` / `auto.cooldown_detail`（不往固定形态/提示词/Schema 里加，不踩设计 22 的 fenliang 门 TN1b，本地 `fenliang --check` 已验分量不增）。冷却排期的常量住在工具宿主（`tools.py`），与功法参数 `Params` 并列，日后要随功法调再搬。
 
 **与已有闸的关系**：BJ3 的 `left` 与 `hands` 仍同源（闸拦下的紧接着就会被交）；冷却项同时从两处退出，所以「闸在等、系统却不交」不会出现。BJ4（打转）看的是同会话内重复的命令签名，G1 看的是跨子任务的环境故障结局，两者不互斥。
 
@@ -157,9 +157,9 @@
 | --- | --- | --- | --- | --- |
 | 1 | BJ7 的纯函数 `cooldown`（`autopilot`）+ 单测 + 本设计 | 被量 | 0 | **#286 已合** |
 | 2 | BJ7 的离线模拟赛（环境故障题组 + 带冷却对比） | 量具 | 0 | **#288 已合**（单独一份，`eval/` 在量具表里） |
-| 3 | G1 接线①：内核 `release` 加 `cause`（`state` + `reducer/lease.py` + 单测） | 被量 | 0 | 本 PR；CI 绿 |
-| 4 | G1 接线②：执行层据实填 `cause`（审计后收窄为只填 `launch_fault`；流断/回收在子任务路径暂无独立信号） | 被量 | 本 PR | CI 绿 |
-| 5 | G1 接线③：`tools.py` 据 `cause` 史算冷却传 `cooldown`（`_autopilot`/`_plan_left`） | 被量 | 视件 | CI 绿；模拟赛方向复核 |
+| 3 | G1 接线①：内核 `release` 加 `cause`（`state` + `reducer/lease.py` + 单测） | 被量 | 0 | **#291 已合** |
+| 4 | G1 接线②：执行层据实填 `cause`（审计后收窄为只填 `launch_fault`；流断/回收在子任务路径暂无独立信号） | 被量 | 0 | **#294 已合** |
+| 5 | G1 接线③：`tools.py` `_cooldown` 据 `cause` 史算冷却传 `cooldown`（`_autopilot`/`_plan_left`）+ 动态 `auto.cooldown` | 被量 | 0 | 本 PR；CI 绿 |
 | 6 起 | 第 6 节后排（G2/G3/G4），逐个 | 视件 | 视件 | CI 绿 |
 
 与 [18](./18-v1-plan.md) 第 8.3 节一致：cz 叫停真跑后按离线测试与模拟赛合入，真跑恢复时第一轮量它。
