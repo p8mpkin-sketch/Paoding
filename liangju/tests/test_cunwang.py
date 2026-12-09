@@ -1,0 +1,360 @@
+"""存亡账（焚决 23）：七条规则各自能红、仓库里的账对着此刻的功法全过、一场跑完各件用没用。
+
+量具不 import 组件：功法按 JSON 读；这里的假功法照清单的形状手写（slot、ver、params）。
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from liangju import cunwang as cw  # noqa: E402
+from liangju import readout as ro  # noqa: E402
+
+
+def fires(base_ver: int = 5, auto: bool = True, carry: bool | None = None) -> dict[str, dict[str, Any]]:
+    out: dict[str, dict[str, Any]] = {
+        "h1.solo": {"slot": "H1", "ver": 8, "params": {"forms": {"solve": {"tools": ["exec", "show", "deliver"]}}}},
+        "h2.sinan": {"slot": "H2", "ver": 5, "params": {"order": ["solve"], "broad_first": {"on": True, "auto": auto}}},
+        "h3.base": {
+            "slot": "H3",
+            "ver": base_ver,
+            "params": {
+                "order": [
+                    "exec",
+                    "show",
+                    "deliver",
+                    *(["plan"] if base_ver >= 4 else []),
+                    *(["spawn", "writeback"] if base_ver >= 5 else []),
+                ],
+                "sub": {"drop": ["deliver"], "add": ["writeback"] if base_ver >= 5 else []},
+            },
+        },
+    }
+    if carry is not None:
+        out["h4.carry"] = {"slot": "H4", "ver": 1, "params": {"on": carry}}
+    return out
+
+
+def piece(pid: str, **kw: Any) -> dict[str, Any]:
+    p = {
+        "id": pid,
+        "name": pid,
+        "class": "能力",
+        "status": "trial",
+        "default": "on",
+        "since": [1],
+        "origin": "测试",
+        "switch": None,
+        "tools": [],
+        "signature": [],
+        "evidence": [],
+    }
+    p.update(kw)
+    return p
+
+
+def ledger(
+    *pieces: dict[str, Any], cap: int = 5, hist: list[int] | None = None, no_switch: list[str] | None = None
+) -> dict[str, Any]:
+    return {
+        "rules": {"trial_cap": cap, "trial_runs": 2, "no_switch": no_switch or []},
+        "cap_history": [{"cap": c, "when": "x", "why": "x"} for c in (hist or [cap])],
+        "runs": [
+            {"id": "a", "kind": "real"},
+            {"id": "b", "kind": "real"},
+            {"id": "c", "kind": "real"},
+            {"id": "s", "kind": "sim"},
+        ],
+        "base": {
+            "accounted": {"h1.solo": 8, "h2.sinan": 5, "h3.base": 5, "h4.carry": 1},
+            "tools": ["exec", "show", "deliver"],
+        },
+        "pieces": list(pieces),
+    }
+
+
+PLAN = {"switch": {"fire": "h3.base", "from": 4}, "tools": ["plan"], "signature": ["tool:plan"]}
+SPAWN = {"switch": {"fire": "h3.base", "from": 5}, "tools": ["spawn", "writeback"], "signature": ["tool:spawn"]}
+AUTO = {"switch": {"fire": "h2.sinan", "param": "broad_first.auto", "off": False}}
+
+
+def ok_ledger() -> dict[str, Any]:
+    return ledger(piece("plan", **PLAN), piece("spawn", **SPAWN), piece("auto", **AUTO))
+
+
+def ev(run: str, verdict: str = "?", used: bool | None = True, **kw: Any) -> dict[str, Any]:
+    return {"run": run, "on": True, "used": used, "verdict": verdict, **kw}
+
+
+# ---------------------------------------------------------------- 仓库里的账
+
+
+def test_repo_ledger_passes_against_live_gongfa() -> None:
+    doc = json.loads(cw.LEDGER.read_text(encoding="utf-8"))
+    assert cw.check(doc, cw.active()) == []
+    assert cw.main(["--check"]) == 0
+
+
+def test_repo_ledger_reads_live_switches() -> None:
+    """账上写的开关真能在此刻的功法里读出值（读不出就是开关写错了）；计划与提交规矩此刻开着。"""
+    doc = json.loads(cw.LEDGER.read_text(encoding="utf-8"))
+    live = cw.active()
+    by = {p["id"]: p for p in doc["pieces"]}
+    for p in doc["pieces"]:
+        if p.get("switch"):
+            assert cw.is_on(p["switch"], live) in (True, False), p["id"]
+    for pid in ("plan", "submit-rule"):
+        assert cw.is_on(by[pid]["switch"], live) is True, pid
+    assert cw.is_on(by["carry"]["switch"], live) is False  # 在炼档里，没进功法
+    assert "plan" in cw.tool_surface(live)
+
+
+def test_ok_ledger_passes() -> None:
+    assert cw.check(ok_ledger(), fires()) == []
+
+
+# ---------------------------------------------------------------- 1 登记
+
+
+def test_new_fire_version_must_be_registered_first() -> None:
+    errs = cw.check(ok_ledger(), fires(base_ver=6))
+    assert any("h3.base@6 没登记" in e for e in errs)
+
+
+def test_registering_ahead_is_fine() -> None:
+    doc = ok_ledger()
+    doc["base"]["accounted"]["h3.base"] = 6  # 量具那份先合，被量那份后合
+    assert cw.check(doc, fires()) == []
+
+
+def test_unregistered_tool_is_red() -> None:
+    f = fires()
+    f["h3.base"]["params"]["order"].append("teleport")
+    assert any("teleport 没登记" in e for e in cw.check(ok_ledger(), f))
+
+
+# ---------------------------------------------------------------- 2 名额
+
+
+def test_cap_counts_default_on_trial_capabilities_only() -> None:
+    doc = ok_ledger()
+    doc["rules"]["trial_cap"] = 2
+    doc["cap_history"] = [{"cap": 2, "when": "x", "why": "x"}]
+    assert any("超过名额 2" in e for e in cw.check(doc, fires()))
+    doc["pieces"].append(piece("guard", **{"class": "护栏", "origin_run": "a"}))  # 护栏不占名额
+    doc["pieces"].append(piece("opt", default="off"))  # 缺省关的不占名额
+    assert sum("超过名额" in e for e in cw.check(doc, fires())) == 1
+
+
+def test_cap_only_goes_down() -> None:
+    doc = ledger(cap=6, hist=[5, 6])
+    assert any("只许往下走" in e for e in cw.check(doc, fires(base_ver=3)))
+    doc = ledger(cap=4, hist=[5])
+    assert any("cap_history 最后一条" in e for e in cw.check(doc, fires(base_ver=3)))
+
+
+# ---------------------------------------------------------------- 3 到期
+
+
+@pytest.mark.parametrize(
+    ("evidence", "why"),
+    [
+        ([ev("a", used=False), ev("b", used=False)], "一次没用上"),
+        ([ev("a", "-")], "判输"),
+        ([ev("a"), ev("b", "0")], "归不了功"),
+    ],
+)
+def test_trial_expires(evidence: list[dict[str, Any]], why: str) -> None:
+    doc = ledger(piece("plan", evidence=evidence, **PLAN))
+    assert any(why in e for e in cw.check(doc, fires(base_ver=4)))
+
+
+@pytest.mark.parametrize(
+    "evidence",
+    [
+        [],
+        [ev("a")],  # 一场归不了功：还没到期
+        [ev("a"), ev("b", "+")],  # 有一场赢了
+        [ev("a", used=False), ev("s", used=False)],  # 模拟赛不算实战
+        [ev("a", used=False), {**ev("b", used=False), "on": False}],  # 关着跑的那场不算
+    ],
+)
+def test_trial_not_yet_expired(evidence: list[dict[str, Any]]) -> None:
+    doc = ledger(piece("plan", evidence=evidence, **PLAN))
+    assert cw.check(doc, fires(base_ver=4)) == []
+
+
+def test_revised_piece_starts_fresh_but_old_evidence_stays_visible() -> None:
+    p = piece("plan", ver="h3.base@4", evidence=[ev("a", "-", ver="h3.base@3")], **PLAN)
+    assert cw.check(ledger(p), fires(base_ver=4)) == []
+    assert "a-（h3.base@3）" in "\n".join(cw.table(ledger(p), fires(base_ver=4)))
+    p["evidence"].append(ev("b", "-", ver="h3.base@4"))
+    assert any("判输" in e for e in cw.check(ledger(p), fires(base_ver=4)))
+
+
+# ---------------------------------------------------------------- 4 留要有据
+
+
+def test_stays_needs_a_real_win() -> None:
+    doc = ledger(piece("plan", status="stays", evidence=[ev("s", "+")], **PLAN))
+    assert any("没有一场实战判赢" in e for e in cw.check(doc, fires(base_ver=4)))
+    doc["pieces"][0]["evidence"].append(ev("a", "+"))
+    assert cw.check(doc, fires(base_ver=4)) == []
+
+
+# ---------------------------------------------------------------- 5 汰要真汰
+
+
+def test_retired_tool_must_leave_the_surface() -> None:
+    doc = ledger(piece("plan", status="retired", **PLAN), piece("spawn", **SPAWN))
+    errs = cw.check(doc, fires())
+    assert any("工具 ['plan'] 还在工具面上" in e for e in errs)
+    assert any("plan 没登记" in e for e in errs)  # 汰了的件不再替它的工具登记
+
+
+def test_retired_switch_must_be_off() -> None:
+    doc = ledger(piece("auto", status="retired", **AUTO))
+    assert any("开关还开着" in e for e in cw.check(doc, fires(base_ver=3)))
+    assert cw.check(doc, fires(base_ver=3, auto=False)) == []
+
+
+# ---------------------------------------------------------------- 6 缺省对得上
+
+
+def test_default_must_match_the_gongfa() -> None:
+    doc = ledger(piece("carry", default="off", switch={"fire": "h4.carry", "param": "on", "off": False}))
+    assert cw.check(doc, fires(base_ver=3, carry=False)) == []
+    assert cw.check(doc, fires(base_ver=3)) == []  # 火不在功法里就是关着
+    assert any("实际是 on" in e for e in cw.check(doc, fires(base_ver=3, carry=True)))  # 被量的改动偷偷打开
+    doc = ledger(piece("plan", default="off", **PLAN))
+    assert any("实际是 on" in e for e in cw.check(doc, fires(base_ver=4)))
+    # 反过来不红：被量的改动先散火（关掉一件），账在随后的量具改动里记上——减不设门
+    assert cw.check(ok_ledger(), fires(base_ver=3, auto=False)) == []
+
+
+# ---------------------------------------------------------------- 7 散火点与结构
+
+
+def test_trial_piece_needs_a_switch_unless_grandfathered() -> None:
+    doc = ledger(piece("lw"))
+    assert any("没有开关" in e for e in cw.check(doc, fires(base_ver=3)))
+    assert cw.check(ledger(piece("lw"), no_switch=["lw"]), fires(base_ver=3)) == []
+
+
+def test_structure_errors() -> None:
+    bad = copy.deepcopy(ledger(piece("x", status="maybe", switch={"fire": "h3.base"}, signature=["vibes"])))
+    bad["pieces"].append(piece("g", **{"class": "护栏"}))
+    bad["pieces"].append(piece("x", evidence=[{"run": "zz", "verdict": "!"}]))
+    errs = "\n".join(cw.check(bad, fires(base_ver=3)))
+    for why in (
+        "status 只能是",
+        "开关写成",
+        "签名 vibes 认不得",
+        "origin_run",
+        "登记了两次",
+        "没登记的 zz",
+        "判法只能是",
+    ):
+        assert why in errs
+
+
+# ---------------------------------------------------------------- 一场跑完各件用没用
+
+
+ROWS = [
+    {"n": 1, "kind": "tool", "lease": "l1", "tool": "plan", "ok": True},
+    {"n": 2, "kind": "tool", "lease": "l1", "tool": "plan", "ok": False, "code": "bad"},
+    {"n": 3, "kind": "tool", "lease": "l1", "tool": "exec", "ok": True},
+    {"n": 4, "kind": "session", "lease": "l1", "event": "carry", "status": "mechanical"},
+    {"n": 5, "kind": "session", "lease": "l1", "event": "end", "gate_refusals": {"not_final": 2}},
+]
+
+
+def test_usage_counts_signatures() -> None:
+    doc = ledger(
+        piece("plan", **PLAN),
+        piece("spawn", **SPAWN),
+        piece("auto", **AUTO),
+        piece("gate", signature=["gate"]),
+        piece("carry", signature=["carry"]),
+        piece("gone", status="retired", signature=["tool:exec"]),
+    )
+    u = cw.usage(ROWS, doc)
+    assert u == {
+        "plan": {"tool:plan": 2},
+        "spawn": {"tool:spawn": 0},
+        "auto": None,
+        "gate": {"gate": 2},
+        "carry": {"carry": 1},
+    }
+    lines = "\n".join(cw.usage_lines(u))
+    assert "plan：用上了（tool:plan 2）" in lines and "spawn：没用上" in lines and "auto：量不到" in lines
+
+
+EVENTS = [
+    {"seq": 1, "ts": 1000, "problem_id": "p1", "kind": "spawn", "idem_key": "auto:l1:n:1:2:1#0"},
+    {"seq": 2, "ts": 2000, "problem_id": "p1", "kind": "spawn", "idem_key": "auto:l1:n:2:3:1#0"},
+    {"seq": 3, "ts": 3000, "problem_id": "p1", "kind": "spawn", "idem_key": "spawn:l1:n:3#0"},
+    {"seq": 4, "ts": 4000, "problem_id": "p1", "kind": "release", "idem_key": "rel#0"},
+    {"seq": 5, "ts": 5000, "problem_id": "p2", "kind": "spawn", "idem_key": "auto:l9:n:1:1:1#0"},
+]
+
+
+def test_usage_counts_events_by_kind_and_idem_prefix() -> None:
+    """自动派的子任务（幂等键 `auto:` 打头）与模型自己派的（`spawn:`）分开数；没有冒号的幂等键只算种类。"""
+    doc = ledger(
+        piece("auto", **{**AUTO, "signature": ["event:spawn:auto"]}),
+        piece("all", signature=["event:spawn", "event:spawn:spawn", "event:release", "event:release:rel#0"]),
+    )
+    own = [e for e in EVENTS if e["problem_id"] == "p1"]
+    assert cw.usage([], doc, own) == {
+        "auto": {"event:spawn:auto": 2},
+        "all": {"event:spawn": 3, "event:spawn:spawn": 1, "event:release": 1, "event:release:rel#0": 0},
+    }
+    assert cw.usage([], doc) == {
+        "auto": {"event:spawn:auto": 0},
+        "all": dict.fromkeys(doc["pieces"][1]["signature"], 0),
+    }
+    ok = ok_ledger()
+    ok["pieces"][2]["signature"] = ["event:spawn:auto"]
+    assert cw.check(ok, fires()) == []  # 账上认得 event 签名
+
+
+def test_readout_carries_the_pieces_section(tmp_path: Path) -> None:
+    doc = ledger(piece("plan", **PLAN))
+    r = ro.readout([], ROWS, "p1", ledger=doc)
+    assert r["readout"] == ro.VERSION == 3 and r["pieces"] == {"plan": {"tool:plan": 2}}
+    assert "## 各件用没用（存亡账，焚决 23）" in ro.markdown(r) and "plan：用上了" in ro.markdown(r)
+    assert set(ro.readout([], ROWS, "p1")["pieces"]) >= {"plan", "delivery-gate"}  # 缺省读仓库里的账
+    auto = ledger(piece("auto", **{**AUTO, "signature": ["event:spawn:auto"]}))
+    assert ro.readout(EVENTS, [], "p1", ledger=auto)["pieces"] == {"auto": {"event:spawn:auto": 2}}  # 只数本题
+
+
+def test_cli_usage_and_table(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    f = tmp_path / "t.jsonl"
+    f.write_text("\n".join(json.dumps(r) for r in ROWS) + "\n", encoding="utf-8")
+    assert cw.main(["--usage", str(f)]) == 0
+    assert "plan：用上了" in capsys.readouterr().out
+    e = tmp_path / "e.json"
+    e.write_text(json.dumps({"events": EVENTS[:3]}), encoding="utf-8")
+    led = ok_ledger()
+    led["pieces"][2]["signature"] = ["event:spawn:auto"]
+    lf = tmp_path / "ledger.json"
+    lf.write_text(json.dumps(led), encoding="utf-8")
+    assert cw.main(["--usage", str(f), "--events", str(e), "--ledger", str(lf)]) == 0
+    assert "auto：用上了（event:spawn:auto 2）" in capsys.readouterr().out
+    assert cw.main([]) == 0
+    assert "名额：缺省开着、在试用的能力" in capsys.readouterr().out
+    bad = tmp_path / "bad.json"
+    bad.write_text(json.dumps(ledger(piece("lw"))), encoding="utf-8")
+    assert cw.main(["--check", "--ledger", str(bad)]) == 1

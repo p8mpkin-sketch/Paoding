@@ -31,7 +31,9 @@ def test_every_model_form_is_counted_and_the_rest_are_listed_with_a_reason():
     counted = {name.split("·")[0] for name in led["forms"]}
     assert counted | set(led["skipped"]) == seats
     assert not counted & set(led["skipped"])
-    assert "solve·做完模型" in led["forms"] and "solve·子任务" in led["forms"]
+    assert "solve·做完模型" in led["forms"]
+    sub = isinstance(gf.form("solve")["continuous"].get("sub"), dict)  # 子任务那一形只在功法里还有子任务时数
+    assert ("solve·子任务" in led["forms"]) == sub
     assert led["skipped"]["recall"] == "不是模型会话"
 
 
