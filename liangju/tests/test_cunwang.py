@@ -235,6 +235,8 @@ def test_default_must_match_the_gongfa() -> None:
     assert any("实际是 on" in e for e in cw.check(doc, fires(base_ver=3, carry=True)))  # 被量的改动偷偷打开
     doc = ledger(piece("plan", default="off", **PLAN))
     assert any("实际是 on" in e for e in cw.check(doc, fires(base_ver=4)))
+    # 反过来不红：被量的改动先散火（关掉一件），账在随后的量具改动里记上——减不设门
+    assert cw.check(ok_ledger(), fires(base_ver=3, auto=False)) == []
 
 
 # ---------------------------------------------------------------- 7 散火点与结构

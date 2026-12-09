@@ -236,9 +236,9 @@ def check(doc: Mapping[str, Any], fires: Mapping[str, Mapping[str, Any]]) -> lis
                 errs.append(f"{pid} 汰了，工具 {sorted(left)} 还在工具面上")
             if on:
                 errs.append(f"{pid} 汰了，开关还开着")
-        # 6 缺省对得上
-        elif on is not None and (p.get("default") == "on") != on:
-            errs.append(f"{pid} 账上写缺省 {p.get('default')}，功法里实际是 {'on' if on else 'off'}")
+        # 6 缺省对得上：只拦“偷偷打开”。被量的改动关掉一件（散火）不红——减不设门，账在随后的量具改动里补上
+        elif on is True and p.get("default") != "on":
+            errs.append(f"{pid} 账上写缺省 {p.get('default')}，功法里实际是 on")
         # 7 散火点
         if st == "trial" and p.get("default") == "on" and not p.get("switch") and pid not in no_switch:
             errs.append(f"{pid} 没有开关：试用的件要能单独关掉做对照")
