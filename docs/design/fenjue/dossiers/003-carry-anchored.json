@@ -156,7 +156,6 @@
      "M1:add_fact",
      "M1:ask",
      "M1:deliver",
-     "M1:plan",
      "M1:request_scope",
      "M1:review",
      "M2",
@@ -170,7 +169,6 @@
       "submit",
       "show",
       "request_access",
-      "plan",
       "ask_human",
       "deliver",
       "review",
@@ -181,7 +179,6 @@
      "continuous": [
       "jobs",
       "env",
-      "plan",
       "ask_human"
      ]
     },
@@ -195,12 +192,12 @@
     "lineage": {
      "dossier": "003",
      "from": [
-      "h3.base@4"
+      "h3.base@3"
      ]
     },
     "switch": "fires.H3"
    },
-   "replaces": "h3.base@4"
+   "replaces": "h3.base@3"
   }
  ]
 }

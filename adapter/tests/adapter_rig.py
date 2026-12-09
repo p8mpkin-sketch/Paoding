@@ -25,20 +25,35 @@ CFG = Config(
 PRE_CUT = "0e7fa437b4af0c3336b3acb0d58b74026a6f42abd9da3d975223edb8f98110e0"
 
 
-@pytest.fixture
-def pre_cut(monkeypatch, tmp_path):
-    """此刻的功法换成散火之前的那一版：工具面上有 spawn，子任务会话有 writeback，编排是 h2.sinan@5。"""
+# 计划那一批散火之前的那一版功法（存档原件；焚决 23 §5.4：r7 对照里关掉计划、截止感知、提交规矩不输，
+# h1.solo 散火回 @4、h3.base 散火回 @3）。plan 工具、截止感知、提交规矩的代码与提示词留着，它们的测试在这一版上量。
+PRE_R7 = "7d7897593352cd8433ed384789720edec03a28823743fa8c4849db7788aced75"
+
+
+def _on_archived(monkeypatch, tmp_path, dg: str):
     from paoding_fenjue.contract import GONGFA_ENV, at, gongfa
 
-    v = at(PRE_CUT)
+    v = at(dg)
     assert v is not None
-    f = tmp_path / "gongfa-pre-cut.json"
+    f = tmp_path / f"gongfa-{dg[:12]}.json"
     f.write_text(json.dumps({k: x for k, x in v.g.items() if k != "digest"}, ensure_ascii=False), encoding="utf-8")
     monkeypatch.setenv(GONGFA_ENV, str(f))
     gongfa.cache_clear()
     yield
     monkeypatch.delenv(GONGFA_ENV, raising=False)
     gongfa.cache_clear()
+
+
+@pytest.fixture
+def pre_cut(monkeypatch, tmp_path):
+    """此刻的功法换成散火之前的那一版：工具面上有 spawn，子任务会话有 writeback，编排是 h2.sinan@5。"""
+    yield from _on_archived(monkeypatch, tmp_path, PRE_CUT)
+
+
+@pytest.fixture
+def pre_r7(monkeypatch, tmp_path):
+    """此刻的功法换成计划那一批散火之前的那一版：工具面上有 plan，求解提示词是 h1.solo@9（计划进账、提交规矩）。"""
+    yield from _on_archived(monkeypatch, tmp_path, PRE_R7)
 
 
 def open_problem(svc, pid="p1", usd_milli=5000):

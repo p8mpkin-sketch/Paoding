@@ -345,7 +345,7 @@ def test_h1_seat_admits_only_replacement():
     }
     sk = ruwei.skeleton(_cand("H1"), _essence(), prop)
     row = sk.placement["conflicts"]["fires"][0]
-    assert (row["fire"], row["kind"], row["resolution"]) == ("h1.solo@9", "parametric", "replace")
+    assert (row["fire"], row["kind"], row["resolution"]) == ("h1.solo@4", "parametric", "replace")
     assert "不能分开并存" in row["note"]
     assert sk.placement["replaces"] == "h1.solo"
     assert sk.placement["fire"]["lineage"]["from"] == ["h1.solo"]
@@ -479,13 +479,13 @@ def test_group_installs_and_reverts_together(monkeypatch):
         "verdict": None, "reverts": [], "metrics": {"reverts": 0},
     }  # fmt: skip
     g2, old = lh.install(g, d)
-    assert old == "h1.solo@9"
+    assert old == "h1.solo@4"
     assert "h1.staged@1" in g2["fires"]["H1"] and g2["fires"]["H7"] == ["h7.result-stages@1"]
-    assert g2["holdout"]["H7"] == ["h7.result@1"] and "h1.solo@9" in g2["holdout"]["H1"]
+    assert g2["holdout"]["H7"] == ["h7.result@1"] and "h1.solo@4" in g2["holdout"]["H1"]
     d, g3 = lh.jue(d, g, "cz", "2026-11-21", "huolian", [])
     d2, g4 = lh.sanhuo(d, g3, "cz", "2026-11-22", "演示")
     assert g4["fires"] == g["fires"] and g4.get("holdout", {}) == g.get("holdout", {})
-    assert d2["reverts"][0]["back_to"] == "h1.solo@9"
+    assert d2["reverts"][0]["back_to"] == "h1.solo@4"
 
 
 def test_ruwei_checks_group_members():
