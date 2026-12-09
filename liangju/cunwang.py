@@ -13,9 +13,13 @@
 
 1. 登记。功法里生效的每一团火，版本不高于账上记过的（`base.accounted`）；工具面上的每一样工具，要么在基线里，
    要么归某一件没汰的。改了火、加了工具没登记就红。
-2. 名额。缺省开着、还在试用的能力不超过 `rules.trial_cap`；名额只往下走（`cap_history` 不许往上）。
-3. 到期。试用的件按实战结账（只数这件现在这一版的、开着跑的实战）：两场开着一次没用上，汰；任何一场判输（`-`），
-   汰或改版；两场用上了却归不了功（没有一场 `+`），要么跑一场对照赢下来，要么汰。
+2. 名额。缺省开着、还在试用的能力不超过 `rules.trial_cap`；名额只往下走（`cap_history` 不许往上）。护栏不占名额，
+   但要写它挡的是哪一场实战里的真故障（`origin_run`）。
+3. 到期。试用的件按实战结账（只数这件现在这一版的、开着跑的实战）：两场开着一次没用上，汰（护栏不按这一条：
+   没碰上它挡的故障是常态，没碰上的那几场也不算下一句的“用上了”）；任何一场判输（`-`），汰或改版；两场用上了
+   却归不了功（没有一场 `+`），要么跑一场对照赢下来，要么汰。排上了对照（`control`：哪一场、最晚哪天），这一句
+   缓到那一场记账；过了那天还没跑，照样到期。对照那一场记成关着跑的证据，带 `vs`（开着的那条臂是哪一场），
+   它的判法算数。
 4. 留要有据。留下的（`stays`）至少有一场实战判赢。
 5. 汰要真汰。汰了的件，它的工具不在工具面上，开关指在关上。
 6. 缺省对得上。账上写的缺省开关与功法里的实际值一致：被量的改动偷偷把一件打开，这里就红。
@@ -28,6 +32,7 @@
 from __future__ import annotations
 
 import argparse
+import datetime
 import sys
 from collections.abc import Iterable, Mapping
 from pathlib import Path
@@ -122,26 +127,40 @@ def is_on(switch: Mapping[str, Any] | None, fires: Mapping[str, Mapping[str, Any
 # ---------------------------------------------------------------- 结账
 
 
-def _real(piece: Mapping[str, Any], runs: Mapping[str, Mapping[str, Any]]) -> list[Mapping[str, Any]]:
-    """这件现在这一版的、开着跑的实战证据。改了版的件（`ver`），只数记在这一版上的。"""
+def _real(
+    piece: Mapping[str, Any], runs: Mapping[str, Mapping[str, Any]], control: bool = False
+) -> list[Mapping[str, Any]]:
+    """这件现在这一版的、开着跑的实战证据。改了版的件（`ver`），只数记在这一版上的。
+    control=True 时连带关着跑的对照（带 `vs` 的那几条）：它们的判法算数，用没用不算。"""
     ver = piece.get("ver")
     return [
         e
         for e in piece.get("evidence") or []
         if runs.get(str(e.get("run")), {}).get("kind") == "real"
-        and e.get("on") is True
+        and (e.get("on") is True or (control and e.get("on") is False and bool(e.get("vs"))))
         and (ver is None or e.get("ver", ver) == ver)
     ]
 
 
-def verdict(piece: Mapping[str, Any], runs: Mapping[str, Mapping[str, Any]], n: int) -> str | None:
-    """试用的件该不该汰：返回理由，不该汰 None。n 是到期的场数（`rules.trial_runs`）。"""
-    real = _real(piece, runs)
-    if any(e.get("verdict") == "-" for e in real):
+def verdict(
+    piece: Mapping[str, Any], runs: Mapping[str, Mapping[str, Any]], n: int, today: str | None = None
+) -> str | None:
+    """试用的件该不该汰：返回理由，不该汰 None。n 是到期的场数（`rules.trial_runs`），today 是 ISO 日期（缺省今天）。"""
+    real, judged = _real(piece, runs), _real(piece, runs, control=True)
+    guard = piece.get("class") == "护栏"
+    if any(e.get("verdict") == "-" for e in judged):
         return "实战判输（拖后腿）：汰，或改一版重新试"
-    if sum(e.get("used") is False for e in real) >= n:
+    if not guard and sum(e.get("used") is False for e in real) >= n:
         return f"{n} 场实战开着，一次没用上：汰"
-    if len(real) >= n and not any(e.get("verdict") == "+" for e in real):
+    if guard:  # 护栏没碰上它挡的故障是常态：那几场不算“用上了却归不了功”
+        real = [e for e in real if e.get("used") is not False]
+    if len(real) >= n and not any(e.get("verdict") == "+" for e in judged):
+        ctl = piece.get("control") or {}
+        if ctl and str(ctl.get("run")) not in runs:
+            day = today or datetime.date.today().isoformat()
+            if day <= str(ctl.get("by")):
+                return None  # 对照已排：缓到那一场记账
+            return f"{n} 场实战归不了功，排的对照 {ctl.get('run')} 过了 {ctl.get('by')} 还没跑：汰"
         return f"{n} 场实战用上了却归不了功：跑一场关掉它的对照赢下来，不然汰"
     return None
 
@@ -171,9 +190,20 @@ def _structure(doc: Mapping[str, Any]) -> list[str]:
                 errs.append(f"{pid} 的读数签名 {s} 认不得（只认 {SIG_KINDS}）")
         if p.get("class") == "护栏" and p.get("origin_run") not in runs:
             errs.append(f"{pid} 是护栏：要写它挡的是哪一场实战里的真故障（origin_run）")
+        ctl = p.get("control")
+        if ctl is not None:
+            by = str(ctl.get("by") or "")
+            if not ctl.get("run") or len(by) != 10 or by[4] != "-" or by[7] != "-":
+                errs.append(f"{pid} 的对照写成 {{run, by: YYYY-MM-DD, arm}}")
+            elif str(ctl["run"]) in runs and not any(
+                str(e.get("run")) == str(ctl["run"]) for e in p.get("evidence") or []
+            ):
+                errs.append(f"{pid} 排的对照 {ctl['run']} 已经登记了，这一件在那一场的证据没记")
         for e in p.get("evidence") or []:
             if str(e.get("run")) not in runs:
                 errs.append(f"{pid} 的证据指向没登记的 {e.get('run')}")
+            if e.get("vs") is not None and (e.get("on") is not False or str(e.get("vs")) not in runs):
+                errs.append(f"{pid} 在 {e.get('run')} 的对照（vs）要关着跑，vs 指向登记过的那条开着的臂")
             if e.get("verdict") not in VERDICTS:
                 errs.append(f"{pid} 在 {e.get('run')} 的判法只能是 {VERDICTS}")
     for x in (doc.get("rules") or {}).get("no_switch") or []:
@@ -182,8 +212,8 @@ def _structure(doc: Mapping[str, Any]) -> list[str]:
     return errs
 
 
-def check(doc: Mapping[str, Any], fires: Mapping[str, Mapping[str, Any]]) -> list[str]:
-    """七条规则全过返回空表；否则一条一行的理由。"""
+def check(doc: Mapping[str, Any], fires: Mapping[str, Mapping[str, Any]], today: str | None = None) -> list[str]:
+    """七条规则全过返回空表；否则一条一行的理由。today 是 ISO 日期（缺省今天），只用于排了对照的件。"""
     errs = _structure(doc)
     rules = doc.get("rules") or {}
     runs = {str(r.get("id")): r for r in doc.get("runs") or []}
@@ -223,11 +253,11 @@ def check(doc: Mapping[str, Any], fires: Mapping[str, Mapping[str, Any]]) -> lis
         on = is_on(p.get("switch"), fires)
         # 3 到期
         if st == "trial":
-            why = verdict(p, runs, int(rules.get("trial_runs", 2)))
+            why = verdict(p, runs, int(rules.get("trial_runs", 2)), today)
             if why:
                 errs.append(f"{pid}：{why}")
         # 4 留要有据
-        if st == "stays" and not any(e.get("verdict") == "+" for e in _real(p, runs)):
+        if st == "stays" and not any(e.get("verdict") == "+" for e in _real(p, runs, control=True)):
             errs.append(f"{pid} 标了留下，却没有一场实战判赢")
         # 5 汰要真汰
         if st == "retired":
@@ -304,7 +334,9 @@ def table(doc: Mapping[str, Any], fires: Mapping[str, Mapping[str, Any]]) -> lis
 
         def cell(kind: str, ev: list[Any] = ev) -> str:
             xs = [
-                f"{e['run']}{e.get('verdict')}" + (f"（{e['ver']}）" if e.get("ver") else "")
+                f"{e['run']}{e.get('verdict')}"
+                + (f"（{e['ver']}）" if e.get("ver") else "")
+                + (f"（关，对 {e['vs']}）" if e.get("vs") else "")
                 for e in ev
                 if runs.get(str(e.get("run")), {}).get("kind") == kind
             ]
@@ -312,7 +344,9 @@ def table(doc: Mapping[str, Any], fires: Mapping[str, Mapping[str, Any]]) -> lis
 
         on = is_on(p.get("switch"), fires)
         dflt = p.get("default") if on is None else ("on" if on else "off")
-        out.append(f"| {p['id']} | {p['class']} | {p['status']} | {dflt} | {cell('real')} | {cell('sim')} |")
+        ctl = p.get("control") or {}
+        st = p["status"] + (f"（对照 {ctl['run']}，限 {ctl.get('by')}）" if ctl and p["status"] == "trial" else "")
+        out.append(f"| {p['id']} | {p['class']} | {st} | {dflt} | {cell('real')} | {cell('sim')} |")
     rules = doc.get("rules") or {}
     trial_on = sum(
         1

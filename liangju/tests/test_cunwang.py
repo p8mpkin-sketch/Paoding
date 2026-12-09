@@ -113,7 +113,7 @@ def test_repo_ledger_reads_live_switches() -> None:
     for p in doc["pieces"]:
         if p.get("switch"):
             assert cw.is_on(p["switch"], live) in (True, False), p["id"]
-    for pid in ("plan", "submit-rule"):
+    for pid in ("plan", "deadline-line", "submit-rule"):
         assert cw.is_on(by[pid]["switch"], live) is True, pid
     assert cw.is_on(by["carry"]["switch"], live) is False  # 在炼档里，没进功法
     assert "plan" in cw.tool_surface(live)
@@ -202,6 +202,50 @@ def test_revised_piece_starts_fresh_but_old_evidence_stays_visible() -> None:
     assert any("判输" in e for e in cw.check(ledger(p), fires(base_ver=4)))
 
 
+CTL = {"run": "d", "by": "2026-12-16", "arm": "关掉计划"}
+
+
+@pytest.mark.parametrize(("today", "red"), [("2026-12-10", False), ("2026-12-16", False), ("2026-12-17", True)])
+def test_a_scheduled_control_holds_expiry_until_its_date(today: str, red: bool) -> None:
+    doc = ledger(piece("plan", evidence=[ev("a"), ev("b")], control=CTL, **PLAN))
+    errs = cw.check(doc, fires(base_ver=4), today=today)
+    assert any("排的对照 d 过了 2026-12-16 还没跑" in e for e in errs) is red
+    assert "trial（对照 d，限 2026-12-16）" in "\n".join(cw.table(doc, fires(base_ver=4)))
+
+
+def test_a_scheduled_control_does_not_hold_the_other_clauses() -> None:
+    doc = ledger(piece("plan", evidence=[ev("a", used=False), ev("b", used=False)], control=CTL, **PLAN))
+    assert any("一次没用上" in e for e in cw.check(doc, fires(base_ver=4), today="2026-12-10"))
+    doc = ledger(piece("plan", evidence=[ev("a", "-")], control=CTL, **PLAN))
+    assert any("判输" in e for e in cw.check(doc, fires(base_ver=4), today="2026-12-10"))
+
+
+@pytest.mark.parametrize(("verdict", "why"), [("+", None), ("0", "归不了功"), ("-", "判输")])
+def test_the_control_arm_is_off_and_its_verdict_counts(verdict: str, why: str | None) -> None:
+    doc = ledger(piece("plan", evidence=[ev("a"), ev("b")], control=CTL, **PLAN))
+    doc["runs"].append({"id": "d", "kind": "real"})
+    assert any("在那一场的证据没记" in e for e in cw.check(doc, fires(base_ver=4)))  # 跑了就得记
+    doc["pieces"][0]["evidence"].append({**ev("d", verdict, used=False), "on": False, "vs": "b"})
+    errs = cw.check(doc, fires(base_ver=4))
+    assert errs == [] if why is None else any(why in e for e in errs)
+    assert "d" + verdict + "（关，对 b）" in "\n".join(cw.table(doc, fires(base_ver=4)))
+    if verdict == "+":  # 对照赢下来的可以标留下
+        doc["pieces"][0]["status"] = "stays"
+        assert cw.check(doc, fires(base_ver=4)) == []
+
+
+def test_a_guard_that_caught_nothing_does_not_expire() -> None:
+    g = {"class": "护栏", "origin_run": "a", "default": "off"}
+    doc = ledger(
+        piece("guard", evidence=[ev("a", "0", used=False), ev("b", "0", used=False)], **g), no_switch=["guard"]
+    )
+    assert cw.check(doc, fires(base_ver=3)) == []
+    doc["pieces"][0]["evidence"] = [ev("a"), ev("b")]  # 碰上了两场、归不了功：照样到期
+    assert any("归不了功" in e for e in cw.check(doc, fires(base_ver=3)))
+    doc["pieces"][0]["evidence"] = [ev("a", "-")]
+    assert any("判输" in e for e in cw.check(doc, fires(base_ver=3)))
+
+
 # ---------------------------------------------------------------- 4 留要有据
 
 
@@ -255,6 +299,7 @@ def test_structure_errors() -> None:
     bad = copy.deepcopy(ledger(piece("x", status="maybe", switch={"fire": "h3.base"}, signature=["vibes"])))
     bad["pieces"].append(piece("g", **{"class": "护栏"}))
     bad["pieces"].append(piece("x", evidence=[{"run": "zz", "verdict": "!"}]))
+    bad["pieces"].append(piece("y", control={"run": "d", "by": "next week"}, evidence=[{**ev("a"), "vs": "zz"}]))
     errs = "\n".join(cw.check(bad, fires(base_ver=3)))
     for why in (
         "status 只能是",
@@ -264,6 +309,8 @@ def test_structure_errors() -> None:
         "登记了两次",
         "没登记的 zz",
         "判法只能是",
+        "y 的对照写成",
+        "y 在 a 的对照（vs）要关着跑",
     ):
         assert why in errs
 
