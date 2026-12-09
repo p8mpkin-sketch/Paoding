@@ -84,6 +84,7 @@ def test_review_session_reruns_in_a_copy_and_hands_back_readings(tmp_path, graph
         sysmd = (tmp_path / "sessions" / vid / "system.md").read_text(encoding="utf-8")
         assert f"要复核的交付 {did}" in sysmd and "- 0：6×7=42" in sysmd and "- 1：常识，没跑" in sysmd
         assert "你是一个智能体的复核会话" in sysmd
+        assert "会改变外部状态的自检不重跑" in sysmd  # 复核只看、不替求解会话再交一遍（h1.review@3，焚决 23 §5.3）
         assert (tmp_path / "sessions" / vid / "workspace" / "calc.py").read_text() == "print(6*7)\n"
         (rv,) = graph.state["problems"]["p1"]["reviews"]
         assert rv["delivery"] == did and rv["lease"] == vid
