@@ -1,6 +1,6 @@
 {
  "id": "h1.review",
- "ver": 2,
+ "ver": 3,
  "slot": "H1",
  "seats": [
   "verify"
@@ -37,7 +37,7 @@
  "assets": [
   {
    "name": "adapter/prompts/review.md",
-   "sha256": "4a2d34dade656144c23ff2b667942793fb7177b03fb98770f9a2fda810f58ffe"
+   "sha256": "74ba63da0b20fc7a7822e220590bc0686f1077c199e176f2d733b572c8ebf095"
   }
  ],
  "organ": {
