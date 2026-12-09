@@ -26,6 +26,7 @@ from paoding_adapter import backend as be
 from paoding_adapter import situation as sit
 from paoding_adapter.proxy import EndpointProxy
 from paoding_adapter.session import broad_first_of as BROAD_FIRST_OF
+from paoding_adapter.tools import ENV_COOL_BASE_S, ENV_COOL_CAP_S, ENV_STREAK, _cooled_items
 from paoding_graph.contract import spawns
 
 SPAWN, WRITEBACK = "mcp__paoding__spawn", "mcp__paoding__writeback"
@@ -625,3 +626,83 @@ def test_once_the_session_has_a_spending_rate_each_item_gets_money_for_its_time_
     sps = spawns(g.state, "p1")
     assert [sp["item"] for sp in sps] == [1, 2, 3]
     assert all(sp["usd_milli"] == 50 for sp in sps), [sp["usd_milli"] for sp in sps]
+
+
+# ---------- 环境冷却（焚决 21 BJ7 接线③：据账判环境故障、排冷却时长，传 cooldown 进 autopilot） ----------
+
+
+def _pending(g) -> list[dict]:
+    return sorted((sp for sp in spawns(g.state, "p1") if sp["state"] == "pending"), key=lambda s: s["item"])
+
+
+def fail_env(g, sp: str, *, key: str, usd_milli: int) -> None:
+    """让一个自动分派出去的子任务以环境故障收场：领租约、带 cause=launch_fault 释放（内核 #291/#294）。"""
+    sub = lease_sub(g, sp, usd_milli=usd_milli, key=key)
+    tok = f"tok-{sub}"
+    g.tokens.issue({"kind": "adapter", "id": "ad1", "session": sub, "role": "solve"}, tok)
+    body = {"lease": sub, "outcome": "failed", "cause": "launch_fault"}
+    assert g.submit(tok, "p1", f"rel-{key}", [{"op": "release", "body": body}])["ok"]
+
+
+def test_items_whose_subtasks_keep_dying_on_the_environment_are_cooled_and_the_gate_releases(rig, auto):
+    """一项的子任务接连因环境故障结束（起不来，内核记 cause），连够 ENV_STREAK 次就冷却它：不再自动交、交付闸也不
+    等它（别让主循环永远卡在坏环境上）。两项都这样 → 第 3 轮都在冷却、一个都不交、交付直接放行。"""
+    g, r = rig
+    r.script([{"tool": PLAN, "input": {"items": TWO}}])
+    r.run(lease_solve(g))  # 第 1 轮：列计划，自动交出甲乙两项
+    assert [sp["item"] for sp in _pending(g)] == [1, 2]
+    for sp in _pending(g):  # 两项都第一次环境故障（连击 1，还没到冷却）
+        fail_env(g, sp["id"], key=f"r1-{sp['item']}", usd_milli=sp["usd_milli"])
+
+    r.script([{"tool": EXEC, "input": {"cmd": "echo go"}}])
+    (out2,) = results(r.run(lease_solve(g, key="s2")))  # 第 2 轮：连击 1，不冷却 → 轮转各再交一次
+    assert [h["item"] for h in out2["auto"]["handed"]] == [1, 2]
+    assert "cooldown" not in out2["auto"]
+    for sp in _pending(g):  # 两项都第二次环境故障（连击 2 → 冷却）
+        fail_env(g, sp["id"], key=f"r2-{sp['item']}", usd_milli=sp["usd_milli"])
+
+    r.script([{"tool": EXEC, "input": {"cmd": "echo go"}}, ANSWER])
+    probed, delivered = results(r.run(lease_solve(g, key="s3")))  # 第 3 轮：都在冷却
+    assert probed["auto"]["cooldown"] == [1, 2] and "handed" not in probed["auto"]
+    assert "环境在闹" in probed["auto"]["cooldown_detail"] and spawns(g.state, "p1")  # 没有新交的子任务
+    assert len([sp for sp in spawns(g.state, "p1") if sp["state"] == "pending"]) == 0
+    assert delivered.get("ok") is not False  # 只剩冷却项：交付闸放行，不干等坏环境
+
+
+ENV = "launch_fault"
+
+
+def test_cooldown_constants_match_the_offline_simulation():
+    """冷却排期的常量与离线模拟赛 eval/sim.py 对齐；在这里固化，一边漂了就红。"""
+    assert (ENV_STREAK, ENV_COOL_BASE_S, ENV_COOL_CAP_S) == (2, 600.0, 1800.0)
+
+
+def test_cooled_items_needs_a_streak_then_cools_until_the_window_ends():
+    assert _cooled_items([(1000, 1, "failed", ENV)], now=9999) == set()  # 一次：连击 1，不冷却
+    two = [(1000, 1, "failed", ENV), (2000, 1, "failed", ENV)]  # 连击 2 → 冷却到 2000 + 600 秒
+    assert _cooled_items(two, now=601999) == {1}
+    assert _cooled_items(two, now=602000) == set()  # 到点解冻（until 不含边界）
+
+
+def test_a_solve_clears_cooldown_but_a_genuine_failure_keeps_the_backoff_exponent():
+    done = [(1000, 1, "failed", ENV), (2000, 1, "failed", ENV), (3000, 1, "done", "")]
+    assert _cooled_items(done, now=4000) == set()  # 做出来了：连击、退避、冷却全清
+    # env,env（k=0 冷却）→ 真做不出（清连击、留退避）→ env,env（k=1 窗口 1200 秒，不是 600）
+    seq = [
+        (1000, 1, "failed", ENV),
+        (2000, 1, "failed", ENV),
+        (700_000, 1, "nothing", ""),
+        (800_000, 1, "failed", ENV),
+        (900_000, 1, "failed", ENV),
+    ]
+    assert _cooled_items(seq, now=900_000 + 600_000 + 1) == {1}  # 退避没留着(k=0)这时已解冻；留着(k=1)仍冷却
+    assert _cooled_items(seq, now=900_000 + 1_200_000) == set()  # 1200 秒窗到点解冻
+
+
+def test_cooldown_backoff_is_capped_and_is_per_item():
+    streak = [(1000 + 10 * i, 1, "failed", ENV) for i in range(8)]  # 连着多次：窗口封顶 CAP
+    last = 1000 + 10 * 7
+    assert _cooled_items(streak, now=last + 1_800_000 - 1) == {1}
+    assert _cooled_items(streak, now=last + 1_800_000) == set()
+    mixed = [(1000, 1, "failed", ENV), (2000, 1, "failed", ENV), (1500, 2, "failed", ENV)]
+    assert _cooled_items(mixed, now=3000) == {1}  # 项 2 只一次环境故障：不冷却
