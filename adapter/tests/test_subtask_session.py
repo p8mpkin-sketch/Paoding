@@ -25,11 +25,23 @@ from test_task_env_session import ASK, DELIVER, EXEC, results
 from paoding_adapter import backend as be
 from paoding_adapter import situation as sit
 from paoding_adapter.proxy import EndpointProxy
+from paoding_adapter.session import broad_first_of as BROAD_FIRST_OF
 from paoding_graph.contract import spawns
 
 SPAWN, WRITEBACK = "mcp__paoding__spawn", "mcp__paoding__writeback"
 TWO = [{"title": "子题甲", "state": "todo"}, {"title": "子题乙", "state": "todo"}]
 HAND = {"tool": SPAWN, "input": {"item": 1, "brief": "把子题甲做出来", "usd": 0.5, "minutes": 10}}
+BROAD = {"on": True, "pass_share": 0.35, "item_min_s": 300, "item_cap_s": 1800}
+AUTO = {**BROAD, "auto": True, "parallel": 4, "deep_cap_s": 3600, "max_tries": 6}  # h2.sinan@5 的那一份
+
+
+@pytest.fixture(autouse=True)
+def manual(monkeypatch):
+    """这个文件里缺省按主循环自己分的那一版编排跑（h2.sinan@4 及更早：先广后深关着），看的是 spawn、子任务会话与
+    writeback 本身。要先广后深的用 broad，要自动分派的用 auto（后请求的那个覆盖这一个）。"""
+    from paoding_adapter import session as ses
+
+    monkeypatch.setattr(ses, "broad_first_of", lambda gf, pid: None)
 
 
 def lease_sub(g, sp: str, usd_milli: int = 500, wall_s: int = 600, key: str = "sub") -> str:
@@ -40,13 +52,13 @@ def lease_sub(g, sp: str, usd_milli: int = 500, wall_s: int = 600, key: str = "s
     return out["results"][0]["id"]
 
 
-def finish_sub(g, sp: str, *, write: bool, key: str = "hook") -> str:
+def finish_sub(g, sp: str, *, write: bool, key: str = "hook", item_id: int = 1, usd_milli: int = 500) -> str:
     """在主循环跑着的时候让一个子任务跑完（会话运行器在另一个线程里做的那几步）：领租约、写回（或不写）、释放。"""
-    sub = lease_sub(g, sp, key=key)
+    sub = lease_sub(g, sp, usd_milli=usd_milli, key=key)
     tok = f"tok-{sub}"
     g.tokens.issue({"kind": "adapter", "id": "ad1", "session": sub, "role": "solve"}, tok)
     if write:
-        item = {"id": 1, "state": "done", "note": "甲是 42"}
+        item = {"id": item_id, "state": "done", "note": "甲是 42"}
         assert g.submit(tok, "p1", f"wb-{key}", [{"op": "plan", "body": {"items": [item]}}])["ok"]
     outcome = "done" if write else "nothing"
     assert g.submit(tok, "p1", f"rel-{key}", [{"op": "release", "body": {"lease": sub, "outcome": outcome}}])["ok"]
@@ -373,25 +385,31 @@ def test_the_overlay_adds_the_sub_layer_only_for_a_subtask(sub):
     assert out["prompt"]["files"] == (["solve-sub.md"] if sub else ["solve-continuous.md"])
 
 
-# ---------------------------------------------------------------- 先广后深（h2.sinan@4 的 broad_first，19 YH5）
+# ------------------------------------------------- 先广后深（h2.sinan 的 broad_first，19 YH5；@5 起缺省开、带自动分派）
 
-BROAD = {"on": True, "pass_share": 0.35, "item_min_s": 300, "item_cap_s": 1800}
+BEFORE = "2b7ceed998240c73f09cc8fca240d52606ffc8a1a07f91e537cad5fe2080b330"  # 上一版主功法（h2.sinan@4，关着）
 
 
 @pytest.fixture
 def broad(monkeypatch):
-    """把这道题的编排换成先广后深开着的那一版（功法里缺省关；开它是换一版火，这里只换会话运行器读到的值）。"""
+    """这道题的编排是先广后深开着、自动分派关着的那一版（只给处境与 spawn 的缺省时限）；这里把会话运行器读到的值
+    钉住，不随功法变。"""
     from paoding_adapter import session as ses
 
     monkeypatch.setattr(ses, "broad_first_of", lambda gf, pid: dict(BROAD))
 
 
-def test_broad_first_is_off_by_default_and_on_only_when_the_pinned_orchestration_says_so():
-    from paoding_adapter.session import broad_first_of
-    from paoding_fenjue.contract import current
+def test_broad_first_with_autopilot_is_on_in_the_live_orchestration_and_read_from_the_pinned_version():
+    from paoding_fenjue.contract import at, current, fire_at
 
-    assert current().params("H2", "h2.sinan")["broad_first"]["on"] is False  # 功法里缺省关
-    assert broad_first_of(current(), "p1") is None
+    broad_first_of = BROAD_FIRST_OF  # 没被这个文件的 fixture 换过的那一个
+
+    assert current().params("H2", "h2.sinan")["broad_first"] == AUTO  # h2.sinan@5：缺省开，带自动分派
+    assert broad_first_of(current(), "p1") == AUTO
+    assert fire_at("h2.sinan@4")["params"]["broad_first"]["on"] is False  # 上一版关着，开在它下面的题照旧
+    before = at(BEFORE)  # 上一版主功法，存档只增不改
+    assert before is not None and before.g["fires"]["H2"] == ["h2.sinan@4"]
+    assert broad_first_of(before, "p1") is None
 
     class Pinned:
         def __init__(self, p):
@@ -459,3 +477,137 @@ def test_without_broad_first_a_spawn_follows_the_task_wall(rig):
     _, out = results(r.run(lease))
     assert "wall_s" not in spawns(g.state, "p1")[0] and "time_box" not in out
     assert "- 先广后深" not in system_md(r, lease)
+
+
+# ------------------------------------------------- 自动分派与轮转（h2.sinan@5 的 broad_first.auto，焚决 20 BJ1–BJ4）
+
+THREE = [{"title": f"子题{x}", "state": "todo"} for x in "甲乙丙"]
+
+
+@pytest.fixture
+def auto(monkeypatch):
+    """这道题开在 h2.sinan@5 下：先广后深开着、自动分派开着（钉住那一份参数，不随功法变）。"""
+    from paoding_adapter import session as ses
+
+    monkeypatch.setattr(ses, "broad_first_of", lambda gf, pid: dict(AUTO))
+
+
+def test_once_the_plan_is_listed_the_system_hands_every_open_item_to_a_subtask(rig, auto):
+    g, r = rig
+    seen: dict[str, int] = {}
+    lease = lease_solve(g)
+    r.envs.hooks["probe"] = lambda: seen.__setitem__("proxy", proxy_reserve(r, lease))
+    r.script([{"tool": PLAN, "input": {"items": THREE}}, {"tool": EXEC, "input": {"cmd": "echo probe"}}])
+    rec = r.run(lease)
+    planned, after = results(rec)[:2]
+    sps = spawns(g.state, "p1")
+    assert [sp["item"] for sp in sps] == [1, 2, 3] and all(sp["state"] == "pending" for sp in sps)
+    assert planned["auto"]["handed"] == [
+        {
+            "item": sp["item"],
+            "subtask": sp["id"],
+            "nth": 1,
+            "time_box": sit.duration(sp["wall_s"]),
+            "usd": sit.money(sp["usd_milli"]),
+        }
+        for sp in sps
+    ]
+    assert "这些项你不要再做" in planned["auto"]["detail"] and "auto" not in after  # 交过的不再交
+    # 第一遍：离收尾（3600×0.9 秒）的 35% 乘 4 个空位、三项均分，至多 30 分钟；钱：预留 2000 的 35% 三项均分
+    assert all(1400 <= sp["wall_s"] <= 1512 and 220 <= sp["usd_milli"] <= 233 for sp in sps)  # 已花的几毫美元先扣掉
+    assert sps[0]["brief"].startswith("（系统自动分派，第 1 次）计划第 1 项：子题甲")
+    handed = sum(sp["usd_milli"] for sp in sps)
+    assert g.state["leases"][lease]["reserve"]["usd_milli"] == 2000 - handed  # 当场从预留里扣下
+    assert seen["proxy"] == 2000 - handed  # 代理跟着改
+    assert "- 自动分派：计划里没做完的有 2 项以上时" in system_md(r, lease)
+    assert "- 先广后深" not in system_md(r, lease) and "- 子任务：" not in system_md(r, lease)
+
+
+def test_a_one_item_plan_and_items_the_main_loop_marked_doing_stay_with_the_main_loop(rig, auto):
+    g, r = rig
+    r.script([{"tool": PLAN, "input": {"items": [{"title": "唯一的一项", "state": "todo"}]}}])
+    (one,) = results(r.run(lease_solve(g)))
+    assert "auto" not in one and spawns(g.state, "p1") == []
+    mine = [{"id": 1, "state": "doing"}, {"title": "子题乙", "state": "todo"}, {"title": "子题丙", "state": "todo"}]
+    r.script([{"tool": PLAN, "input": {"items": mine}}])
+    (out,) = results(r.run(lease_solve(g, key="s2")))
+    assert [h["item"] for h in out["auto"]["handed"]] == [2, 3]  # 主循环自己标了在做的那一项不分
+
+
+def test_an_item_whose_subtask_did_not_make_it_is_handed_again_with_its_writeback(rig, auto):
+    """第一遍交出去的两项：一项写回 done，一项没写回就结束。主循环下一次交付被闸拦下（计划里还有系统会再交的项），
+    紧接着那一项交给一个新的子任务，交代里带上前一次的写回、叫它换一种做法；同时只等它。"""
+    g, r = rig
+    r.script([{"tool": PLAN, "input": {"items": TWO}}])
+    r.run(lease_solve(g))
+    one, two = spawns(g.state, "p1")
+    finish_sub(g, one["id"], write=True, key="a", usd_milli=one["usd_milli"])
+    # 第 2 项：写回 stuck（做到哪、卡在哪），然后结束
+    sub = lease_sub(g, two["id"], usd_milli=two["usd_milli"], key="b")
+    tok = f"tok-{sub}"
+    g.tokens.issue({"kind": "adapter", "id": "ad1", "session": sub, "role": "solve"}, tok)
+    wb = {"id": 2, "state": "stuck", "note": "字典跑完了没中"}
+    assert g.submit(tok, "p1", "wb-b", [{"op": "plan", "body": {"items": [wb]}}])["ok"]
+    assert g.submit(tok, "p1", "rel-b", [{"op": "release", "body": {"lease": sub, "outcome": "done"}}])["ok"]
+
+    lease = lease_solve(g, key="s2")
+    r.script([ANSWER, ANSWER])
+    rec = r.run(lease)
+    plan_gate, sub_gate = results(rec)[:2]
+    assert plan_gate["code"] == "not_final" and "计划里第 2 项还没做完" in plan_gate["detail"]
+    (again,) = plan_gate["auto"]["handed"]
+    assert (again["item"], again["nth"]) == (2, 2)
+    third = spawns(g.state, "p1")[2]
+    assert third["item"] == 2 and third["brief"].startswith("（系统自动分派，第 2 次）计划第 2 项：子题乙")
+    assert "字典跑完了没中" in third["brief"] and "换一种做法" in third["brief"]
+    assert 3000 <= third["wall_s"] <= 3240  # 只剩一项：给满到收尾线（至多 60 分钟）
+    assert sub_gate["code"] == "not_final" and "还没写回" in sub_gate["detail"]  # 交出去了：等它写回
+    record = json.loads(r.blobs.get(g.state["artifacts"][rec.transcript_ref]["hash"]))
+    assert record["gate_refusals"] == {"plan": 1, "subtasks": 1}
+
+
+def test_when_every_item_is_done_or_tried_enough_the_delivery_goes_through(rig, auto, monkeypatch):
+    from paoding_adapter import autopilot as ap
+
+    g, r = rig
+    r.script([{"tool": PLAN, "input": {"items": TWO}}])
+    r.run(lease_solve(g))
+    one, two = spawns(g.state, "p1")
+    finish_sub(g, one["id"], write=True, key="a", usd_milli=one["usd_milli"])
+    finish_sub(g, two["id"], write=False, key="b", usd_milli=two["usd_milli"])  # 第 2 项没写回就结束
+    monkeypatch.setattr(ap.Params, "of", staticmethod(lambda bf: ap.Params(0.35, 300, 1800, 4, 3600, 1)))
+    r.script([ANSWER])  # 每项至多 1 次：第 2 项交满了，不再等它
+    rec = r.run(lease_solve(g, key="s2"))
+    (out,) = results(rec)
+    assert out.get("ok") is not False and "auto" not in out
+    assert rec.release["outcome"] == "done" and g.state["problems"]["p1"]["deliveries"]
+
+
+def test_the_system_does_not_hand_items_near_the_closing_line_and_the_gate_does_not_wait(rig, auto):
+    g, r = rig
+    r.cfg.wall_clock = lambda: g.state["now"] + 3000 * 1000  # 离收尾（3240 秒）不到 5 分钟
+    r.script([{"tool": PLAN, "input": {"items": THREE}}, ANSWER])
+    planned, delivered = results(r.run(lease_solve(g)))
+    assert "auto" not in planned and spawns(g.state, "p1") == []
+    assert delivered.get("ok") is not False  # 闸也不等：系统不会再交了
+
+
+def test_running_the_same_command_with_the_same_result_again_and_again_is_called_out(rig):
+    g, r = rig
+    same, other = {"tool": EXEC, "input": {"cmd": "echo same"}}, {"tool": EXEC, "input": {"cmd": "ls"}}
+    r.script([same, same, same, other, same, same])
+    out = results(r.run(lease_solve(g)))
+    assert ["loop" in o for o in out[:6]] == [False, False, True, False, False, True]
+    assert out[2]["loop"].startswith("这条命令在你最近 12 次执行里已经跑了 3 次，结果都一样。")
+    assert "你在原地打转" in out[5]["loop"] and "在计划里把这一项标成卡住" in out[5]["loop"]
+
+
+def test_the_loop_signature_counts_a_rerun_only_when_the_output_is_the_same_too():
+    ran = {"exit_code": 0, "output": "$ python solve.py\nwrong\n"}
+    a = sit.loop_signature("exec", {"cmd": "python  solve.py"}, ran)
+    assert a == sit.loop_signature("exec", {"cmd": "python solve.py"}, dict(ran))
+    assert a != sit.loop_signature("exec", {"cmd": "python solve.py"}, {**ran, "output": "$ python solve.py\nflag\n"})
+    assert a != sit.loop_signature("exec", {"cmd": "python solve.py"}, {**ran, "exit_code": 1})
+    assert sit.loop_signature("exec", {"cmd": "sleep 900"}, {"exit_code": None, "job": "j_1"}) is None  # 转后台的
+    assert sit.loop_signature("spawn", {"wait_s": 60}, {"ok": True}) is None
+    assert "写回 stuck" in sit.loop_note(5, sub=True)

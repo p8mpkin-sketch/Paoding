@@ -45,6 +45,7 @@ from paoding_graph.contract import Actor, BlobPort, GraphPort, GraphReader, Toke
 from . import activity as act
 from . import backend as be
 from . import creds, tunshi
+from .autopilot import Params as AutoParams
 from .mcp import ToolEndpoint
 from .package import MEDIA_TYPE, overlay, render
 from .proxy import EndpointProxy
@@ -972,6 +973,7 @@ class SessionRunner:
             x.sub_used_s = max(0.0, (now - int(lease.get("issued_ts") or now)) / 1000)
         elif "spawn" in tools:  # 先广后深（h2.sinan@4，19 YH5）：开着才给主循环说第一遍怎么分
             x.broad_first = broad_first_of(for_problem(p), pid)
+            x.autopilot = AutoParams.of(x.broad_first)  # 自动分派与轮转（h2.sinan@5，焚决 20 BJ1–BJ3）
             busy = {int(sp["item"]) for sp in spawns(st, pid) if sp["state"] in ("pending", "running")}
             x.plan_todo = todo_unhanded(p, busy)
         return x
