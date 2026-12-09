@@ -177,3 +177,49 @@ def test_when_money_is_tight_fewer_hands_are_made_each_fully_funded():
 def test_a_tiny_rate_still_gets_one_share():
     (h, *_) = ap.hands(items(2), {}, set(), ttc_s=3000, reserve=2000, spent=0, p=P, rate=0.001)
     assert h.usd_milli == ap.SPAWN_MIN
+
+
+# ---------------------------------------------------------------- 环境冷却（BJ7，设计 21 G1）
+
+
+def test_cooled_items_are_not_candidates():
+    # 冷却的项不作候选；fan 仍按没做完的项数算（4 项开着，单项不拆的规则不受冷却影响）
+    assert [x.id for x in ap.candidates(items(4), {}, set(), P, {2})] == [1, 3, 4]
+    # 与 mine / busy / 交满一起作用：2 自己做、3 冷却、4 在做、5 交满，剩没交过的 1、6
+    rows = items(6, s2="mine")
+    got = ap.candidates(rows, {5: P.max_tries}, {4}, P, {3})
+    assert [x.id for x in got] == [1, 6]
+
+
+def test_cooled_items_are_not_handed_and_drop_out_of_the_delivery_gate():
+    hs = ap.hands(items(4), {}, set(), ttc_s=3000, reserve=4000, spent=0, p=P, cooldown={2})
+    assert ids(hs) == [1, 3, 4]
+    assert ap.left(items(4), {}, set(), ttc_s=3000, reserve=4000, spent=0, p=P, cooldown={2}) == [1, 3, 4]
+
+
+def test_when_only_cooled_items_remain_the_gate_releases():
+    # 两项都交过一次、没做出来：不冷却时闸还拦着（会接着交）；都冷却时闸放行（别永远等坏环境）
+    assert ap.left(items(2), {1: 1, 2: 1}, set(), ttc_s=3000, reserve=2000, spent=0, p=P) == [1, 2]
+    assert ap.left(items(2), {1: 1, 2: 1}, set(), ttc_s=3000, reserve=2000, spent=0, p=P, cooldown={1, 2}) == []
+    assert ap.hands(items(2), {1: 1, 2: 1}, set(), ttc_s=3000, reserve=2000, spent=0, p=P, cooldown={1, 2}) == []
+
+
+def test_cooled_items_do_not_claim_a_share_of_the_rotation_time():
+    # 八项都交过一次、离收尾 1200 秒：不冷却时每项分 1200×4/8 = 600 秒
+    base = ap.hands(items(8), {i: 1 for i in range(1, 9)}, set(), ttc_s=1200, reserve=8000, spent=0, p=P)
+    assert {(h.item, h.wall_s) for h in base} == {(1, 600), (2, 600), (3, 600), (4, 600)}
+    # 冷却 5–8 后只剩四项要做：每项分 1200×4/4 = 1200 秒（搁置的项不占时间分母）
+    hs = ap.hands(
+        items(8), {i: 1 for i in range(1, 9)}, set(), ttc_s=1200, reserve=8000, spent=0, p=P, cooldown={5, 6, 7, 8}
+    )
+    assert [(h.item, h.wall_s) for h in hs] == [(1, 1200), (2, 1200), (3, 1200), (4, 1200)]
+
+
+def test_empty_cooldown_is_identical_to_omitting_it():
+    kw = dict(ttc_s=3000, reserve=6000, spent=0, p=P, rate=0.25)
+    a = ap.hands(items(6), {}, set(), **kw)
+    b = ap.hands(items(6), {}, set(), cooldown=frozenset(), **kw)
+    assert [(h.item, h.nth, h.wall_s, h.usd_milli, h.brief) for h in a] == [
+        (h.item, h.nth, h.wall_s, h.usd_milli, h.brief) for h in b
+    ]
+    assert ap.candidates(items(4), {}, set(), P) == ap.candidates(items(4), {}, set(), P, frozenset())
