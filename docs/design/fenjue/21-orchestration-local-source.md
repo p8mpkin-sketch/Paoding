@@ -107,7 +107,27 @@
 - 冷却时长按这一项连续环境故障的次数递增：`min(env_cool_base_s × 2^(次数−env_streak), env_cool_cap_s)`，缺省 `base 600s、cap 1800s`（撞得越多等越久，照 swarm 按资产熔断「先降速、再熔断」的升级形状；上限由剩余量夹住）。离收尾不足一次 `item_min_s` 的冷却不再排，直接搁置到收口。
 - 冷却被一次**成功或有进展**的结局清掉（环境恢复了）。
 
-**环境故障的判据（信号来自哪里，属后续件的接线，本 PR 不接）**：子任务租约释放时的结局已分 `done | nothing | failed | budget_exhausted | expired`（`adapter/session.py`）。其中 `expired`（Adapter 被回收）与起不来（`执行环境起不来` / `执行容器起不来`，`ScopeError` 或 `launch_fault`）、流断在半路（`StreamFailed` 的 `connect/idle/cut/deadline`）是环境性；写回 stuck、`failed(no_output)` 是「真做不出」；`budget_exhausted` 是钱的事（归 BJ1 的钱逻辑，不进冷却）。**这些细分里，`expired`/`budget_exhausted` 账里已有；`起不来`/`流断` 现在都折成了 `failed`，要把它们分出来需要在释放时多带一个「故障类别」字段**——这是一处要碰内核释放登记的接线，单独一件、交 cz 过目后再做（本 PR 不碰内核、不改功法，只把 `autopilot` 的纯函数口子留好、用单测与模拟赛证明机制）。
+**环境故障的判据与收场因由（end_cause，cz 2026-12-09 已免过目——自审 + 离线验证即做）**：子任务租约释放时的结局已分 `done | nothing | failed | budget_exhausted`，看门狗到期另记 `expired`（graph 内核 `reducer/lease.py`）。环境故障（起不来、流断在半路、被回收）今天都折进了 `failed`，与「真做不出」分不开。**融合做法**（不外挂断路器，长进焚决已有的租约收场语义）：给 `release` 加一个可选的 `cause` 字段，只用来标环境故障，取值 `CAUSE_KINDS = launch_fault | stream_break | reaped`；缺省不带＝真做不出；看门狗的 `expire_lease` 自成 `expired`、归真做不出一类不冷却；钱光的 `budget_exhausted` 归 BJ1 不进冷却。内核只存不判——谁触发冷却的策略在适配层。
+
+**统一的「会话/子任务为什么结束」一张表（end_cause，与设计 22 的吞噬线对齐）**：
+
+| end_cause | 来源 | 进冷却？ |
+| --- | --- | --- |
+| `done` | 写了 final（outcome=done） | 否（清连击） |
+| `cant` | 跑了没做出（failed/nothing 无 cause） | 否（清连击） |
+| `env:launch` | 起不来（现 `no_box`；release `cause=launch_fault`） | 是 |
+| `env:stream` | 流断在半路（release `cause=stream_break`；**排除 carry**） | 是 |
+| `env:reap` | 被回收（孤儿/OOM/宿主回收；release `cause=reaped`） | 是 |
+| `carry` | 设计 22 的压缩接续（主动结束 CLI 再起，租约不换不 release） | 否（对分类器隐形） |
+| `watchdog` | 硬超时（`expire_lease`，outcome=expired） | 否（归 cant） |
+
+只有 `env:*` 累计到 `env_streak` 触发冷却。设计 22 的接续不 release 租约、另记 `kind=carry` 的运行流水，所以结构性地不会被判成 `env:stream`——`env:stream` 只在租约真以 `failed` 带 `stream_break` 结束时记。
+
+**三步接线（都被量、各一份 PR、不碰 `eval/`）**：
+
+1. **内核加 `cause`（本 PR）**：`graph` 的 `state.Lease.cause`（`NotRequired`）+ `reducer/lease.py`（`_v_release` 校验 `CAUSE_KINDS`、`_a_end_lease` 记上）+ 租约单测。参考模型解耦、不受影响；`cause` 只在 raw state，读端（`tools.py`）直接读，不进 `wire_schema`/前端类型（不触发 `gen-types`）。
+2. **执行层据实填 `cause`**：容器起不来（已有 `no_box`）、流断、被回收时，释放子任务租约带对应 `cause`（排除设计 22 的 carry 主动重启）。
+3. **`tools.py` 据账点火**：`_autopilot`/`_plan_left` 加一个据本轮各项租约结束的 `cause` 史算 env 连击 + 退避的 `cooldown`，传进 `ap.hands`/`ap.left`。冷却说明只走工具返回的动态字，不往固定形态/提示词/Schema 里加（不踩设计 22 的 fenliang 门 TN1b）。
 
 **与已有闸的关系**：BJ3 的 `left` 与 `hands` 仍同源（闸拦下的紧接着就会被交）；冷却项同时从两处退出，所以「闸在等、系统却不交」不会出现。BJ4（打转）看的是同会话内重复的命令签名，G1 看的是跨子任务的环境故障结局，两者不互斥。
 
@@ -124,14 +144,18 @@
 | G2 `doing` 标记加时限 | bb 决策时限 | 适配层纯函数 | 防停住的主循环永久占项 |
 | G3 超窗换上下文 | swarm 超窗禁止续跑 | 会话运行器 + 交代 | BJ2 的细化 |
 | G4 按做法去重 | bb 命名空间签名 | 适配层 | 跨子任务，BJ4 的补充 |
-| G1 的接线 | 本篇第 4 节 | 内核释放登记 + 工具宿主 | 把「故障类别」带进账，让冷却在线上真的点火；碰内核，交 cz 过目 |
+
+（G1 的内核接线原在此列、注「交 cz 过目」；cz 2026-12-09 免过目后已移入第 7 节的次序，分三步各一份被量 PR 推进。）
 
 ## 7. 次序
 
 | 次序 | 件 | 层 | 体质 | 合的条件 |
 | --- | --- | --- | --- | --- |
-| 1 | BJ7 的纯函数 `cooldown`（`autopilot`）+ 单测 + 本设计 | 被量 | 0 | CI 绿 |
-| 2 | BJ7 的离线模拟赛（环境故障题组 + 带冷却对比） | 量具 | 0 | CI 绿；单独一份（`eval/` 在量具表里） |
-| 3 起 | 第 6 节待办，逐个 | 视件 | 视件 | G1 接线碰内核，交 cz 过目 |
+| 1 | BJ7 的纯函数 `cooldown`（`autopilot`）+ 单测 + 本设计 | 被量 | 0 | **#286 已合** |
+| 2 | BJ7 的离线模拟赛（环境故障题组 + 带冷却对比） | 量具 | 0 | **#288 已合**（单独一份，`eval/` 在量具表里） |
+| 3 | G1 接线①：内核 `release` 加 `cause`（`state` + `reducer/lease.py` + 单测） | 被量 | 0 | 本 PR；CI 绿 |
+| 4 | G1 接线②：执行层据实填 `cause`（起不来/流断/被回收，排除 carry） | 被量 | 视件 | CI 绿；离线证据 |
+| 5 | G1 接线③：`tools.py` 据 `cause` 史算冷却传 `cooldown`（`_autopilot`/`_plan_left`） | 被量 | 视件 | CI 绿；模拟赛方向复核 |
+| 6 起 | 第 6 节后排（G2/G3/G4），逐个 | 视件 | 视件 | CI 绿 |
 
 与 [18](./18-v1-plan.md) 第 8.3 节一致：cz 叫停真跑后按离线测试与模拟赛合入，真跑恢复时第一轮量它。

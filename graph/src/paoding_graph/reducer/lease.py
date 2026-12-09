@@ -102,6 +102,9 @@ def _v_renew(state: State, actor: Actor, pid: str, body: Obj, cfg: Config, ts: i
 
 
 RELEASE_OUTCOMES = ("done", "failed", "nothing", "budget_exhausted")
+# 焚决 21 G1：子任务租约结束时可带的「收场因由」，只用来标环境故障（起不来、流断在半路、被回收）；
+# 真做不出不记（缺省即真做不出），看门狗的 expire_lease 自成 outcome="expired"。谁触发冷却由适配层定，内核只存。
+CAUSE_KINDS = ("launch_fault", "stream_break", "reaped")
 
 
 def _v_release(state: State, actor: Actor, pid: str, body: Obj, cfg: Config, ts: int) -> Ok | Reject:
@@ -119,12 +122,16 @@ def _v_release(state: State, actor: Actor, pid: str, body: Obj, cfg: Config, ts:
         return Reject("schema_error", f"outcome 只取 {RELEASE_OUTCOMES}")
     if tr is not None and (tr not in state["artifacts"] or state["artifacts"][tr]["problem_id"] != pid):
         return Reject("unknown_ref", "transcript_ref 不存在或属于别题")
+    cause = body.opt_string("cause")
+    if cause is not None and cause not in CAUSE_KINDS:
+        return Reject("schema_error", f"cause 只取 {CAUSE_KINDS}")
     suggestions = body.texts("suggestions", None)
     return Ok(
         {
             "lease": l["id"],
             "outcome": outcome,
             **({"transcript_ref": tr} if tr else {}),
+            **({"cause": cause} if cause else {}),
             **({"suggestions": suggestions} if suggestions else {}),
         }
     )
@@ -202,6 +209,8 @@ def _a_end_lease(s: State, ev: Event) -> None:
     }
     if body.get("transcript_ref"):
         ended["transcript_ref"] = body["transcript_ref"]
+    if body.get("cause"):  # 焚决 21 G1：环境故障的收场因由记在租约上，供适配层据以熔断（冷却）
+        ended["cause"] = body["cause"]
     if "issued_ts" in l:  # 做完模型的题：结束时刻同记
         ended["ended_ts"] = ev["ts"]
     s["leases"] = {**s["leases"], l["id"]: ended}

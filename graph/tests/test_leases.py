@@ -122,6 +122,31 @@ def test_plain_intent_done(k):
     assert ("explore", i) not in kinds(k)
 
 
+def test_release_records_an_environmental_cause_and_rejects_an_unknown_one(k):
+    """焚决 21 G1：租约以环境故障结束时，release 带 cause 记在租约上，供适配层据以熔断；cause 只认白名单。"""
+    k.open()
+    boot(k)
+    i = add_intent(k)
+    lid = lease(k, "explore", i)
+    bad = k.submit(SINAN, "p1", "release", {"lease": lid, "outcome": "failed", "cause": "oops"})
+    assert bad == "schema_error" and k.state["leases"][lid]["active"] is True  # 非法 cause 被拒，租约不变
+    ok = k.submit(SINAN, "p1", "release", {"lease": lid, "outcome": "failed", "cause": "stream_break"})
+    assert ok == "ok"
+    ll = k.state["leases"][lid]
+    assert (ll["active"], ll["outcome"], ll["cause"]) == (False, "failed", "stream_break")
+    assert state_hash(replay(k.events, apply, empty_state())) == state_hash(k.state)  # 重放一致
+
+
+def test_release_without_a_cause_leaves_the_lease_without_one(k):
+    """真做不出：release 不带 cause，租约上没有 cause——适配层据此把它与环境故障分开，不冷却。"""
+    k.open()
+    boot(k)
+    i = add_intent(k)
+    lid = lease(k, "explore", i)
+    assert release(k, lid, "failed") == "ok"
+    assert "cause" not in k.state["leases"][lid]
+
+
 def test_idler_cannot_add_intent(k):
     """3.1.5 的 6 与 3.4.5 的 6。"""
     k.open()

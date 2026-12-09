@@ -363,6 +363,7 @@ class Lease(TypedDict):
     transcript_ref: NotRequired[str]
     issued_ts: NotRequired[int]  # 体质修炼 006：带 exec_model 的题上记租约的起止时刻，算墙钟与等人用
     ended_ts: NotRequired[int]
+    cause: NotRequired[str]  # 焚决 21 G1：环境故障收场因由 launch_fault|stream_break|reaped；真做不出不记
 
 
 class Hint(TypedDict):
