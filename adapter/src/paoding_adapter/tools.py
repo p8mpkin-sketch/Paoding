@@ -748,7 +748,11 @@ class ToolHost:
 
     def _auto_view(self) -> tuple[list[ap.Item], Counter[int], set[int]]:
         """把账里的事实折成自动分派要的三样：计划里的各项（主循环自己标了在做的、这次会话里自动交被内核拒过的记
-        mine）、这一轮每项交过几次（没领到租约就过去了的不算）、此刻有子任务在做或等着派的项。"""
+        mine）、这一轮每项交过几次（没领到租约就过去了的不算）、此刻有子任务在做或等着派的项。
+
+        doing 只在标它的那条主循环租约**还在途**时才算「主循环自己做」（G2，设计 21 §6）：标它的会话停住或被收、
+        租约不再在途后，这一项放回可自动交，不让一个已经不在的会话把它永久占着。停住的会话由哮天犬到时收掉租约
+        （融进现有的看门狗，不另加时限钮）。"""
         st = self.reader.state
         p = st["problems"][self.s.pid]
         start = self._round_start()
@@ -758,8 +762,8 @@ class ToolHost:
         items = []
         for r in p.get("plan") or []:
             by = st["leases"].get(str(r.get("lease") or ""))
-            mine = r["state"] == "doing" and by is not None and by["kind"] == "solve" and by.get("target") is None
-            mine = mine or int(r["id"]) in self._refused
+            owned = by is not None and by.get("active") and by["kind"] == "solve" and by.get("target") is None
+            mine = (r["state"] == "doing" and bool(owned)) or int(r["id"]) in self._refused
             items.append(ap.Item(int(r["id"]), str(r["state"]), str(r["title"]), str(r.get("note") or ""), mine))
         return items, tries, busy
 
