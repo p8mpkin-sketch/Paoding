@@ -21,7 +21,6 @@
 
 from __future__ import annotations
 
-import hashlib
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -31,11 +30,6 @@ from .autopilot import Params as AutoParams
 
 VENV = "/workspace/.venv"  # pip 装的落在哪（执行层 taskenv.VENV；它不在执行层的契约里，这里抄一份，测试对齐）
 FAIL_STREAK = 3  # 同一签名连续失败到这么多次提醒换路（与网页过程页 story.ts 的 FAIL_STREAK 同一个数）
-# 原地打转（焚决 20 BJ4，吞 verialabs 求解群的 loop_detect）：同样的命令、同样的结果在最近 LOOP_WINDOW 次执行里出现到
-# LOOP_WARN 次提醒一句、到 LOOP_BREAK 次再说重一点。不论成败：命令与输出都没变，再跑也不会变出新东西
-LOOP_WINDOW = 12
-LOOP_WARN = 3
-LOOP_BREAK = 5
 IDLE_ROUNDS = 3  # 连续这么多次续接都是空转（一上来就停）：续接词换成三选一
 MARKS = (50, 75, 90)  # 余量越过这几条线时在工具返回里说一句
 TIER_WORDS = {
@@ -381,31 +375,6 @@ def failed(tool: str, out: Mapping[str, Any]) -> bool:
 def plan_word(plan_tool: bool) -> str:
     """计划在哪：有 plan 工具的会话说“计划”（进账的那一份，人从进度板上看），没有的照旧是工作区里的文件。"""
     return "计划" if plan_tool else " /workspace/PLAN.md "
-
-
-def loop_signature(tool: str, args: Mapping[str, Any], out: Mapping[str, Any]) -> str | None:
-    """原地打转看的签名（焚决 20 BJ4，吞 verialabs 求解群的 LoopDetector）：exec 跑完了的一次，整条命令（空白归一）连同
-    退出码与输出的摘要。命令与结果都一样才算同一次：改了脚本再跑、输出变了，不算打转。别的工具、转到后台还没结束的
-    不看（主循环等子任务、看计划本来就要一遍遍地调）。"""
-    cmd = args.get("cmd") if tool == "exec" else None
-    if not isinstance(cmd, str) or not cmd.strip() or not isinstance(out.get("exit_code"), int):
-        return None
-    seen = hashlib.sha256(str(out.get("output") or "").encode()).hexdigest()[:16]
-    return f"{' '.join(cmd.split())[:500]}\0{out['exit_code']}\0{seen}"
-
-
-def loop_note(n: int, sub: bool) -> str:
-    """同一条命令、同样的结果在最近 LOOP_WINDOW 次执行里出现到第 n 次时的提醒。"""
-    if n < LOOP_BREAK:
-        return (
-            f"这条命令在你最近 {LOOP_WINDOW} 次执行里已经跑了 {n} 次，结果都一样。"
-            "退一步：换一种做法或换个工具，别再原样跑它。"
-        )
-    out = "写回 stuck，写清已经排除了什么" if sub else "在计划里把这一项标成卡住，先去做别的项"
-    return (
-        f"这条命令在你最近 {LOOP_WINDOW} 次执行里已经跑了 {n} 次，结果都一样，你在原地打转。别再走这条路：换一种"
-        f"完全不同的做法；实在没有别的路，就{out}。"
-    )
 
 
 def fail_note(sig: str, n: int, plan_tool: bool = False) -> str:

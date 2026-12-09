@@ -598,27 +598,6 @@ def test_the_system_does_not_hand_items_near_the_closing_line_and_the_gate_does_
     assert delivered.get("ok") is not False  # 闸也不等：系统不会再交了
 
 
-def test_running_the_same_command_with_the_same_result_again_and_again_is_called_out(rig):
-    g, r = rig
-    same, other = {"tool": EXEC, "input": {"cmd": "echo same"}}, {"tool": EXEC, "input": {"cmd": "ls"}}
-    r.script([same, same, same, other, same, same])
-    out = results(r.run(lease_solve(g)))
-    assert ["loop" in o for o in out[:6]] == [False, False, True, False, False, True]
-    assert out[2]["loop"].startswith("这条命令在你最近 12 次执行里已经跑了 3 次，结果都一样。")
-    assert "你在原地打转" in out[5]["loop"] and "在计划里把这一项标成卡住" in out[5]["loop"]
-
-
-def test_the_loop_signature_counts_a_rerun_only_when_the_output_is_the_same_too():
-    ran = {"exit_code": 0, "output": "$ python solve.py\nwrong\n"}
-    a = sit.loop_signature("exec", {"cmd": "python  solve.py"}, ran)
-    assert a == sit.loop_signature("exec", {"cmd": "python solve.py"}, dict(ran))
-    assert a != sit.loop_signature("exec", {"cmd": "python solve.py"}, {**ran, "output": "$ python solve.py\nflag\n"})
-    assert a != sit.loop_signature("exec", {"cmd": "python solve.py"}, {**ran, "exit_code": 1})
-    assert sit.loop_signature("exec", {"cmd": "sleep 900"}, {"exit_code": None, "job": "j_1"}) is None  # 转后台的
-    assert sit.loop_signature("spawn", {"wait_s": 60}, {"ok": True}) is None
-    assert "写回 stuck" in sit.loop_note(5, sub=True)
-
-
 def test_once_the_session_has_a_spending_rate_each_item_gets_money_for_its_time_box(rig, auto):
     """开起一段时间之后（主循环自己花过钱、看得出速度），自动分派按速度 × 时限给钱，不按预留的份额摊：测试的假上游
     花得很少，每项就是一份的下限（0.05 美元）。"""
