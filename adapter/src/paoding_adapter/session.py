@@ -47,7 +47,7 @@ from . import backend as be
 from . import creds, tunshi
 from .autopilot import Params as AutoParams
 from .mcp import ToolEndpoint
-from .package import MEDIA_TYPE, overlay, render
+from .package import MEDIA_TYPE, render, surface
 from .proxy import EndpointProxy
 from .situation import VENV, Situation, lease_spent, plan_counts, todo_unhanded
 from .telemetry import OFF as NO_TELEMETRY
@@ -352,27 +352,22 @@ class SessionRunner:
         (sdir / "home").mkdir(exist_ok=True)
         # 会话形态（功法 H1 的清单，paoding_fenjue）：带哪些工具、要不要接力、以什么收尾。
         # 独行（开放道，open-lane §3.2）一个会话做到底，交付即结束，接力时拷上一个会话的工作区；三段式写论断、交判官
-        shape = gf.form(role, pid)
         # 做完模型的形态（h1.solo@3 的 continuous）：提示词、原地续接、没有轮数上限。只在任务级环境上用
-        cont = tenv and isinstance(shape.get("continuous"), dict)
-        shape = overlay(shape, cont, sub=sub is not None)
-        tools: tuple[str, ...] = tuple(shape["tools"])
+        cont = tenv and isinstance(gf.form(role, pid).get("continuous"), dict)
+        kb = self.cfg.knowledge
+        grants = self.cfg.grants_runtime
+        shape, tools = surface(
+            gf,
+            role,
+            pid,
+            task_env=tenv,
+            sub=sub is not None,
+            grants=lambda: bool(grants and grants()),
+            kb=lambda: kb is not None and kb.available(pid),
+        )
         if shape["relay"] and not tenv:  # 任务级环境：工作区本来就是这道题的那一个，不拷
             self._relay(pid, lease_id, ws, shape["relay"])
-        face = gf.params("H3", "h3.base")
-        if tenv:  # 后台任务、环境现状、求助：只有任务级环境上的做完模型会话有（h3.base@3）
-            tools = (*tools, *(t for t in face.get("continuous", ()) if t not in tools))
-        if sub is not None:  # 子任务（h3.base@5 的 sub）：不交付、不求助、不再分，多一样写回
-            cut = face.get("sub") or {}
-            tools = tuple(t for t in tools if t not in cut.get("drop", ()))
-            tools += tuple(t for t in cut.get("add", ()) if t not in tools)
         driver: str | None = shape.get("driver")  # 固定流程的驱动程序代替 CLI（方案分析，焚决 13 §3）
-        fixed = bool(shape.get("fixed_tools"))  # 工具面由形态写死：不追加申请工具与资料工具
-        if not fixed and self.cfg.grants_runtime and self.cfg.grants_runtime():  # 运行时扩权开着才给申请工具
-            tools += (face["grant_tool"],)
-        kb = self.cfg.knowledge
-        if not fixed and kb is not None and kb.available(pid):  # 知识选项不是“不用”、范围里有可检索的资料
-            tools += tuple(gf.params("H3", "h3.kb")["tools"])
         boxed = "exec" in tools or bool(shape.get("sandbox"))  # 形态可以要沙箱而不给模型 exec（宿主工具自己用）
         owned = None  # 本会话自己起的执行容器：会话结束即销毁（3.5.5 的 3）
         no_box = ""  # 执行容器起不来的原因（执行层编不了这道题的授权，例如范围里有它连不了的外部主机）

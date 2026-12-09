@@ -24,12 +24,13 @@ from .container import (  # noqa: F401
 from .fakeupstream import FakeUpstream  # noqa: F401
 from .keyring import KeyRing  # noqa: F401
 from .mcp import ToolEndpoint  # noqa: F401
+from .package import role_prompt, sub_brief, surface  # noqa: F401  模型开局看到的固定内容怎么拼：分量账与会话运行器共用
 from .proxy import EndpointProxy, PriceTable, ProxyConfig  # noqa: F401
 from .session import AdapterConfig, SessionRecord, SessionRunner, local_launcher  # noqa: F401
 from .telemetry import FIELDS as TELEMETRY_FIELDS  # noqa: F401
 from .telemetry import STACK as TELEMETRY_STACK  # noqa: F401
 from .telemetry import Telemetry  # noqa: F401
-from .tools import KB_READ_MAX, KB_SEARCH_MAX, KnowledgePort  # noqa: F401
+from .tools import KB_READ_MAX, KB_SEARCH_MAX, KnowledgePort, tool_order, tool_schemas  # noqa: F401
 
 
 class SessionPort(Protocol):

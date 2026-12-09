@@ -11,7 +11,8 @@ import pytest
 from adapter_rig import CFG, graph, lease_bootstrap  # noqa: F401  fixture
 
 from paoding_adapter import backend as be
-from paoding_adapter.package import common_prefix_ratio, render
+from paoding_adapter.package import common_prefix_ratio, render, surface
+from paoding_fenjue.contract import current
 
 GOLDEN = Path(__file__).with_name("golden") / "reason_package.txt"
 R = {"usd_milli": 1000, "wall_s": 600}
@@ -297,3 +298,52 @@ def test_memory_notes_go_into_section_three_only_when_present(graph):  # noqa: F
     assert third.startswith(plain.system.split("# ③ 锦囊\n", 1)[1].split("\n", 1)[0])  # 锦囊索引不变
     assert "直连 8080 走不通" in third and "未在本题复核" in third
     assert "直连 8080 走不通" in shown.package["memory_notes"]
+
+
+# ---------- 形态与工具面（焚决 22 TN1a：会话运行器与分量账共用的纯函数） ----------
+
+
+def test_surface_layers_the_continuous_and_subtask_faces_in_order():
+    gf = current()
+    face = gf.params("H3", "h3.base")
+    shape, plain = surface(gf, "solve")
+    assert plain == tuple(shape["tools"])  # 不是做完模型：只有形态自己列的工具
+
+    _, cont = surface(gf, "solve", task_env=True)
+    assert set(plain) <= set(cont) and set(face["continuous"]) <= set(cont)  # 后台任务、环境现状、求助
+
+    _, sub = surface(gf, "solve", task_env=True, sub=True)
+    cut = face["sub"]
+    assert not set(cut.get("drop", ())) & set(sub)  # 子任务：不交付、不求助、不再分
+    assert set(cut.get("add", ())) <= set(sub)  # 多一样写回
+
+    _, both = surface(gf, "solve", task_env=True, grants=lambda: True, kb=lambda: True)
+    assert both[: len(cont)] == cont  # 申请工具与资料工具接在最后，先申请后资料
+    assert both[len(cont)] == face["grant_tool"]
+    assert both[len(cont) + 1 :] == tuple(gf.params("H3", "h3.kb")["tools"])
+
+
+class _Fixed:
+    """一版只有一个写死工具面的形态的功法（方案分析那种），只给 surface 用到的两样。"""
+
+    def form(self, role, pid=None):
+        return {"tools": ["intake", "deliver"], "fixed_tools": True}
+
+    def params(self, slot, fid=None, pid=None):
+        return {"h3.base": {"grant_tool": "request_access"}, "h3.kb": {"tools": ["kb_search"]}}[fid]
+
+
+def test_surface_does_not_ask_about_grants_or_knowledge_when_the_form_fixes_its_tools():
+    asked: list[str] = []
+
+    def ask(what: str):
+        def f() -> bool:
+            asked.append(what)
+            return True
+
+        return f
+
+    shape, tools = surface(_Fixed(), "solve", grants=ask("grants"), kb=ask("kb"))
+    assert tools == ("intake", "deliver") and asked == []
+    _, tools = surface(current(), "explore", grants=ask("grants"), kb=ask("kb"))  # 不写死的形态两样都问
+    assert asked == ["grants", "kb"] and "request_access" in tools
