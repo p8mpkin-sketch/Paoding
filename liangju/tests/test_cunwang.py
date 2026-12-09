@@ -106,17 +106,19 @@ def test_repo_ledger_passes_against_live_gongfa() -> None:
 
 
 def test_repo_ledger_reads_live_switches() -> None:
-    """账上写的开关真能在此刻的功法里读出值（读不出就是开关写错了）；计划与提交规矩此刻开着。"""
+    """账上写的开关真能在此刻的功法里读出值（读不出就是开关写错了）；汰了的、缺省关着的，此刻都关着。
+    不钉哪一件此刻开着：被量的改动先散火关掉一件、账随后才记，这中间这条测试也得过（第 6 条，减不设门）。"""
     doc = json.loads(cw.LEDGER.read_text(encoding="utf-8"))
     live = cw.active()
     by = {p["id"]: p for p in doc["pieces"]}
     for p in doc["pieces"]:
         if p.get("switch"):
-            assert cw.is_on(p["switch"], live) in (True, False), p["id"]
-    for pid in ("plan", "deadline-line", "submit-rule"):
-        assert cw.is_on(by[pid]["switch"], live) is True, pid
+            on = cw.is_on(p["switch"], live)
+            assert on in (True, False), p["id"]
+            if p["status"] == "retired" or p.get("default") == "off":
+                assert on is False, p["id"]
     assert cw.is_on(by["carry"]["switch"], live) is False  # 在炼档里，没进功法
-    assert "plan" in cw.tool_surface(live)
+    assert ("plan" in cw.tool_surface(live)) is cw.is_on(by["plan"]["switch"], live)  # 开关读的就是工具面
 
 
 def test_ok_ledger_passes() -> None:
