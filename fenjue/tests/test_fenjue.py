@@ -64,10 +64,10 @@ def test_lineage_points_at_real_fires_and_dossiers():
 def test_digest_moves_with_any_byte_of_any_fire(monkeypatch):
     before = gongfa()["digest"]
     assert before == gongfa_digest(gongfa())
-    f = copy.deepcopy(fire("h2.sinan"))
-    f["params"]["order"] = list(reversed(f["params"]["order"]))
-    assert fire_digest(f) != fire_digest(fire("h2.sinan"))
-    monkeypatch.setattr(shapes, "fire", lambda fid: f if fid == "h2.sinan" else fire(fid))
+    f = copy.deepcopy(fire("h1.triad"))  # 功法里生效的、清单在 fires/ 的那一版（散火指回的旧版在存档里，不经 fire）
+    f["organ"]["retire_signal"] += "。"
+    assert fire_digest(f) != fire_digest(fire("h1.triad"))
+    monkeypatch.setattr(shapes, "fire", lambda fid: f if fid == "h1.triad" else fire(fid))
     assert gongfa_digest(gongfa()) != before
 
 

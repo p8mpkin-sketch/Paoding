@@ -8,11 +8,11 @@ import os
 from pathlib import Path
 
 import pytest
-from adapter_rig import CFG, graph, lease_bootstrap  # noqa: F401  fixture
+from adapter_rig import CFG, PRE_CUT, graph, lease_bootstrap  # noqa: F401  fixture
 
 from paoding_adapter import backend as be
 from paoding_adapter.package import common_prefix_ratio, render, surface
-from paoding_fenjue.contract import current
+from paoding_fenjue.contract import at, current
 
 GOLDEN = Path(__file__).with_name("golden") / "reason_package.txt"
 R = {"usd_milli": 1000, "wall_s": 600}
@@ -304,7 +304,12 @@ def test_memory_notes_go_into_section_three_only_when_present(graph):  # noqa: F
 
 
 def test_surface_layers_the_continuous_and_subtask_faces_in_order():
-    gf = current()
+    gf = at(PRE_CUT)  # 子任务散火之前的那一版：做完模型与子任务两层都有（焚决 23 §5）
+    assert gf is not None
+    assert (
+        "sub" not in current().params("H3", "h3.base") and "spawn" not in surface(current(), "solve", task_env=True)[1]
+    )
+    assert current().params("H2", "h2.sinan")["broad_first"]["on"] is False  # 自动分派与先广后深一起散火
     face = gf.params("H3", "h3.base")
     shape, plain = surface(gf, "solve")
     assert plain == tuple(shape["tools"])  # 不是做完模型：只有形态自己列的工具

@@ -1,6 +1,6 @@
 {
  "id": "h1.solo",
- "ver": 8,
+ "ver": 9,
  "slot": "H1",
  "seats": [
   "solve"
@@ -42,19 +42,9 @@
       "insert_after": "- deliver："
      },
      "focus": [],
-     "restate": "做到做完为止：从原话出发把答案找出来，计划用 plan 列出并随做随更新，互相独立的项可以用 spawn 交给子任务，做完用 deliver 交付，附上证据、自检与没验证的部分。",
+     "restate": "做到做完为止：从原话出发把答案找出来，计划用 plan 列出并随做随更新，做完用 deliver 交付，附上证据、自检与没验证的部分。",
      "relay": false,
-     "max_turns": 0,
-     "sub": {
-      "prompt": {
-       "files": [
-        "solve-sub.md"
-       ],
-       "insert_after": "- writeback："
-      },
-      "restate": "子任务：只做主循环交给你的那一项，做到做完为止，做出来了或做不下去都用 writeback 写回（状态、一句话、留档编号）。",
-      "ends_on": "writeback"
-     }
+     "max_turns": 0
     }
    }
   }
@@ -66,11 +56,7 @@
   },
   {
    "name": "adapter/prompts/solve-continuous.md",
-   "sha256": "00192f7b0f7ec72027210f4c760c1694e08800ec4f2cc196f5231bb903edc25e"
-  },
-  {
-   "name": "adapter/prompts/solve-sub.md",
-   "sha256": "785d5f1c36726437b072a9bb2c755f3d2f69d24b546e613258d7c826765b4b33"
+   "sha256": "5fedcb66a237b069275b101b645d7cba2126acf0fe1dcda369c6d194584990cd"
   }
  ],
  "organ": {
