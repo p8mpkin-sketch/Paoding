@@ -19,7 +19,7 @@ from test_solve import lease_solve, open_lane
 
 from paoding_adapter import creds
 from paoding_adapter.tools import MANIFEST_CMD, tool_schemas
-from paoding_executor.contract import TASK_LIMITS, ExecResult, NoSuchJob
+from paoding_executor.contract import TASK_LIMITS, ExecResult, NoSuchJob, ScopeError
 from paoding_fenjue.contract import at, current
 
 EXEC, JOBS, ENV, ASK, DELIVER = (f"mcp__paoding__{t}" for t in ("exec", "jobs", "env", "ask_human", "deliver"))
@@ -341,15 +341,24 @@ def test_a_grant_realigns_the_task_environment_through_ensure(tmp_path, upstream
         rig.close()
 
 
-@pytest.mark.parametrize("fault", [RuntimeError("容器服务没有应答"), OSError("no space left on device")])
-def test_an_environment_that_cannot_come_up_releases_the_session_as_failed(tmp_path, upstream, fault):  # noqa: F811
+@pytest.mark.parametrize(
+    ("fault", "cause"),
+    [
+        (RuntimeError("容器服务没有应答"), "launch_fault"),  # 起不来：环境故障，归队按坏环境冷却
+        (OSError("no space left on device"), "launch_fault"),
+        (ScopeError("范围里有连不了的外部主机"), None),  # 授权编不了：算真卡题，不记因由、归队不冷却
+    ],
+)
+def test_an_environment_that_cannot_come_up_releases_the_session_as_failed(tmp_path, upstream, fault, cause):  # noqa: F811
     g, rig = make(tmp_path, upstream)
     try:
         rig.envs.fail = fault
         rec = rig.run(lease_solve(g))
         assert rec.release["outcome"] == "failed" and rec.release["why"].startswith("执行环境起不来")
         assert rec.tool_calls == 0  # 没起来：司南按故障退避再派
-        assert not g.state["leases"][rec.lease_id]["active"]
+        lease = g.state["leases"][rec.lease_id]
+        assert not lease["active"]
+        assert lease.get("cause") == cause  # 焚决 21 BJ7：起不来记 launch_fault，授权编不了不记
     finally:
         rig.close()
 

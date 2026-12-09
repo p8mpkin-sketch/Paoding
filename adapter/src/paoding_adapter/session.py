@@ -144,6 +144,10 @@ TTL_S = 120
 STALL_GRACE_S = 10  # 停滞中断之后这么久还不退就终止
 STALL_ROUNDS = 3  # 做完模型：连续这么多次停滞（一次请求过了停滞门槛没有任何输出）才按故障结束（17 §4.4）
 OUTCOME = {"found": "done", "nothing": "nothing", "unsolved": "nothing", "failed": "failed"}
+# 环境故障收场因由（焚决 21 BJ7 §4）：释放租约时如实填进 release.body.cause，归队算冷却时据它分「坏环境」与「真卡题」。
+# 取值要落在内核 reducer.lease.CAUSE_KINDS 白名单里；这里只填执行容器/环境起不来这一种，流断在 CLI 子进程内重试、
+# 不透到释放这层，过期租约由哮天犬按 watchdog 处理（不算坏环境），都不在这里填。
+CAUSE_LAUNCH = "launch_fault"
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 
 
@@ -379,8 +383,9 @@ class SessionRunner:
             except Exception as e:  # noqa: BLE001  编不了授权或起不来：按失败释放，司南按故障退避再派（h2.sinan@3）
                 why = f"执行环境起不来：{e if isinstance(e, ScopeError) else launch_fault(e)}"
                 LOG.warning("会话 %s 的%s", lease_id, why)
+                cause = None if isinstance(e, ScopeError) else CAUSE_LAUNCH  # 授权编不了算真卡题，起不来才算坏环境
                 try:
-                    return self._fail(rec, token, pid, lease_id, why)
+                    return self._fail(rec, token, pid, lease_id, why, cause)
                 finally:
                     self.issuer.revoke(token)
         elif boxed and sandbox_id is None and hasattr(self.executor, "launch"):
@@ -400,7 +405,7 @@ class SessionRunner:
                 why = f"执行容器起不来：{launch_fault(e)}"
                 LOG.warning("会话 %s 的%s", lease_id, why)
                 try:
-                    return self._fail(rec, token, pid, lease_id, why)
+                    return self._fail(rec, token, pid, lease_id, why, CAUSE_LAUNCH)
                 finally:
                     self.issuer.revoke(token)
         s = Session(pid, lease_id, role, token, ws, tools, sandbox_id if (boxed or tenv) else None)
@@ -853,13 +858,19 @@ class SessionRunner:
             except KeyError:
                 return {}
 
-    def _fail(self, rec: SessionRecord, token: str, pid: str, lease_id: str, why: str) -> SessionRecord:
-        """按失败释放租约（司南照常按接力上限再派，或转人），把原因写进会话目录的 stderr 文件。"""
+    def _fail(
+        self, rec: SessionRecord, token: str, pid: str, lease_id: str, why: str, cause: str | None = None
+    ) -> SessionRecord:
+        """按失败释放租约（司南照常按接力上限再派，或转人），把原因写进会话目录的 stderr 文件。
+
+        cause 是环境故障收场因由（焚决 21 BJ7，缺省不填）：执行容器/环境起不来时填 CAUSE_LAUNCH，
+        归队算冷却时据它把「坏环境」与「真卡题」分开。真做不出（缺陷、授权编不了）不填。"""
         with stderr_file(self.cfg.root / lease_id / "workspace") as err:
             err.write(f"\n[adapter] {why}\n".encode())
-        out = self.graph.submit(
-            token, pid, f"release:{lease_id}", [{"op": "release", "body": {"lease": lease_id, "outcome": "failed"}}]
-        )
+        body: dict[str, Any] = {"lease": lease_id, "outcome": "failed"}
+        if cause:
+            body["cause"] = cause
+        out = self.graph.submit(token, pid, f"release:{lease_id}", [{"op": "release", "body": body}])
         rec.release = {"outcome": "failed", "ok": out["ok"], "results": out["results"], "why": why}
         rec.status = "failed(error)"
         if rec.tool_calls is None:  # 会话还没起来就失败的：一次工具都没调
