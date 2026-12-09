@@ -30,7 +30,7 @@ import logging
 import secrets
 import threading
 import time
-from collections import Counter, deque
+from collections import Counter
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -262,7 +262,6 @@ class ToolHost:
         self.on_reserve = on_reserve
         self._told: set[str] = set()  # 主循环已经被告知做完了的子任务（体质修炼 011）
         self._refused: set[int] = set()  # 自动分派交不出去（内核拒了）的项：这次会话里不再自动交，闸也不再等它
-        self._recent: deque[str] = deque(maxlen=sit.LOOP_WINDOW)  # 最近几次 exec 的命令与结果（原地打转，焚决 20 BJ4）
         if situation is not None:
             self._used = self._usage()
             self._hints = {str(h["id"]) for h in self._open_hints()}  # 开起时已有的指导在任务包里，不再送一遍
@@ -310,12 +309,6 @@ class ToolHost:
         lines = self._crossed()
         if lines:
             extra["crossed"] = lines
-        loop = sit.loop_signature(name, args if isinstance(args, Mapping) else {}, out)
-        if loop is not None:  # 原地打转（焚决 20 BJ4）：同样的命令与结果在最近几次执行里到第 3、第 5 次各说一句
-            self._recent.append(loop)
-            n = self._recent.count(loop)
-            if n in (sit.LOOP_WARN, sit.LOOP_BREAK):
-                extra["loop"] = sit.loop_note(n, self.s.sub is not None)
         sig = sit.signature(name, args if isinstance(args, Mapping) else {})
         if sit.failed(name, out):
             n = self._fails[sig] = self._fails.get(sig, 0) + 1
