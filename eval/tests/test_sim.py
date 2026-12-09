@@ -1,8 +1,11 @@
-"""离线模拟赛（焚决 20 BJ6）：确定性、三种编排抽同一串运气、钱不超、读数的方向。
+"""离线模拟赛（焚决 20 BJ6、21 BJ7）：确定性、四种编排抽同一串运气、钱不超、读数的方向。
 
 方向只在钱够用的设定（每个题组缺省的花费速度）上断言：在那里，自动分派解出的不少于自己按时换题的单个会话，
 后者多于不换题的串行。钱很紧时（同一份钱只够一个会话跑到收尾线的一半）自动分派不一定胜过单个会话：这是已知的
 短处，写在设计 20 第 5 节，这里核按速度给足比按份额摊薄好，并且在第一道就卡住的题组上仍胜过串行。
+
+环境冷却（BJ7）：没有坏环境窗口的题组上 auto-breaker 与 auto 逐字相同（纯扩展）；带一段长坏环境窗口（env-flaky）
+时，冷却让它不再往坏环境里反复烧钱——坏环境耗时更少、花费不多于 auto，解出的不少于 auto。
 """
 
 from __future__ import annotations
@@ -93,6 +96,37 @@ def test_when_money_is_tight_funding_each_hand_for_its_box_beats_spreading_share
         assert mean(sim.run_auto, s) > mean(sim.run_auto, replace(s, rate_seen=None))
     s = replace(sim.SETUPS["stuck-first"], rate_milli_h=3000)
     assert mean(sim.run_auto, s) > mean(sim.run_serial, s)
+
+
+def test_the_breaker_is_identical_to_auto_without_a_bad_environment_window():
+    """没有坏环境窗口时冷却从不触发：auto-breaker 与 auto 逐字相同（纯扩展，不改原行为）。"""
+    for name, s in sim.SETUPS.items():
+        if s.env_bad_dur_s > 0:
+            continue
+        for k in SEEDS:
+            a, b = sim.run_auto(s, k), sim.run_auto(s, k, breaker=True)
+            assert replace(a, policy="") == replace(b, policy=""), name  # 只有编排名不同
+
+
+def test_env_waste_is_part_of_total_waste_and_only_a_bad_window_produces_it():
+    """环境故障烧掉的会话时长是总的“做不出的”里的一部分；没有坏环境窗口的题组一秒都不算环境故障，有窗口的真烧出来。"""
+    flaky, clean = sim.SETUPS["env-flaky"], sim.SETUPS["mixed"]
+    for k in SEEDS:
+        for fn in (sim.run_serial, sim.run_switch, sim.run_auto, sim.run_auto_breaker):
+            assert fn(flaky, k).env_wasted_s <= fn(flaky, k).wasted_s
+            assert fn(clean, k).env_wasted_s == 0.0
+    assert sum(sim.run_auto(flaky, k).env_wasted_s for k in SEEDS) > 0  # 窗口确实在烧环境故障
+
+
+def test_under_environmental_failures_the_breaker_wastes_less_and_solves_at_least_as_many():
+    """坏环境下（env-flaky）：环境冷却让 auto-breaker 不再往坏环境里反复烧钱——坏环境耗时更少、花费不多于 auto、
+    解出的不少于 auto。方向按种子聚合断言（单个种子可能打平）。"""
+    s = sim.SETUPS["env-flaky"]
+    auto = [sim.run_auto(s, k) for k in SEEDS]
+    brk = [sim.run_auto(s, k, breaker=True) for k in SEEDS]
+    assert sum(x.solved for x in brk) >= sum(x.solved for x in auto)
+    assert sum(x.env_wasted_s for x in brk) < sum(x.env_wasted_s for x in auto)
+    assert sum(x.spent_milli for x in brk) <= sum(x.spent_milli for x in auto)
 
 
 def test_the_command_prints_one_table_per_setup(capsys):

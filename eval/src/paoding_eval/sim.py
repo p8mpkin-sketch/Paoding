@@ -16,13 +16,21 @@
 - 给的时间够，就在开始之后那么多秒做出来；不够，时间用完、什么也没做出来（只留下那份可以被接着用的工夫）。
 - 花钱按会话时长：每个在跑的会话每小时 rate 毫美元（主循环在等子任务时按 idle_share 的比例花）。钱花完，会话停。
 
-三种编排：
+环境故障（焚决 21 BJ7）：题组可以带一段“坏环境”窗口（env_bad_from_s 起、env_bad_dur_s 久）。在窗口里开始的尝试
+不是因为题难做不出，而是环境性失败（起不来、流断、被回收）：照样烧掉给它的那一段时间与钱，什么也做不出，也不留
+可被接着用的工夫。窗口过了，尝试照常。这模的是评测里“卡题占满窗口、大量出站却 0 提交”的样子。
+
+四种编排：
 
 - serial：一个会话按计划次序一道一道做，不按时换题，卡住的那道一直做到收尾线或钱花完（第四轮的做法）。
 - switch：一个会话，自己按时换题：每一轮把剩下的时间按没做出的题数均分给每道一段（夹在 5 到 60 分钟），
   做不出就换下一道，一轮一轮转到收尾线。这是“提示词说得最好时单个会话能做到的”上限。
 - auto：主循环加自动分派与轮转，直接调 `paoding_adapter.contract.autopilot.hands`（与线上同一个函数、同一份参数），
   预留与分得出的钱照内核的记法扣与还；计划只有一项时主循环自己做（与 serial 相同）。
+- auto-breaker：auto 加环境冷却（BJ7）。一项的子任务连续 ENV_STREAK 次因环境故障结束，就按越等越长的窗口冷却它
+  （`min(ENV_COOL_BASE_S × 2^k, ENV_COOL_CAP_S)`），冷却中把它从 `autopilot` 的候选与收口闸里摘掉（传 cooldown）、
+  不再往它上面烧钱；一次成功或有进展清掉冷却。坏环境里主循环就停着等（按 idle_share 花），把钱留到环境恢复。
+  没有坏环境窗口的题组上，它与 auto 逐字相同（冷却从不触发）。
 
 用法：uv run python -m paoding_eval.sim [--seeds 20] [--setup mixed]
 """
@@ -53,6 +61,10 @@ AUTO_LIVE = {  # h2.sinan@5 的 broad_first（测试核它与功法里的一致�
     "deep_cap_s": 3600,
     "max_tries": 6,
 }
+# 环境冷却（BJ7）：一项的子任务连续这么多次因环境故障结束就冷却它；冷却窗口越等越长（翻倍，封顶）
+ENV_STREAK = 2
+ENV_COOL_BASE_S = 600.0
+ENV_COOL_CAP_S = 1800.0
 
 
 @dataclass(frozen=True)
@@ -69,6 +81,12 @@ class Setup:
     carry: float = 0.3  # 之前在这道题上花的工夫，后来的人能用上的比例
     plan_s: float = 300.0  # auto 的主循环读题、列计划要的时间（这一段不交任何子任务；只算在 auto 头上）
     rate_seen: float | None = 1.0  # auto 估的花钱速度是真速度的几倍（线上从做过的会话估）；None：不知道速度
+    env_bad_from_s: float = 0.0  # 坏环境窗口从这一刻起
+    env_bad_dur_s: float = 0.0  # 坏环境窗口持续这么久（0：没有坏环境窗口，此题组照常）
+
+    def env_down(self, t: float) -> bool:
+        """t 这一刻环境坏不坏：在窗口里开始的尝试是环境性失败（起不来、流断、被回收），不是题难。"""
+        return self.env_bad_dur_s > 0 and self.env_bad_from_s <= t < self.env_bad_from_s + self.env_bad_dur_s
 
 
 SETUPS: dict[str, Setup] = {
@@ -82,6 +100,13 @@ SETUPS: dict[str, Setup] = {
     "one-hard": Setup("one-hard", (600.0, 600.0, 3 * H, 600.0, 600.0, 600.0)),
     # 计划只有一项：不拆
     "single": Setup("single", (2 * H,)),
+    # 六道都能做出，但中途有一段长坏环境窗口：量 auto 与 auto-breaker 在环境故障下的差别
+    "env-flaky": Setup(
+        "env-flaky",
+        (600.0, 900.0, 1200.0, 900.0, 1500.0, 1200.0),
+        env_bad_from_s=900.0,
+        env_bad_dur_s=7200.0,
+    ),
 }
 
 
@@ -94,7 +119,8 @@ class Result:
     first_s: float | None = None
     last_s: float | None = None
     end_s: float = 0.0  # 最后一个会话停下的时刻（交付或收尾）
-    wasted_s: float = 0.0  # 花在做不出的题上的会话时长
+    wasted_s: float = 0.0  # 花在做不出的题上的会话时长（含环境故障烧掉的）
+    env_wasted_s: float = 0.0  # 其中因环境故障（起不来、流断、被回收）烧掉的会话时长
     session_s: float = 0.0  # 全部会话时长（主循环按 idle_share 折算）
     spent_milli: int = 0
     hands: int = 0  # 交给子任务的次数（auto）
@@ -157,16 +183,21 @@ def run_serial(s: Setup, seed: int) -> Result:
         left = min(s.window_s - t, _money_s(s, money))
         if left <= 0:
             break
+        env = s.env_down(t)  # 这一道在坏环境窗口里开始：环境性失败，烧掉剩下的时间（不换题）
         need = w.attempt(i)
-        took = left if need is None or need > left else need
-        w.spent[i] += took
+        took = left if env or need is None or need > left else need
         t += took
         money -= took / H * s.rate_milli_h
         r.session_s += took
-        if s.need_s[i] is None:
+        if env:
             r.wasted_s += took
-        if need is not None and need <= took:
-            r.solve(i, t)
+            r.env_wasted_s += took  # 环境故障不留可被接着用的工夫
+        else:
+            w.spent[i] += took
+            if s.need_s[i] is None:
+                r.wasted_s += took
+            if need is not None and need <= took:
+                r.solve(i, t)
     r.end_s, r.spent_milli = t, _cost(s, r.session_s)
     return r
 
@@ -186,17 +217,23 @@ def run_switch(s: Setup, seed: int) -> Result:
             if left < 1:
                 break
             give = min(box, left)
+            env = s.env_down(t)  # 这一段在坏环境窗口里开始：环境性失败，烧掉这一段、不算做出
             need = w.attempt(i)
-            took = need if need is not None and need <= give else give
-            w.spent[i] += took
+            ok = not env and need is not None and need <= give
+            took = need if ok and need is not None else give
             t += took
             money -= took / H * s.rate_milli_h
             r.session_s += took
-            if s.need_s[i] is None:
+            if env:
                 r.wasted_s += took
-            if need is not None and need <= give:
-                w.done.add(i)
-                r.solve(i, t)
+                r.env_wasted_s += took
+            else:
+                w.spent[i] += took
+                if s.need_s[i] is None:
+                    r.wasted_s += took
+                if ok:
+                    w.done.add(i)
+                    r.solve(i, t)
     r.end_s, r.spent_milli = t, _cost(s, r.session_s)
     return r
 
@@ -208,43 +245,69 @@ class _Sub:
     end: float  # 停下的时刻（做出、到时或钱花完，早的那个）
     ok: bool
     allot: int
+    env: bool = False  # 在坏环境窗口里开始：环境性失败（起不来、流断、被回收）
 
 
-def run_auto(s: Setup, seed: int, bf: dict[str, object] | None = None) -> Result:
+def run_auto(s: Setup, seed: int, bf: dict[str, object] | None = None, *, breaker: bool = False) -> Result:
     """主循环 + 自动分派与轮转（`autopilot.hands`）。主循环的预留就是整题的钱；分出去的当场扣，子任务没花完的回来。
-    计划只有一项（不拆）时主循环自己做，与 serial 相同。"""
+    计划只有一项（不拆）时主循环自己做，与 serial 相同。breaker=True 时加环境冷却（BJ7）：一项连续 ENV_STREAK 次
+    因环境故障结束就把它从候选里摘掉（传 cooldown），越等越长地冷却；只剩冷却项时主循环就停着等到最早一项解冻，按
+    idle_share 花钱，把钱留到环境恢复。没有坏环境窗口时冷却从不触发，与 breaker=False 逐字相同。"""
     p = ap.Params.of(bf or AUTO_LIVE)
     assert p is not None
+    name = "auto-breaker" if breaker else "auto"
     n = len(s.need_s)
     if n < ap.FAN_MIN:
-        return replace(run_serial(s, seed), policy="auto")
-    w, r = Work(s, seed), Result("auto")
+        return replace(run_serial(s, seed), policy=name)
+    w, r = Work(s, seed), Result(name)
     t, reserve = s.plan_s, s.budget_milli  # 主循环先自己读题、列计划
     main_spent = s.plan_s / H * s.rate_milli_h
     r.session_s = s.plan_s
     tries: dict[int, int] = {}
     stuck: set[int] = set()
     running: list[_Sub] = []
+    env_streak: dict[int, int] = {}  # 项（0 起）→ 连续环境故障次数（成功或真失败清零）
+    cool_until: dict[int, float] = {}  # 项（0 起）→ 冷却到的时刻
+    cool_rounds: dict[int, int] = {}  # 项（0 起）→ 已冷却过几次（退避指数）
     while True:
+        cooled = {i + 1 for i, until in cool_until.items() if until > t} if breaker else frozenset()
         items = [ap.Item(i + 1, _state(i, w.done, stuck), f"题{i + 1}") for i in range(n)]
         busy = {x.item + 1 for x in running}
         lend = ap.lendable(reserve, int(main_spent))
         rate = None if s.rate_seen is None else s.rate_milli_h / H * s.rate_seen
         handed = ap.hands(
-            items, tries, busy, ttc_s=s.window_s - t, reserve=reserve, spent=int(main_spent), p=p, rate=rate
+            items,
+            tries,
+            busy,
+            ttc_s=s.window_s - t,
+            reserve=reserve,
+            spent=int(main_spent),
+            p=p,
+            rate=rate,
+            cooldown=cooled,
         )
         for h in handed:
             assert h.usd_milli <= ap.lendable(reserve, int(main_spent)) <= lend  # 与内核同一条线
             i = h.item - 1
             reserve -= h.usd_milli
-            tries[h.item] = tries.get(h.item, 0) + 1
+            env = s.env_down(t)  # 在坏环境窗口里开始：环境性失败（不记一次真尝试，tries 不加）
+            if not env:
+                tries[h.item] = tries.get(h.item, 0) + 1
             need = w.attempt(i)
             stop = min(float(h.wall_s), _money_s(s, h.usd_milli), s.window_s - t)
-            ok = need is not None and need <= stop
-            running.append(_Sub(i, t, t + (need if ok and need is not None else stop), ok, h.usd_milli))
+            ok = not env and need is not None and need <= stop
+            running.append(_Sub(i, t, t + (need if ok and need is not None else stop), ok, h.usd_milli, env))
             r.hands += 1
         if not running:
-            break  # 系统不再交、也没有在跑的：主循环交付（计划闸放行）
+            if breaker and cooled:  # 没有在跑的、只剩冷却项：等到最早一项解冻再派（把钱留到环境恢复）
+                room = s.budget_milli - _cost(s, r.session_s)  # 还能 idle 花的钱（≤0 时下面给 0 秒）
+                nxt = min(min(u for u in cool_until.values() if u > t), s.window_s, t + _money_s(s, room, s.idle_share))
+                if nxt > t:  # 还有钱、也还没到收尾线：空等到最早一项解冻（否则 nxt==t，落到下面收口，不空转）
+                    main_spent += (nxt - t) / H * s.rate_milli_h * s.idle_share
+                    r.session_s += (nxt - t) * s.idle_share
+                    t = nxt
+                    continue
+            break  # 系统不再交、也没有在跑的（或没钱再等冷却项）：主循环交付（计划闸放行）
         sub = min(running, key=lambda x: x.end)
         running.remove(sub)
         main_spent += (sub.end - t) / H * s.rate_milli_h * s.idle_share  # 主循环等着的这一段
@@ -254,25 +317,50 @@ def run_auto(s: Setup, seed: int, bf: dict[str, object] | None = None) -> Result
         used = _cost(s, took)
         reserve += max(0, sub.allot - used)  # 没花完的回到主循环的预留（分给它的就是它花的上限）
         r.session_s += took
-        w.spent[sub.item] += took
-        if s.need_s[sub.item] is None:
+        if not sub.env:
+            w.spent[sub.item] += took  # 环境故障不留可被接着用的工夫
+        if sub.env:
+            r.wasted_s += took
+            r.env_wasted_s += took
+        elif s.need_s[sub.item] is None:
             r.wasted_s += took
         if sub.ok:
             w.done.add(sub.item)
             stuck.discard(sub.item)
+            env_streak.pop(sub.item, None)
+            cool_until.pop(sub.item, None)
+            cool_rounds.pop(sub.item, None)
             r.solve(sub.item, t)
         else:
             stuck.add(sub.item)
+            if sub.env:
+                env_streak[sub.item] = env_streak.get(sub.item, 0) + 1
+                if breaker and env_streak[sub.item] >= ENV_STREAK:  # 连够次数：冷却它，窗口越等越长
+                    k = cool_rounds.get(sub.item, 0)
+                    cool_until[sub.item] = t + min(ENV_COOL_BASE_S * 2**k, ENV_COOL_CAP_S)
+                    cool_rounds[sub.item] = k + 1
+            else:
+                env_streak.pop(sub.item, None)  # 真失败（非环境）：连击清零
     r.end_s = t
     r.spent_milli = _cost(s, r.session_s)
     return r
+
+
+def run_auto_breaker(s: Setup, seed: int) -> Result:
+    """auto 加环境冷却（BJ7）。"""
+    return run_auto(s, seed, breaker=True)
 
 
 def _state(i: int, done: set[int], stuck: set[int]) -> str:
     return "done" if i in done else "stuck" if i in stuck else "todo"
 
 
-POLICIES: dict[str, Callable[[Setup, int], Result]] = {"serial": run_serial, "switch": run_switch, "auto": run_auto}
+POLICIES: dict[str, Callable[[Setup, int], Result]] = {
+    "serial": run_serial,
+    "switch": run_switch,
+    "auto": run_auto,
+    "auto-breaker": run_auto_breaker,
+}
 
 
 def table(s: Setup, seeds: Sequence[int]) -> dict[str, dict[str, float]]:
@@ -286,6 +374,7 @@ def table(s: Setup, seeds: Sequence[int]) -> dict[str, dict[str, float]]:
             "first_min": statistics.fmean(firsts) / 60 if firsts else float("nan"),
             "end_min": statistics.fmean(x.end_s for x in rs) / 60,
             "wasted_share": statistics.fmean(x.wasted_s / x.session_s if x.session_s else 0.0 for x in rs),
+            "env_share": statistics.fmean(x.env_wasted_s / x.session_s if x.session_s else 0.0 for x in rs),
             "spent_milli": statistics.fmean(x.spent_milli for x in rs),
         }
     return out
@@ -296,17 +385,17 @@ def render(s: Setup, rows: dict[str, dict[str, float]], seeds: int) -> str:
         f"题组 {s.name}：{len(s.need_s)} 道，收尾线 {s.window_s / 60:.0f} 分钟，钱 {s.budget_milli} 毫美元，"
         f"每个会话每小时 {s.rate_milli_h} 毫美元，种子 {seeds} 个"
     )
-    lines = [head, "编排     解出   首解(分)  停下(分)  耗在做不出的  花费(毫美元)"]
+    lines = [head, "编排          解出   首解(分)  停下(分)  耗在做不出的  其中坏环境  花费(毫美元)"]
     for name, x in rows.items():
         lines.append(
-            f"{name:<8} {x['solved']:>5.2f}  {x['first_min']:>8.1f}  {x['end_min']:>8.1f}  "
-            f"{x['wasted_share']:>11.0%}  {x['spent_milli']:>11.0f}"
+            f"{name:<12} {x['solved']:>5.2f}  {x['first_min']:>8.1f}  {x['end_min']:>8.1f}  "
+            f"{x['wasted_share']:>11.0%}  {x['env_share']:>9.0%}  {x['spent_milli']:>11.0f}"
         )
     return "\n".join(lines)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    a = argparse.ArgumentParser(prog="paoding_eval.sim", description="离线模拟赛：三种编排在合成题组上的对比")
+    a = argparse.ArgumentParser(prog="paoding_eval.sim", description="离线模拟赛：四种编排在合成题组上的对比")
     a.add_argument("--seeds", type=int, default=20)
     a.add_argument("--setup", choices=sorted(SETUPS), action="append", help="缺省全部")
     a.add_argument("--rate", type=int, help="每个会话每小时花多少毫美元（缺省按题组）；越大钱越紧")
