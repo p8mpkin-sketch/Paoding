@@ -706,3 +706,21 @@ def test_cooldown_backoff_is_capped_and_is_per_item():
     assert _cooled_items(streak, now=last + 1_800_000) == set()
     mixed = [(1000, 1, "failed", ENV), (2000, 1, "failed", ENV), (1500, 2, "failed", ENV)]
     assert _cooled_items(mixed, now=3000) == {1}  # 项 2 只一次环境故障：不冷却
+
+
+# ---------- G2：标 doing 的主循环会话结束后，这一项放回可自动交（设计 21 §6） ----------
+
+
+def test_a_doing_item_whose_marking_session_ended_is_reclaimed_for_dispatch(rig, auto):
+    """主循环把两项标 doing 后会话就结束了（租约不再在途）：下一个主循环不被这已不在的会话永久占着——doing 只在
+    标它的租约在途时才算「主循环自己做」，否则放回可自动交（G2）。会话还在途时标的 doing 仍归自己（上面那条测试）。"""
+    g, r = rig
+    both_doing = [{"title": "子题甲", "state": "doing"}, {"title": "子题乙", "state": "doing"}]
+    s1 = lease_solve(g)
+    r.script([{"tool": PLAN, "input": {"items": both_doing}}])
+    (planned,) = results(r.run(s1))
+    assert "auto" not in planned and spawns(g.state, "p1") == []  # 两项都 doing、本会话在途：一个都不交
+    assert not g.state["leases"][s1]["active"]  # 第 1 个主循环会话已结束，租约不再在途
+    r.script([{"tool": EXEC, "input": {"cmd": "echo go"}}])
+    (out2,) = results(r.run(lease_solve(g, key="s2")))
+    assert [h["item"] for h in out2["auto"]["handed"]] == [1, 2]  # 标它们的会话已不在：放回、交出去
