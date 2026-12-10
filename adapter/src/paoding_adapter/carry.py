@@ -648,12 +648,16 @@ def project(
         else:
             where = "上一窗最后一笔把一个事项记成了做完或放下，接下来做还没做完的。"
         older = len(over) - OVERVIEW_MAX
+        # 别的没做完的事项，它排除过的路、下一步、疑问不在这个窗口里（只带了事实）：回去之前先读它的笔记
+        back = any(x["state"] == "doing" and x["item"] != cur for x in items)
         pk.fixed(
             "items",
             "## 事项\n"
             + (f"（更早的 {older} 项没列：show list=notes）\n" if older > 0 else "")
             + "\n".join(over[-OVERVIEW_MAX:])
-            + f"\n{where}做完的不要重做，交过的不要重交。\n",
+            + f"\n{where}做完的不要重做，交过的不要重交。"
+            + ("回到别的事项之前，先 show list=notes item=事项名 看它排除过什么、下一步是什么。" if back else "")
+            + "\n",
         )
     pk.rows(
         "constraints",

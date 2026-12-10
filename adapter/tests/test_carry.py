@@ -595,6 +595,14 @@ def test_what_a_projection_carries_depends_on_why_the_window_changed():
     carried, text = _project("hard", 3, closing, [*rows, {**_rows()[0], "id": "a_12"}])
     assert "最后一笔笔记之后又跑了 1 次命令（见下面最近的操作），还没记是哪个事项。" in text
     assert carried["shown"]["pairs"] == 1  # 还在接着做：带原文
+    # 别的事项还没做完（搁着没收束）：它排除过的路不在这个窗口里，提醒回去之前先读它的笔记；没有这样的事项就不说
+    back = "回到别的事项之前，先 show list=notes item=事项名 看它排除过什么、下一步是什么。"
+    aside = [*NOTES, {"id": "a_11", "item": "提权", "next": ["找 suid"]}]
+    assert (
+        back in _project("soft", 2, aside, rows)[1]
+        and "- [在做] 登录：下一步：读 /login 的表单\n" in _project("soft", 2, aside, rows)[1]
+    )
+    assert back not in _project("soft", 2)[1] and back not in _project("topic", 3, closing, rows)[1]
 
 
 def test_the_projection_stays_inside_the_landing_budget_and_says_what_it_left_out():
