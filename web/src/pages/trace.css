@@ -435,6 +435,15 @@
 .st-ev-body { min-width: 0; overflow-wrap: anywhere; }
 .st-ev-l .st-tm { margin-left: auto; float: none; }
 .st-ev.warn .st-ev-l { color: var(--zhu-ink); }
+/* 上下文接续：一道分界，上面画一条虚线；后面的短说明比正文淡一档 */
+.st-ev[data-kind="carry"] { margin-top: 18px; padding-top: 10px; border-top: 1px dashed var(--rule-2); }
+.st-ev[data-kind="carry"] .st-ev-l { align-items: baseline; color: var(--ink-2); }
+.st-ev[data-kind="carry"] .st-ev-l > svg { align-self: center; }
+.memo-brief { color: var(--ink-3); }
+/* 进度笔记：跟在动作行下面，一笔一行，不用展开就看得到 */
+.st-notes { list-style: none; margin: 4px 0 2px; padding: 0; }
+.st-note { display: flex; align-items: baseline; gap: 8px; min-height: 24px; font-size: var(--fs-sm); color: var(--ink-2); }
+.st-note > svg { flex: none; align-self: center; width: 14px; height: 14px; color: var(--ink-3); }
 /* 章节标题：会话起止、交付、判定 */
 .st-ch { margin: 28px 0 0; padding: 0 8px 0 14px; }
 .st-ch:first-child { margin-top: 4px; }

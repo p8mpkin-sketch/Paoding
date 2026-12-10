@@ -9,8 +9,10 @@ import type { ArtifactView, Delivery, GroundBrief, Review } from "../api/types";
 import { useServices } from "../app/context";
 import { Boundary } from "./Boundary";
 import { btnClass } from "../kit";
+import { isMemo, memoWord } from "../model/memo";
 import type { ViewModel } from "../model/viewmodel";
 import { CopyButton, Prose } from "./Prose";
+import { MemoCard } from "./Memo";
 import { ArtifactCard, Plain, Text } from "./registers";
 import { ResultReport } from "./ResultReport";
 
@@ -60,7 +62,7 @@ export function ArtifactPreview({ id, seq }: { id: string; seq: number }) {
   if (!a) return <p className="t2">{err ? <>取不到登记记录：<Plain text={err} /></> : "读取中…"}</p>;
   return (
     <>
-      {a.class === "knowledge" ? <KnowledgeCard a={a} /> : <ArtifactCard a={a} />}
+      {a.class === "knowledge" ? <KnowledgeCard a={a} /> : isMemo(a) ? <MemoCard a={a} /> : <ArtifactCard a={a} />}
       <p className="t2" data-file-trust>{a.class === "exec" || a.class === "judge" ? "由执行层登记，模型改不了它，可以作依据。" : a.class === "authored" ? "会话写的，不能作依据。" : a.class === "input" ? "你给的材料。" : "引用的资料：按“人”的语域排，不是执行证据。"}</p>
     </>
   );
@@ -83,11 +85,11 @@ export function EvidenceDrawer({ id, seq, onClose }: { id: string | null; seq: n
         <Dialog.Overlay className="k-overlay" />
         <Dialog.Content className="tk-drawer" data-evidence={id ?? ""} aria-describedby={undefined}>
           <header>
-            <Dialog.Title className="tk-drawer-h">{a?.class === "exec" ? "执行记录" : a?.class === "knowledge" ? "引用的资料" : "登记的内容"}<span className="tk-ref on">{id}</span></Dialog.Title>
+            <Dialog.Title className="tk-drawer-h">{a?.class === "exec" ? "执行记录" : a?.class === "knowledge" ? "引用的资料" : (a && isMemo(a) && memoWord(a.media_type)) || "登记的内容"}<span className="tk-ref on">{id}</span></Dialog.Title>
             <Dialog.Close className={btnClass("bare", "sm")} aria-label="关闭"><X aria-hidden="true" /></Dialog.Close>
           </header>
           <div className="tk-drawer-b">
-            {a?.class === "knowledge" ? <KnowledgeCard a={a} /> : a ? <ArtifactCard a={a} /> : <p className="t2">{err ? <>取不到登记记录：<Plain text={err} /></> : "读取中…"}</p>}
+            {a?.class === "knowledge" ? <KnowledgeCard a={a} /> : a && isMemo(a) ? <MemoCard a={a} /> : a ? <ArtifactCard a={a} /> : <p className="t2">{err ? <>取不到登记记录：<Plain text={err} /></> : "读取中…"}</p>}
             {a?.class === "exec" && <p className="t2">这条记录由执行层自动登记，模型改不了它。</p>}
           </div>
         </Dialog.Content>

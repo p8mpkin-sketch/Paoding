@@ -69,7 +69,7 @@ function DetailRow({ x }: { x: Entry }) {
   const { Icon } = kindOf(x);
   // 命令只写命令本身（开头就是程序名）；别的工具写工具名与它的要点；文件写登记号
   const exec = isExec(x);
-  const name = x.kind === "file" ? "文件" : exec ? "" : (x.tool ?? "工具");
+  const name = x.kind === "file" ? labelOf(x).label : exec ? "" : (x.tool ?? "工具");
   const text = exec ? headline(commandOf(x) ?? "", false, 80) : labelOf(x).sub;
   const st = x.state === "now" ? "在做" : x.state === "bad" ? "出错" : x.state === "gone" ? "没等到结果" : "";
   return (

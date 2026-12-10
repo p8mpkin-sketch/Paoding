@@ -106,7 +106,8 @@ export function HashBadge({ hash }: { hash: string }) {
   );
 }
 
-function BlobText({ hash, size, label, truncated = false }: { hash: string; size: number; label: string; truncated?: boolean }) {
+/** 登记内容的正文：点了才取。 */
+export function BlobText({ hash, size, label, truncated = false }: { hash: string; size: number; label: string; truncated?: boolean }) {
   const { api } = useServices();
   const [text, setText] = useState<string | null>(null);
   const [err, setErr] = useState(false);

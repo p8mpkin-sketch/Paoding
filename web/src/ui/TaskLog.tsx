@@ -4,8 +4,10 @@ import { useEffect, useState } from "react";
 import type { Event } from "../api/types";
 import { useServices } from "../app/context";
 import { btnClass } from "../kit";
+import { memoLine, memoOf, memoWord } from "../model/memo";
 import { isSubTarget, planEventLine, spawnEventLine, timeBoxWord } from "../model/plan";
 import { usd } from "../model/text";
+import { MemoBrief } from "./Memo";
 import { Plain, Text } from "./registers";
 import { LEASE_WORD } from "./Sessions";
 import { ArtifactPreview, EvidenceDrawer } from "./TaskResult";
@@ -60,6 +62,8 @@ export function stepOf(e: Event): Omit<Step, "seq" | "ts"> | null {
       if (b.class === "judge") return { k: "判定", body: <>判定器跑完，留了输出</>, art: id };
       if (b.class === "input") return { k: "材料", body: <>登记了一份材料（{Number(b.size ?? 0)} 字节）</>, art: id, tone: "you" };
       if (b.class === "knowledge") return { k: "查资料", body: <>读了一段你给的资料：<Plain text={str((b.knowledge as B | undefined)?.locator)} /></>, art: id };
+      const m = memoOf(e);
+      if (m) return { k: m.kind === "note" ? "笔记" : "接续", body: <>{memoLine(m)}<MemoBrief m={m} /></>, art: id };
       return { k: "写", body: <>写了一份 <Plain text={str(b.media_type)} />（{Number(b.size ?? 0)} 字节）</>, art: id };
     }
     case "add_fact": return { k: "得出", body: <Text t={tagged("title", str(b.title))} block={false} /> };
@@ -128,7 +132,7 @@ export function TaskFiles({ pid, seq }: { pid: string; seq: number }) {
     const b = e.body as B;
     const exec = b.exec as { command?: string; exit_code?: number | null } | undefined;
     const producer = b.producer as { actor?: string; session?: string } | undefined;
-    const sub = exec?.command ?? (b.class === "knowledge" ? str((b.knowledge as B | undefined)?.locator) : str(b.media_type));
+    const sub = exec?.command ?? (b.class === "knowledge" ? str((b.knowledge as B | undefined)?.locator) : (b.class === "authored" && memoWord(str(b.media_type))) || str(b.media_type));
     return { id: `a_${e.seq}`, e, cls: str(b.class), size: Number(b.size ?? 0), sub, exit: exec?.exit_code ?? null, session: producer?.session ?? "", actor: producer?.actor ?? e.actor.kind, hash: str(b.hash) };
   });
   if (arts.length === 0) return <p className="t2">还没有登记任何文件。</p>;

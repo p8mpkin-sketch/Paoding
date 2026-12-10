@@ -3,9 +3,10 @@
 // 会话起止、交付、判定是章节标题，会话结束处给几条要点。段落怎么分、标记怎么数都在 model/story.ts（纯函数）；
 // 这里不写任何数据里没有的话。完整的逐条记录在“结构 → 执行轨迹”（ui/TaskTrace.tsx）。
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Brain, ChevronRight, CornerDownLeft, FileText, Flag, ListTree, Terminal, TriangleAlert, User, Wrench } from "lucide-react";
+import { Brain, ChevronRight, CornerDownLeft, FileText, Flag, ListTree, NotebookPen, RefreshCw, Terminal, TriangleAlert, User, Wrench } from "lucide-react";
 import type { ActEnd, ActThink, ActTurn } from "../api/activity-types";
 import { headline, sigParts, unitsOf } from "../model/groups";
+import { memoOf } from "../model/memo";
 import { isSubTarget } from "../model/plan";
 import type { Mark, Para, Point } from "../model/story";
 import { paraMatches, progressOf, storyOf, sumWord, summarize, troubleOf } from "../model/story";
@@ -14,6 +15,7 @@ import { commandOf, dur, isExec, STOP_WORD, tok } from "../model/trace";
 import { btnClass, Kbd } from "../kit";
 import { usd } from "../model/text";
 import type { ViewModel } from "../model/viewmodel";
+import { MemoBrief } from "./Memo";
 import { Plain } from "./registers";
 import { stepOf } from "./TaskLog";
 import { EvidenceDrawer } from "./TaskResult";
@@ -92,6 +94,11 @@ function ActRow({ x, c, hit }: { x: Entry; c: Ctx; hit: boolean }) {
   );
 }
 
+/** 这一条是不是进度笔记（会话登记的文件里单列出来的一种，焚决 24）。 */
+const noteOf = (x: Entry) => { const m = x.ev ? memoOf(x.ev) : null; return m?.kind === "note" ? m : null; };
+/** 一段里除进度笔记之外、跟着动作登记的文件数。 */
+const filesOf = (p: Para) => p.extras.filter((x) => !noteOf(x)).length;
+
 /** 一段的动作清单：连续同类按 #183 的规则并成一行带计数（搜索时不合并）。 */
 function Acts({ p, c, merge, q, runOpen, toggleRun }: { p: Para; c: Ctx; merge: boolean; q: string; runOpen: Set<string>; toggleRun: (k: string) => void }) {
   const needle = q.trim().toLowerCase();
@@ -119,6 +126,7 @@ function Acts({ p, c, merge, q, runOpen, toggleRun }: { p: Para; c: Ctx; merge: 
     );
   }
   for (const x of p.extras) {
+    if (noteOf(x)) continue; // 进度笔记在动作行下面单列，一直看得到
     const s = x.ev ? stepOf(x.ev) : null;
     rows.push(
       <li key={x.key} className="st-act st-extra" data-extra={x.key}>
@@ -228,7 +236,7 @@ export function TaskStory({ data, vm, seq, live, replay = false, focus, actions,
     target?.scrollIntoView?.({ block: "nearest" });
   }, [sel, follow, live, navKeys]);
 
-  const isOpen = (p: Para) => (p.calls.length + p.extras.length > 0) && ((searching && hits.has(p.key)) || allOpen !== flipped.has(p.key));
+  const isOpen = (p: Para) => (p.calls.length + filesOf(p) > 0) && ((searching && hits.has(p.key)) || allOpen !== flipped.has(p.key));
 
   // 键盘：j / k 在段落间走，Enter 展开或收起动作清单，Esc 逐层收起（原始输出 → 动作清单 → 搜索），/ 搜索，f 切跟随
   useEffect(() => {
@@ -303,7 +311,7 @@ export function TaskStory({ data, vm, seq, live, replay = false, focus, actions,
     const req = x.ev?.kind === "request_scope" ? `r_${x.ev.seq}` : null;
     const need = !!req && pendingScope.has(req);
     const warn = x.kind === "alert" || need || (x.kind === "end" && !(x.item as ActEnd).ok);
-    const Icon = x.kind === "end" ? CornerDownLeft : warn ? TriangleAlert : Flag;
+    const Icon = x.kind === "end" ? CornerDownLeft : warn ? TriangleAlert : x.kind === "carry" ? RefreshCw : Flag;
     return (
       <li key={p.key} className={`st-p st-ev${warn ? " warn" : ""}${sel === p.key ? " sel" : ""}${searching ? (hits.has(p.key) ? " hit" : " dim") : ""}`} data-para={p.key} data-para-type="event" data-kind={x.kind} data-selected={sel === p.key} onClick={() => pick(p.key)}>
         <div className="st-ev-l">
@@ -322,7 +330,9 @@ export function TaskStory({ data, vm, seq, live, replay = false, focus, actions,
     const tr = troubleOf(p);
     const acts = summarize(p.calls);
     const hs = p.human?.ev ? stepOf(p.human.ev) : null;
-    const hasActs = p.calls.length + p.extras.length > 0;
+    const notes = p.extras.flatMap((x) => { const m = noteOf(x); return m ? [{ x, m }] : []; });
+    const files = p.extras.length - notes.length;
+    const hasActs = p.calls.length + files > 0;
     const thinks = p.heads.filter((x) => x.kind === "think").length;
     const turns = p.heads.length - thinks;
     const headsShown = headsOpen.has(p.key);
@@ -349,7 +359,7 @@ export function TaskStory({ data, vm, seq, live, replay = false, focus, actions,
             {hasActs ? (
               <button type="button" className="st-sum" aria-expanded={open} data-action="para-toggle" onClick={(e) => { e.stopPropagation(); pick(p.key); toggle(p.key); }}>
                 {tr.now.length > 0 ? <span className="st-dot" aria-hidden="true" /> : <ListTree aria-hidden="true" />}
-                <span data-sum>{acts.map(sumWord).join(" · ") || `登记了 ${p.extras.length} 份文件`}</span>
+                <span data-sum>{acts.map(sumWord).join(" · ") || `登记了 ${files} 份文件`}</span>
                 {tr.now.length > 0 && <span className="st-live" data-flag="now">有 1 条在进行</span>}
               </button>
             ) : <span className="st-sum static"><Brain aria-hidden="true" /><span data-sum>{p.says.length === 0 && !p.human ? "没有动作，也没有说明" : "没有动作"}</span></span>}
@@ -380,6 +390,17 @@ export function TaskStory({ data, vm, seq, live, replay = false, focus, actions,
               </button></li>) : null; })}
           </ol>
         ))}
+        {notes.length > 0 && (
+          <ul className="st-notes" data-notes={p.key}>
+            {notes.map(({ x, m }) => (
+              <li key={x.key} className="st-note" data-note={x.key}>
+                <NotebookPen aria-hidden="true" />
+                <span className="st-ev-body">进度笔记<MemoBrief m={m} /></span>
+                <button type="button" className="k-link k-mono" data-ref={m.id} onClick={(e) => { e.stopPropagation(); setEv(m.id); }}>{m.id}</button>
+              </li>
+            ))}
+          </ul>
+        )}
         {headsShown && <Heads p={p} />}
         {open && <Acts p={p} c={c} merge={!searching} q={q} runOpen={runOpen} toggleRun={toggleRun} />}
       </li>

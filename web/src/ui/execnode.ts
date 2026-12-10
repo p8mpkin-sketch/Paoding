@@ -3,6 +3,7 @@ import type { LucideIcon } from "lucide-react";
 import type { ActSay, ActThink, ActTurn } from "../api/activity-types";
 import type { XNode } from "../model/execgraph";
 import { headline, programOf, sigParts } from "../model/groups";
+import { memoLine, memoOf } from "../model/memo";
 import { summarize, type ActSum } from "../model/story";
 import { commandOf, entryAtom, FLAG_WORD, isExec, STOP_WORD, tok } from "../model/trace";
 import { usd } from "../model/text";
@@ -32,7 +33,9 @@ export function nodeText(n: XNode): { Icon: LucideIcon; kind: string; name: stri
   if (entryAtom(first).role === "loose") {
     const { Icon, word } = kindOf(first);
     const l = labelOf(first);
-    return { Icon, kind: word, name: "", brief: first.item || !first.ev ? l.sub : headline(first.text.replace(/^\S+\s/, ""), false, 120), count: 0 };
+    // 进度笔记与上下文接续：写那一句平常的话，不写登记事件体里的哈希
+    const memo = first.ev ? memoOf(first.ev) : null;
+    return { Icon, kind: word, name: "", brief: memo ? memoLine(memo) : first.item || !first.ev ? l.sub : headline(first.text.replace(/^\S+\s/, ""), false, 120), count: 0 };
   }
   const say = n.entries.find((x) => x.kind === "say");
   if (say) { const { Icon, word } = kindOf(say); return { Icon, kind: word, name: "", brief: headline((say.item as ActSay).text, true, 120), count: 0 }; }

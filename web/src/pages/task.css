@@ -270,6 +270,19 @@ span.tk-vstat { cursor: default; }
 .tk-drawer header { display: flex; align-items: center; justify-content: space-between; padding: 12px 16px; border-bottom: 1px solid var(--rule); }
 .tk-drawer-h { display: flex; align-items: center; gap: 8px; margin: 0; font-size: var(--fs-md); }
 .tk-drawer-b { padding: 16px; overflow: auto; display: grid; gap: 12px; align-content: start; }
+/* 进度笔记与上下文接续的卡片：各栏一行标题、下面逐条 */
+.memo { display: grid; gap: 10px; }
+.memo p { margin: 0; }
+.memo > .reg-label, .memo > button { justify-self: start; }
+.memo-h { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; font-size: var(--fs-md); }
+.memo-rows { display: grid; gap: 10px; margin: 0; }
+.memo-row dt { font-size: var(--fs-xs); font-weight: 600; color: var(--ink-3); }
+.memo-row[data-tone="warn"] dt { color: var(--zhu-ink); }
+.memo-row dd { margin: 2px 0 0; min-width: 0; overflow-wrap: anywhere; }
+.memo-row ul { list-style: disc; margin: 0; padding-left: 18px; display: grid; gap: 2px; }
+.memo-refs { margin-left: 8px; font-size: var(--fs-xs); color: var(--ink-3); }
+.memo-raw summary { cursor: pointer; font-size: var(--fs-xs); color: var(--ink-2); }
+.memo-foot { font-size: var(--fs-xs); }
 .tk-four { display: grid; gap: 6px; border: 1px solid var(--rule); border-radius: var(--r); padding: 8px 12px; margin: 8px 0; font-size: var(--fs-sm); }
 
 /* 右栏 */
