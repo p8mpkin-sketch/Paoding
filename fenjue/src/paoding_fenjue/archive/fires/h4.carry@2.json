@@ -1,0 +1,43 @@
+{
+ "id": "h4.carry",
+ "ver": 2,
+ "slot": "H4",
+ "ports": [
+  "M1:register_artifact",
+  "M4"
+ ],
+ "params": {
+  "on": false,
+  "floor_tokens": 24000,
+  "soft_tokens": 64000,
+  "hard_tokens": 96000,
+  "window_pct": 75,
+  "headroom_tokens": 32768,
+  "use_compact_at": true,
+  "landing_chars": 32000,
+  "activity_tail": 30,
+  "recent_pairs": 3,
+  "pair_chars": 2000,
+  "facts_per_item": 12,
+  "ask_fresh_calls": 8,
+  "ask_calls": 3,
+  "min_gap_calls": 5,
+  "anchored": true,
+  "cli_margin_pct": 10,
+  "nudge": "上下文不短了。用 checkpoint 记一笔：现在在做哪个事项、新确认的事实（各带留档编号）、排除的路、下一步。记完系统换一个新窗口接着做，记下的都带得过去。",
+  "ask": "上下文到线了，系统要换一个新窗口。先用 checkpoint 补一笔：上一笔之后新确认的事实（各带留档编号）、排除的路、下一步。只记这一笔，不要调用别的工具。",
+  "resume": "现状在上面，接着做。"
+ },
+ "assets": [],
+ "organ": {
+  "class": "感知官",
+  "enable_when": "做完模型的求解会话，参数 on 为 true（缺省关）",
+  "control_arm": "on 为 false：CLI 自己压缩",
+  "retire_signal": "同题同上限的长场实战里，开着的那条臂解出数不高于关着的，且已解题重交、命令行自压缩、换窗后的重复劳动都不比关着的少（焚决 24 第 7 节的判法）"
+ },
+ "lineage": {
+  "dossier": "004",
+  "from": []
+ },
+ "switch": "fires.H4"
+}
