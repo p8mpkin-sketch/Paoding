@@ -12,12 +12,18 @@
 - **逐会话**：运行流水的 session 起止两行，加上这个租约的模型请求（turn）、工具调用（tool）、出站（net）。
 - **上下文（分量账的动态半边，焚决 22 第 4 节）**：每个会话成功的模型请求里，头一次与最后一次的输入量（没缓存的、
   读缓存的、写缓存的三段相加）、尾段（最后 TAIL 次）平均每次的输入量、耗时与首字节、读缓存占输入的千分比；
-  压缩接续（h4.carry，session 行 event=carry）接续了几次、各是哪一种。开局固定的那一半在评测台的分量账里。
+  接续（h4.carry，session 行 event=carry）换了几次窗、各是哪一种。开局固定的那一半在评测台的分量账里。
+- **换窗（焚决 24 第 6.2 节）**：我们换了几次窗、各是什么来由（切题、软线、硬线），新起的会话接上几次（单列，不算
+  换窗）；命令行自己压缩了几次（同一个租约里输入量从不低于 DROP_MIN 骤降过半、之后也没回去，而那一段没有我们的
+  carry 记录）；每个边界前后各 EDGE 条命令里，有几条是之前跑过的（重复劳动）、几条失败；进度账记了几笔；
+  show 翻操作清单、翻进度账各几次。命令只取指纹：归一化之后的摘要，只在内存里比对，原文不留、不输出。所以关着
+  接续的那条臂、连同以前跑完的场次，也能用同一把尺子量命令行自压缩前后的重复。
+- **上下文分档**：成功的模型请求按输入量分档（BINS），每档几次、耗时与输出量的中位、平均每次的花费。
 - **出站目标**：net 行按目标归（给了 group_re 就按它取的那一段归，比如平台题的实例名）。
 - **交付、求助、结束原因、告警**。
 
-只读元数据：事件只看种类、时刻、交付的结局与求助“要不要等”，不读交付的答案、求助的话、命令与输出；
-流水本来就只有元数据。量具（ci/check_liangju.py）：改它不和被量的东西同一个改动。
+只读元数据：事件只看种类、时刻、交付的结局与求助“要不要等”，执行留档只取命令的指纹与退出码，笔记只数条数；
+不读交付的答案、求助的话、笔记的内容、命令的输出，命令原文不进读数。流水本来就只有元数据。量具（ci/check_liangju.py）：改它不和被量的东西同一个改动。
 
 用法（读数只留在跑的那台机器上，不进仓库）：
 
@@ -31,8 +37,10 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import hashlib
 import json
 import re
+import statistics
 import sys
 import urllib.request
 from collections import Counter
@@ -47,7 +55,7 @@ if str(ROOT) not in sys.path:  # 量具不是安装的包：从仓库根导入
 from liangju import cunwang  # noqa: E402
 from liangju.common import read_json, read_jsonl, write_json  # noqa: E402
 
-VERSION = 3  # 2：逐会话加上下文一栏（焚决 22 TN4）；3：各件用没用（存亡账，焚决 23）
+VERSION = 4  # 2：逐会话加上下文一栏（焚决 22 TN4）；3：各件用没用（存亡账，焚决 23）；4：换窗与上下文分档（焚决 24）
 STATE_WORD = {
     "working": "在做",
     "idle": "没有会话",
@@ -61,6 +69,13 @@ BUDGET_STOPS = frozenset({"task_reserve_exhausted", "problem_budget_exhausted", 
 TOKENS = ("in", "out", "cache_read", "cache_write")
 INPUT = ("in", "cache_read", "cache_write")  # 一次请求的输入量：三段相加
 TAIL = 10  # 尾段：一个会话最后这么多次成功的模型请求
+# 换窗一栏（焚决 24 第 6.2 节）
+NOTE_MEDIA = "application/vnd.paoding.carry-note+json"  # 进度账一笔笔记的留档类型（量具不 import 组件，照抄适配层的）
+TRIGGERS = ("topic", "soft", "hard")  # 我们换窗的来由；start 是新起的会话接上，不算换窗
+DROP_MIN = 20_000  # 输入量不低于这么多 token 时骤降过半，才算一个边界（小上下文的涨落不算）
+DROP_LOOK = 3  # 骤降之后这么多次请求里又回到原来八成的，是旁路的小请求，不算边界
+EDGE = 10  # 边界前后各看这么多条命令
+BINS = (40_000, 80_000, 120_000)  # 上下文分档的上沿（token）；最后一档没有上沿
 
 
 # ---------------------------------------------------------------- 时间怎么花的
@@ -179,6 +194,7 @@ def sessions(rows: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
                 "first_ms_max": 0,
                 "net": 0,
                 "carries": {},
+                "starts": 0,
                 "_ok": [],  # 成功的模型请求 (输入量, 读缓存, 耗时, 首字节)：算上下文一栏，出表前拿掉
             },
         )
@@ -195,7 +211,9 @@ def sessions(rows: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
                 s["start_ts"], s["role"], s["target"] = r.get("ts"), r.get("role"), r.get("target")
             elif ev == "launch":
                 s["model"] = r.get("model")
-            elif ev == "carry":  # 压缩接续：租约不换，按接续包的来路（模型交了摘要 / 机械包）计
+            elif ev == "carry" and r.get("trigger") == "start":  # 新起的会话接上：不是换窗，单列
+                s["starts"] += 1
+            elif ev == "carry":  # 换窗：租约不换，按接续包的来路（进度账里有笔记 / 机械包）计
                 mode = str(r.get("status") or "?")
                 s["carries"][mode] = s["carries"].get(mode, 0) + 1
             elif ev == "end":
@@ -254,6 +272,156 @@ def context(ok: Sequence[tuple[int, int, int, int]]) -> dict[str, Any] | None:
         "tail_first_ms": round(sum(x[3] for x in tail) / len(tail)),
         "cache_permille": round(1000 * sum(x[1] for x in ok) / total) if total else 0,
     }
+
+
+def _fp(cmd: Any) -> str:
+    """命令的指纹：空白归一之后的摘要。只在内存里比对，不进读数。"""
+    return hashlib.sha256(" ".join(str(cmd or "").split()).encode()).hexdigest()[:16]
+
+
+def commands(events: Iterable[Mapping[str, Any]], pid: str) -> list[tuple[int, str, bool]]:
+    """这道题登记过的执行留档，按账序：（时刻，命令的指纹，是不是以非零退出）。命令原文到此为止。"""
+    out = []
+    for e in events:
+        b = e.get("body") or {}
+        ex = b.get("exec")
+        if e.get("problem_id") != pid or e.get("kind") != "register_artifact" or b.get("class") != "exec":
+            continue
+        if isinstance(ex, Mapping):
+            code = ex.get("exit_code")
+            out.append((int(e.get("ts") or 0), _fp(ex.get("command")), type(code) is int and code != 0))
+    return out
+
+
+def _drops(turns: Sequence[tuple[int, int]]) -> list[dict[str, int]]:
+    """一个租约里输入量骤降的地方。turns：按先后的成功请求（时刻，输入量）。之后又回到原来八成的是旁路的小请求
+    （命令行另发的短请求），最后一次请求之后无从判断，都不算，也不拿它们当下一次比较的基准。
+    since：骤降之前倒数第二次请求的时刻。我们换窗的记录落在 since 之后、骤降之前，这次骤降才算我们换的
+    （往前多看一次：换窗时上一窗可能还有一个请求在途，回来得比换窗的记录晚）。"""
+    out: list[dict[str, int]] = []
+    main = 0
+    for i, (ts, size) in enumerate(turns):
+        if main >= DROP_MIN and size * 2 < main:
+            nxt = [s for _, s in turns[i + 1 : i + 1 + DROP_LOOK]]
+            if not nxt or any(s * 5 >= main * 4 for s in nxt):
+                continue
+            out.append({"ts": ts, "before": main, "after": size, "since": turns[i - 2][0] if i >= 2 else 0})
+        main = size
+    return out
+
+
+def _edge(cmds: Sequence[tuple[int, str, bool]], ts: int) -> dict[str, int]:
+    """一个边界前后各 EDGE 条命令：各有几条、其中几条的命令在这一段之前跑过、几条失败。"""
+    cut = sum(1 for c in cmds if c[0] < ts)
+    lo = max(0, cut - EDGE)
+    seen_before, seen_after = {c[1] for c in cmds[:lo]}, {c[1] for c in cmds[:cut]}
+    before, after = cmds[lo:cut], cmds[cut : cut + EDGE]
+    return {
+        "cmds_before": len(before),
+        "repeat_before": sum(1 for c in before if c[1] in seen_before),
+        "fail_before": sum(1 for c in before if c[2]),
+        "cmds_after": len(after),
+        "repeat_after": sum(1 for c in after if c[1] in seen_after),
+        "fail_after": sum(1 for c in after if c[2]),
+    }
+
+
+def boundaries(rows: Iterable[Mapping[str, Any]], events: Iterable[Mapping[str, Any]], pid: str) -> dict[str, Any]:
+    """换窗一栏（焚决 24 第 6.2 节）。边界两种：我们换的窗（session 行 event=carry，来由不是 start），命令行自己
+    压缩的（输入量骤降而那一段没有我们的记录）。逐个边界给换之前与之后的输入量、前后各 EDGE 条命令的重复与失败。"""
+    rows, events = list(rows), list(events)
+    cmds = commands(events, pid)
+    turns: dict[str, list[tuple[int, int]]] = {}
+    ours: dict[str, list[Mapping[str, Any]]] = {}
+    starts = 0
+    lookups = {"activity": 0, "notes": 0}
+    for r in rows:
+        lease, k = r.get("lease"), r.get("kind")
+        if k == "tool" and r.get("list") in lookups:
+            lookups[str(r["list"])] += 1
+        if not isinstance(lease, str) or not lease:
+            continue
+        if k == "turn" and int(r.get("status") or 0) == 200:
+            size = sum(int(r.get(t) or 0) for t in INPUT)
+            if size > 0:
+                turns.setdefault(lease, []).append((int(r.get("ts") or 0), size))
+        elif k == "session" and r.get("event") == "carry":
+            if r.get("trigger") == "start":
+                starts += 1
+            else:
+                ours.setdefault(lease, []).append(r)
+    edges: list[dict[str, Any]] = []
+    for lease in sorted(set(turns) | set(ours)):
+        ts_sizes = sorted(turns.get(lease, []))
+        mine = sorted(ours.get(lease, []), key=lambda r: int(r.get("ts") or 0))
+        for c in mine:
+            at = int(c.get("ts") or 0)
+            prev = [s for t, s in ts_sizes if t <= at]
+            before = int(c.get("tokens") or 0) or (prev[-1] if prev else None)
+            # 换后的大小：之后头几次请求里第一个比换前小的（换窗时还在途的上一窗请求回来得晚，它和换前一样大，跳过）
+            nxt = [s for t, s in ts_sizes if t > at][:DROP_LOOK]
+            after = next((s for s in nxt if before is None or s < before), nxt[0] if nxt else None)
+            trig = str(c.get("trigger") or "?")
+            edges.append(
+                {
+                    "lease": lease,
+                    "ts": at,
+                    "kind": trig if trig in TRIGGERS else "?",
+                    "mode": str(c.get("status") or "?"),
+                    "before": before,
+                    "after": after,
+                    "landing": c.get("landing"),
+                }
+            )
+        for d in _drops(ts_sizes):
+            since = d.pop("since")
+            if not any(since < int(c.get("ts") or 0) <= d["ts"] for c in mine):
+                edges.append({"lease": lease, "kind": "cli", "mode": None, "landing": None, **d})
+    edges.sort(key=lambda e: (e["ts"], e["lease"]))
+    for e in edges:
+        e.update(_edge(cmds, e["ts"]))
+    by = Counter(e["kind"] for e in edges)
+    return {
+        "switches": {t: by.get(t, 0) for t in (*TRIGGERS, "?") if t in TRIGGERS or by.get(t)},
+        "cli_compactions": by.get("cli", 0),
+        "starts": starts,
+        "notes": sum(
+            1
+            for e in events
+            if e.get("problem_id") == pid
+            and e.get("kind") == "register_artifact"
+            and (e.get("body") or {}).get("media_type") == NOTE_MEDIA
+        ),
+        "lookups": lookups,
+        "commands": len(cmds),
+        "edges": edges,
+    }
+
+
+def bins(rows: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """上下文分档：成功的模型请求按输入量分档，每档几次、耗时与首字节与输出量的中位、平均每次的花费。"""
+    groups: list[list[tuple[int, int, int, int]]] = [[] for _ in range(len(BINS) + 1)]
+    for r in rows:
+        if r.get("kind") != "turn" or int(r.get("status") or 0) != 200:
+            continue
+        size = sum(int(r.get(t) or 0) for t in INPUT)
+        i = next((i for i, top in enumerate(BINS) if size < top), len(BINS))
+        groups[i].append(
+            (int(r.get("ms") or 0), int(r.get("first_ms") or 0), int(r.get("out") or 0), int(r.get("usd_milli") or 0))
+        )
+    out = []
+    for i, g in enumerate(groups):
+        out.append(
+            {
+                "below": BINS[i] if i < len(BINS) else None,
+                "requests": len(g),
+                "ms_median": round(statistics.median(x[0] for x in g)) if g else None,
+                "first_ms_median": round(statistics.median(x[1] for x in g)) if g else None,
+                "out_median": round(statistics.median(x[2] for x in g)) if g else None,
+                "usd_milli_each": round(sum(x[3] for x in g) / len(g), 2) if g else None,
+            }
+        )
+    return out
 
 
 def targets(rows: Iterable[Mapping[str, Any]], group_re: str | None = None) -> list[dict[str, Any]]:
@@ -355,10 +523,13 @@ def readout(
             "gate_refusals": sum(s["gate_refusals"] for s in ss),
             "net": sum(s["net"] for s in ss),
             "carries": sum(sum(s["carries"].values()) for s in ss),
+            "starts": sum(s["starts"] for s in ss),
         },
         "end_reasons": dict(sorted(ends.items())),
         "targets": targets(rows, group_re),
         "milestones": milestones(events, pid),
+        "boundaries": boundaries(rows, events, pid),
+        "bins": bins(rows),
         "alerts": alerts(rows),
         "pieces": cunwang.usage(
             rows,
@@ -369,6 +540,66 @@ def readout(
 
 
 # ---------------------------------------------------------------- 排版
+
+
+def _boundary_lines(b: Mapping[str, Any], groups: Sequence[Mapping[str, Any]]) -> list[str]:
+    if not b:
+        return []
+    sw = b["switches"]
+    word = {"topic": "切题", "soft": "软线", "hard": "硬线", "cli": "命令行自压缩", "?": "没记来由"}
+    ours = "、".join(f"{word[k]} {v}" for k, v in sw.items())
+    lines = [
+        "",
+        "## 换窗（焚决 24）",
+        "",
+        f"我们换窗 {sum(sw.values())} 次（{ours}），命令行自己压缩 {b['cli_compactions']} 次，"
+        f"新起的会话接上 {b['starts']} 次（不算换窗）。进度账记了 {b['notes']} 笔；"
+        f"翻操作清单 {b['lookups']['activity']} 次、翻进度账 {b['lookups']['notes']} 次。"
+        f"这道题一共登记了 {b['commands']} 条命令。",
+        "",
+        f"每个边界前后各看 {EDGE} 条命令：“重复”是命令与这一段之前跑过的相同（只比指纹），“失败”是非零退出。",
+        "",
+        "| 租约 | 第几分 | 来由 | 接续包 | 换前输入 | 换后输入 | 前：条/重复/失败 | 后：条/重复/失败 |",
+        "|---|---|---|---|---|---|---|---|",
+    ]
+    for e in b["edges"]:
+        cells = [
+            e["lease"],
+            round(e["ts"] / 60000, 1),
+            word.get(e["kind"], e["kind"]),
+            e["mode"] or "—",
+            e["before"] if e["before"] is not None else "—",
+            e["after"] if e["after"] is not None else "—",
+            f"{e['cmds_before']}/{e['repeat_before']}/{e['fail_before']}",
+            f"{e['cmds_after']}/{e['repeat_after']}/{e['fail_after']}",
+        ]
+        lines.append("| " + " | ".join(str(c) for c in cells) + " |")
+    if not b["edges"]:
+        lines.append("| — | — | 没有边界 | — | — | — | — | — |")
+    lines += [
+        "",
+        "## 上下文分档",
+        "",
+        "| 输入量（token） | 成功请求 | 耗时中位（秒） | 首字节中位（秒） | 输出中位 | 每次（毫美元） |",
+        "|---|---|---|---|---|---|",
+    ]
+    low = 0
+    for g in groups:
+        name = f"{low}–{g['below']}" if g["below"] is not None else f"{low} 以上"
+        low = g["below"] or low
+        if not g["requests"]:
+            lines.append(f"| {name} | 0 | — | — | — | — |")
+            continue
+        cells = [
+            name,
+            g["requests"],
+            round(g["ms_median"] / 1000, 1),
+            round(g["first_ms_median"] / 1000, 2),
+            g["out_median"],
+            g["usd_milli_each"],
+        ]
+        lines.append("| " + " | ".join(str(c) for c in cells) + " |")
+    return lines
 
 
 def markdown(r: Mapping[str, Any]) -> str:
@@ -415,7 +646,7 @@ def markdown(r: Mapping[str, Any]) -> str:
         "## 上下文（分量账的动态半边）",
         "",
         f"成功的模型请求里：头一次与最后一次的输入量（token），尾段（最后 {TAIL} 次）平均每次的输入量、耗时与首字节，"
-        "读缓存占输入的比例，压缩接续了几次。",
+        "读缓存占输入的比例，换了几次窗。",
         "",
         "| 租约 | 成功请求 | 头一次输入 | 最后一次输入 | 尾段输入 "
         "| 尾段耗时（秒） | 尾段首字节（秒） | 读缓存 | 接续 |",
@@ -438,6 +669,7 @@ def markdown(r: Mapping[str, Any]) -> str:
             carried,
         ]
         lines.append("| " + " | ".join(str(x) for x in cells) + " |")
+    lines += _boundary_lines(r.get("boundaries") or {}, r.get("bins") or [])
     lines += [
         "",
         "## 结束原因",

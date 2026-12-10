@@ -37,6 +37,8 @@ jobs:
         run: uv run --frozen ruff format --check
       - name: 分量不增（焚决 22 第 4 节：模型开局看到的固定内容，哪种会话形态比初值多了就红；要加只能先单独改 liangju/baseline/fenliang.json 并写明理由）
         run: uv run --frozen python -m paoding_eval.fenliang --check liangju/baseline/fenliang.json
+      - name: 边界探针（焚决 24 第 6.1 节：记进进度账的状态，换窗之后都在或读得回；直接在场的占比不比初值低；初值在 liangju/baseline/bianjie.json，要改单独提一份量具改动）
+        run: uv run --frozen python -m paoding_eval.bianjie --check liangju/baseline/bianjie.json
       - name: 存亡账（焚决 23：功法里的每团火、工具面上的每样工具都登记过；缺省开着、在试用的能力不超名额；两场实战没用上、归不了功或判输的要汰）
         run: python -m liangju.cunwang --check
       - name: mypy --strict（graph、executor、adapter、judgebox 全部；参考模型的搬运副本除外）
