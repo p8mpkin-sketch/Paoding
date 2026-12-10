@@ -49,6 +49,7 @@ from .openai_compat import StreamTranslator, count_tokens, error_body, from_open
 from .telemetry import Telemetry
 
 LOG = logging.getLogger("adapter")
+NANO_PER_MILLI = 1_000_000  # 十亿分之一美元 → 毫美元
 # 系统没配好 CA 时（macOS 上 python.org 与 uv 装的 Python 常见）依次试的证书包
 CA_CANDIDATES = ("/etc/ssl/cert.pem", "/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt")
 
@@ -114,7 +115,8 @@ class PriceTable:
         d = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
         return cls(d["version"], d["models"])
 
-    def usd_milli(self, model: str, u: dict[str, Any]) -> int:
+    def usd_nano(self, model: str, u: dict[str, Any]) -> int:
+        """一次请求的花费，单位十亿分之一美元（毫美元的百万分之一），整数，不取整到毫美元。"""
         p = self.models.get(model)
         if p is None:  # 未知模型按最贵档计，宁多勿少
             p = max(self.models.values(), key=lambda x: x["output"])
@@ -124,7 +126,11 @@ class PriceTable:
             + u.get("cache_read_input_tokens", 0) * p["cache_read"]
             + u.get("cache_creation_input_tokens", 0) * p["cache_write"]
         )  # 美元×1e6/1e6 token
-        return -(-int(round(micro * 1000)) // 1_000_000)  # 毫美元，向上取整
+        return int(round(micro * 1000))
+
+    def usd_milli(self, model: str, u: dict[str, Any]) -> int:
+        """一次请求单算的毫美元，向上取整。入账不按它逐次累加（见 EndpointProxy.charge）。"""
+        return -(-self.usd_nano(model, u) // NANO_PER_MILLI)
 
 
 @dataclass
@@ -134,6 +140,7 @@ class Task:
     pid: str
     reserve_usd_milli: int
     spent_usd_milli: int = 0
+    spent_nano: int = 0  # 不取整的累计（十亿分之一美元）；spent_usd_milli 恒等于它向上取整到毫美元
     requests: int = 0
     revoked: bool = False
     # 按任务解析出的模型档案的上游与密钥槽（宪章 03 §3.2）；空即用 ProxyConfig 的
@@ -257,9 +264,15 @@ class EndpointProxy:
             LOG.exception("运行流水：%s 第 %s 个请求没记成", t.lease_id, fields.get("req", "?"))
 
     def charge(self, t: Task, n: int, model: str, usage: dict[str, Any], estimated: bool = False) -> int:
-        """n 取自 admit，做幂等键：同一请求重复上报只记一次。usage 是 normalize_usage 之后的形状。"""
-        usd = self.prices.usd_milli(model, usage)
+        """n 取自 admit，做幂等键：同一请求重复上报只记一次。usage 是 normalize_usage 之后的形状。
+
+        先累计、后取整：任务不取整的累计花费向上取整到毫美元，与已入账的差额记成这一次的 usd_milli（可以是 0）。
+        逐次各自向上取整的话，每次平均多记半个毫美元，单次只花几毫美元的长会话一场下来要多记一成多；
+        现在一个任务至多多记不到 1 毫美元，仍是宁多勿少。"""
+        nano = self.prices.usd_nano(model, usage)
         with self._lock:
+            t.spent_nano += nano
+            usd = -(-t.spent_nano // NANO_PER_MILLI) - t.spent_usd_milli
             t.spent_usd_milli += usd
             self.global_spent += usd
             self.problem_spent[t.pid] = self.problem_spent.get(t.pid, 0) + usd
