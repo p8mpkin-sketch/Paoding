@@ -472,6 +472,20 @@ def readout(params: Mapping[str, Any] | None = None, shapes: Sequence[Shape] = S
     return out
 
 
+PASSED = "边界探针：记下的状态换窗后都在或读得回，直接在场的占比不比初值低"
+
+
+def awaited(now: Mapping[str, Any], base: Mapping[str, Any]) -> bool:
+    """此刻的火是不是初值里预告的下一版（初值的 `awaiting.fire`）。
+
+    火的版本在被量的一侧，初值在量具的一侧，两样不许同一个改动里动：没有这一栏，火一升版这一步就红，而初值又
+    不能跟着改。所以升版之前先单独提一份量具改动，在初值里预告下一版是哪一版；被量的改动合进来之后这一步照过
+    （七条必须满分的照查，直接在场的占比照样不许比初值低，只是“火与初值不同”不算错），再单独提一份量具改动
+    按新版重记初值、去掉预告。预告的只有火的版本：数法与探针用的参数变了，照旧是初值作废。"""
+    nxt = (base.get("awaiting") or {}).get("fire")
+    return nxt is not None and now["fire"] == nxt and now["fire"] != base.get("fire")
+
+
 def gate(now: Mapping[str, Any], base: Mapping[str, Any]) -> list[str]:
     """不过门的各条（空即过）。"""
     bad = []
@@ -480,7 +494,7 @@ def gate(now: Mapping[str, Any], base: Mapping[str, Any]) -> list[str]:
         if t["ok"] != t["of"]:
             bad.append(f"{g}：{t['ok']}/{t['of']}（必须全部满足）")
     for k in ("rule", "fire", "params"):
-        if now[k] != base.get(k):
+        if now[k] != base.get(k) and not (k == "fire" and awaited(now, base)):
             bad.append(f"{k} 与初值不同（{base.get(k)} → {now[k]}）：初值作废，单独提一份量具改动重记")
     if not bad:
         for name, sh in now["shapes"].items():
@@ -537,11 +551,15 @@ def main(argv: Sequence[str] | None = None, out: Callable[[str], None] = print) 
         out(f"写了 {ns.write}" + ("" if why else "（why 要手填）"))
         return 0
     if ns.check:
-        bad = gate(r, json.loads(ns.check.read_text(encoding="utf-8")))
+        base = json.loads(ns.check.read_text(encoding="utf-8"))
+        bad = gate(r, base)
         if bad:
             out("边界探针没过：\n" + "\n".join(bad))
             return 1
-        out("边界探针：记下的状态换窗后都在或读得回，直接在场的占比不比初值低")
+        out(
+            PASSED
+            + (f"；火已是初值里预告的 {r['fire']['id']}@{r['fire']['ver']}，初值等重记" if awaited(r, base) else "")
+        )
         return 0
     out(json.dumps(r, ensure_ascii=False, indent=1, sort_keys=True) if ns.json else table(r))
     return 0
