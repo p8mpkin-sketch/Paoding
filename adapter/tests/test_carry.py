@@ -23,7 +23,7 @@ import json
 from pathlib import Path
 
 import pytest
-from adapter_rig import upstream  # noqa: F401  fixture
+from adapter_rig import CARRY_ARM, CARRY_ARM_BASE, carry_arm, upstream  # noqa: F401  fixture
 from test_continuous_session import ANSWER, HookEnvs, prompts, system_md
 from test_solve import lease_solve
 from test_task_env_session import EXEC, make, results
@@ -34,7 +34,7 @@ from paoding_adapter import package as pk
 from paoding_adapter import session as se
 from paoding_adapter import tools as tl
 from paoding_adapter.telemetry import Telemetry
-from paoding_fenjue.contract import current, fire
+from paoding_fenjue.contract import at, current, fire, fire_at, for_problem
 
 ROOT = Path(__file__).resolve().parents[2]
 DOSSIER = ROOT / "docs" / "design" / "fenjue" / "dossiers" / "004-ledger-memory.json"
@@ -97,6 +97,28 @@ def test_the_fire_is_off_in_the_current_gongfa():
     assert cy.params_of(CarryView(current())) == P
     assert cy.params_of(CarryView(current(), on=False)) is None
     assert json.loads(DOSSIER.read_text(encoding="utf-8"))["fire"] == fire("h4.carry")
+
+
+def test_the_arm_that_turns_it_on_is_archived_and_differs_only_by_this_piece():
+    """打开这一件的那条臂是存档里的一版功法（实战经环境变量指到它，仓库缺省不动）：与它的底版只差两处——
+    H3 的 h3.base@3 换成炼档 004 登记的火组成员 @6，H4 多 h4.carry@3；@3 与包里的 @2 只差版本号与 on。
+    测试里的替身 CarryView 给出的参数与这条臂给出的是同一份。"""
+    arm, base = at(CARRY_ARM), at(CARRY_ARM_BASE)
+    assert arm is not None and base is not None
+    was, now = base.g["fires"], arm.g["fires"]
+    assert {**arm.g, "fires": was, "digest": base.g["digest"]} == base.g  # 火位之外一字不差
+    assert was.keys() == now.keys()
+    assert {s: (was[s], now[s]) for s in was if was[s] != now[s]} == {
+        "H3": (["h3.base@3", "h3.kb@1"], ["h3.base@6", "h3.kb@1"]),
+        "H4": (["h4.views-notes@1"], ["h4.views-notes@1", "h4.carry@3"]),
+    }
+    on, off = fire_at("h4.carry@3"), fire("h4.carry")
+    assert {**on, "ver": 2, "params": {**on["params"], "on": False}} == off and on["params"]["on"] is True
+    (m,) = json.loads(DOSSIER.read_text(encoding="utf-8"))["group"]
+    assert fire_at("h3.base@6") == m["fire"]
+    assert cy.params_of(arm) == P == cy.params_of(CarryView(current()))
+    assert arm.params("H3", "h3.base") == member()
+    assert cy.params_of(base) is None
 
 
 def test_the_three_lines_are_absolute_and_only_a_small_window_lowers_them():
@@ -686,8 +708,8 @@ def test_the_checkpoint_tool_and_the_two_listings_are_only_given_when_the_fire_i
 # ---------------------------------------------------------------- 会话运行器：假 CLI 剧本
 
 
-@pytest.fixture
-def rig(tmp_path, upstream, monkeypatch):  # noqa: F811
+def _rigged(tmp_path, upstream, monkeypatch, view):  # noqa: F811
+    """view 为真：功法用测试里的替身 CarryView（参数可改）；为假：不换，题开在哪一版功法下就用哪一版。"""
     g, r = make(tmp_path, upstream)
     r.envs = HookEnvs(g, r.blobs)
     r.cfg.task_envs = r.envs
@@ -700,9 +722,10 @@ def rig(tmp_path, upstream, monkeypatch):  # noqa: F811
         "model": "claude-sonnet-5-5",
         **({"context_window": r.window} if r.window else {}),
     }
-    r.view = CarryView(current())
-    monkeypatch.setattr(se, "for_problem", lambda problem: r.view)
-    monkeypatch.setattr(pk, "for_problem", lambda problem: r.view)
+    if view:
+        r.view = CarryView(current())
+        monkeypatch.setattr(se, "for_problem", lambda problem: r.view)
+        monkeypatch.setattr(pk, "for_problem", lambda problem: r.view)
     envs = []
     command = r.cfg.binding.command
 
@@ -722,6 +745,17 @@ def rig(tmp_path, upstream, monkeypatch):  # noqa: F811
     )
     yield g, r
     r.close()
+
+
+@pytest.fixture
+def rig(tmp_path, upstream, monkeypatch):  # noqa: F811
+    yield from _rigged(tmp_path, upstream, monkeypatch, view=True)
+
+
+@pytest.fixture
+def arm_rig(carry_arm, tmp_path, upstream, monkeypatch):  # noqa: F811
+    """不借替身：此刻的功法就是存档里打开这一件的那条臂（实战经环境变量指的那一份），题开在它下面。"""
+    yield from _rigged(tmp_path, upstream, monkeypatch, view=False)
 
 
 def windows(r, upstream, script, *nxt, usage=SMALL):  # noqa: F811
@@ -1045,6 +1079,33 @@ def test_a_recent_note_at_the_hard_line_switches_without_asking(rig, upstream, t
     text = pkg["user"]
     assert "## 最近的操作（上一笔笔记之后的 2 次命令" in text and "- 甲（在做）：1 次命令" in text
     assert pkg["carried"]["shown"] == {"facts": 1, "activity": 2, "pairs": 3}
+
+
+def test_the_archived_arm_turns_it_on_end_to_end(arm_rig, upstream, tmp_path):  # noqa: F811
+    """真的功法路径，不借替身：环境变量指到存档里那条臂，这道题按它跑；工具面有 checkpoint，记一笔、
+    到硬线、换窗、接续包登记进账——与上面各条用替身量的是同一回事。"""
+    g, r = arm_rig
+    assert for_problem(g.state["problems"]["p1"]).digest == CARRY_ARM  # 这道题用的就是那条臂
+    script = r.script(
+        [
+            run("echo seen"),
+            note(item="甲", confirmed=[{"fact": "echo seen 跑过了", "refs": ["$r0.artifact"]}], next=["再跑一次"]),
+            run("echo grow"),
+            run("echo after"),
+            {"hang": 20},
+        ]
+    )
+    windows(r, upstream, script, [ANSWER])
+    rec = r.run(lease_solve(g))
+    assert rec.release["outcome"] == "done", rec.release
+    assert CHECKPOINT in next(e for e in rec.events if e.get("subtype") == "init")["tools"]
+    (ref,) = rec.carries
+    pkg = json.loads(_blob(g, r, ref))
+    assert (pkg["carry"], pkg["mode"], pkg["kind"]) == (1, "notes", "hard")
+    assert prompts(r)[-1] == pkg["user"] and "- [在做] 甲：下一步：再跑一次" in pkg["user"]
+    assert [x["trigger"] for x in _carry_rows(tmp_path)] == ["hard"]
+    (n,) = _ledger_notes(g, r)
+    assert n["item"] == "甲" and g.state["artifacts"][ref]["media_type"] == cy.MEDIA_TYPE
 
 
 def test_without_any_note_the_package_is_mechanical_and_the_loop_goes_on(rig, upstream, tmp_path):  # noqa: F811

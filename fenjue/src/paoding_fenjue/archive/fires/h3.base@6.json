@@ -1,0 +1,49 @@
+{
+ "id": "h3.base",
+ "ver": 6,
+ "slot": "H3",
+ "ports": [
+  "M1:add_fact",
+  "M1:ask",
+  "M1:deliver",
+  "M1:request_scope",
+  "M1:review",
+  "M2",
+  "M4"
+ ],
+ "params": {
+  "order": [
+   "exec",
+   "jobs",
+   "env",
+   "submit",
+   "show",
+   "request_access",
+   "ask_human",
+   "deliver",
+   "review",
+   "checkpoint"
+  ],
+  "grant_tool": "request_access",
+  "carry_tool": "checkpoint",
+  "continuous": [
+   "jobs",
+   "env",
+   "ask_human"
+  ]
+ },
+ "assets": [],
+ "organ": {
+  "class": "感知官",
+  "enable_when": "常开；request_access 只在运行时扩权开着时给；checkpoint 与 show 的两种列法只在 h4.carry 开着时给（做完模型）",
+  "control_arm": "无 request_access（开题时一次给全授权）",
+  "retire_signal": "扩权申请的批准率与申请次数长期为 0"
+ },
+ "lineage": {
+  "dossier": "004",
+  "from": [
+   "h3.base@3"
+  ]
+ },
+ "switch": "fires.H3"
+}

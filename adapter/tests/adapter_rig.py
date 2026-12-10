@@ -30,6 +30,13 @@ PRE_CUT = "0e7fa437b4af0c3336b3acb0d58b74026a6f42abd9da3d975223edb8f98110e0"
 PRE_R7 = "7d7897593352cd8433ed384789720edec03a28823743fa8c4849db7788aced75"
 
 
+# 账即记忆那一件打开的那条臂（焚决 24 第 7 节；存档原件，仓库缺省不动）：在 CARRY_ARM_BASE 那一版功法上，H3 的
+# h3.base@3 换成炼档 004 的火组成员 h3.base@6（工具面多 checkpoint），H4 多 h4.carry@3（与 @2 只差参数 on 为真）。
+# 实战里经环境变量指到的就是存档里这一份；要在别的功法上开这一件，得照样另推一份、另存档。
+CARRY_ARM = "d9a226cc72d710639b0f2c2681445af53bf1db6543f404bbc150370d82ba126a"
+CARRY_ARM_BASE = "83d725fb8d1e3ff3bfc5d61b0703f2f0e4a46eb271cda1c6dcc1fb83fa9186de"
+
+
 def _on_archived(monkeypatch, tmp_path, dg: str):
     from paoding_fenjue.contract import GONGFA_ENV, at, gongfa
 
@@ -48,6 +55,12 @@ def _on_archived(monkeypatch, tmp_path, dg: str):
 def pre_cut(monkeypatch, tmp_path):
     """此刻的功法换成散火之前的那一版：工具面上有 spawn，子任务会话有 writeback，编排是 h2.sinan@5。"""
     yield from _on_archived(monkeypatch, tmp_path, PRE_CUT)
+
+
+@pytest.fixture
+def carry_arm(monkeypatch, tmp_path):
+    """此刻的功法换成打开账即记忆的那条臂（存档原件）：之后开的任务记下的就是它的摘要。"""
+    yield from _on_archived(monkeypatch, tmp_path, CARRY_ARM)
 
 
 @pytest.fixture
