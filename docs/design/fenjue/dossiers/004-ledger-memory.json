@@ -1,0 +1,258 @@
+{
+ "dossier": "004",
+ "name": "ledger-memory",
+ "title": "账即记忆：进度平时记进账，换窗只是对账的确定性投影",
+ "status": "placed",
+ "identified": "2026-12-10",
+ "origin": "手工",
+ "generated": true,
+ "shihuo": {
+  "source": "公开论文、官方文档与公开仓库，不读任何运行记录。Folio（2611.16627）：运行时平时按三种分辨率记，折叠是在已有视图里选、不调模型，带稳定句柄，有落地预算。CarryOn（2610.18784）：从任务对象接续，带出处的发现加未了的义务、约束、下一步。DeepSeek-V3.2 论文第 4.4 节、GLM-5 论文、MiniMax-M2 论文：好用的工作区只有几万到十万 token，线按绝对数定，干净重开胜过在窗口里压。MiniMax Mini-Agent（公开仓库）：会话笔记工具。CompAct-Bench（2611.25673）与 TRACE（2608.06503）：压缩边界上丢什么、怎么量。设计 24 第 3 节与附录。",
+  "phenomenon": "长场、多题的做完模型会话里，命令行到自己的线就让模型现写一份摘要换掉全部对话：已经做完的事项被重做，放下的事项被无故捡回，运行中才知道的约束丢失，压缩那一刻模型手里有什么回放不出（设计 24 第 1 节）。炼档 003 的 h4.carry@1 一次没点过火，而且它仍是到线时请模型一次写全，线跟着窗口大小走，多题不换窗，崩溃或换租约后接不上（设计 24 第 1.2 节）。",
+  "gap": "进度与认知状态（哪些事项做完了、放下了，确认了什么，排除了什么，之后必须守什么）在窗口之外没有落点；账里每条命令的出处字段没有投影给模型看；换窗依赖模型在上下文最长的时候写好一份摘要。炼档 003 没有读数，这一块仍是空的。",
+  "is_fire": "是：一种可复用的做法（状态平时落在窗口之外的账里，换窗时由账确定性地拼出新窗口），不依赖任何一家的包结构、配置名或模型。"
+ },
+ "cuiyi": {
+  "yi": "记忆不在窗口里，在账里；窗口只是账的一份缓存，随时可以丢掉重建。三样合起来。进度账：模型随时用 checkpoint 记一小笔增量（哪个事项、做完还是放下、新确认的事实各带留档编号、排除的路、运行中才知道的约束、下一步），系统当场核编号，核不过的记成未核实并在返回里说明，每一笔登记为留档、指向上一笔成链。活动清单：每条命令一行，由账里执行留档已有的出处字段现算，模型不用写。确定性接续：新窗口的接续一节是对账的一次投影，不调模型，同样的账逐字节同样的结果，按落地预算装，没装下的留编号、读得回；新起的会话与崩溃重起拿同一份。换窗线按绝对 token 定（地板、软线、硬线），不跟窗口大小走；模型把一个事项记成做完或放下时就地换干净窗口。",
+  "premise": "有一本账：留档带编号、可核对（存在、属于本题、类别可采信），执行留档登记时自带命令、退出码、起止时刻与输出大小；求解席位已有登记留档的权能；代理按请求记下输入量（运行流水的 turn 行），会话运行器听得到；会话运行器能在同一个租约下结束一个会话进程、带着新的首条消息再起一个（炼档 003 已有的中断点）。",
+  "cost": "开着时做完模型的工具面多一个 checkpoint、show 多两种列法（关着时工具面与固定分量一字不变；打开的那一版先在分量账抬初值并写明理由）；模型每记一笔多一次工具调用；每次换窗，稳定前缀之外的内容要重新读入，换窗后第一次请求的缓存命中低一些；事项收尾就换窗，换窗次数会多于只按硬线换。",
+  "overlap": "与命令行自带的压缩重叠：档案登记了窗口时把交给它的压缩线抬到硬线之上，它只作兜底。顶替炼档 003 的 h4.carry@1：同一个开关、同一个工具名、同一个中断点与接续包留档，@1 的清单存档，代码只留这一版。与已汰的计划工具不同：没有开局步骤、没有闸、不要求先列再做，只是随手记。任务包的稳定前缀、exec 回显截断与留档、show 按编号读回都复用，不另造。",
+  "conflict": "核不过的说法不能当事实带进下一个窗口（T5：叙述不当证据），所以笔记里的事实当场核，核不过的只进未核实一栏；每一笔笔记与每份接续包都是确定性 JSON 并登记留档，免得破坏回放（T4）；线读运行流水，不改端点代理（体质）；换窗不换租约、不释放、不加事件种类，运行流水记 session 种类 event=carry，环境故障的判别跳过它（与设计 21 G1 的约定不变）；笔记是 authored 类，不能被别的笔记当证据引用。",
+  "hypothesis": "各家的做法各缺一块。Folio 的折叠不调模型、带句柄，但句柄指向的内容没人核；CarryOn 从任务对象接续，但对象由模型在边界上现写；模型厂的干净重开要求状态已经在外面，却没说谁来记；Mini-Agent 有笔记工具，但笔记不带出处、不参与换窗。本火有一本可核对的账，却没有把它投影回窗口。合起来：换窗从一次有损转写变成一次查账；丢失从不知道丢了什么，变成没带进窗口的都有编号、读得回；模型越弱越受益，因为不需要它在上下文最长的时候写一份好摘要。新生维六条（第五节的表）：各家单拿出来、连同 h4.carry@1，都不同时具备。",
+  "split": "没有守门性质的部分：核编号用内核已有的检查口径（与交付主张同一组可采信类别），笔记与接续包走求解席位已有的 register_artifact；不换租约、不加事件种类、不改代理与预算闸。体质改动 0 行。",
+  "masked": "成立：遮住出处后，平时把进度记进账、每条命令由账投影成一行、换窗时由账确定性地拼出新窗口、没带进去的留编号可读回、按绝对线与事项边界换窗，用的全是我们的词，不依赖任何一家的插件、包结构、配置名或模型。"
+ },
+ "fire": {
+  "id": "h4.carry",
+  "ver": 2,
+  "slot": "H4",
+  "ports": [
+   "M1:register_artifact",
+   "M4"
+  ],
+  "params": {
+   "on": false,
+   "floor_tokens": 24000,
+   "soft_tokens": 64000,
+   "hard_tokens": 96000,
+   "window_pct": 75,
+   "headroom_tokens": 32768,
+   "use_compact_at": true,
+   "landing_chars": 32000,
+   "activity_tail": 30,
+   "recent_pairs": 3,
+   "pair_chars": 2000,
+   "facts_per_item": 12,
+   "ask_fresh_calls": 8,
+   "ask_calls": 3,
+   "min_gap_calls": 5,
+   "anchored": true,
+   "cli_margin_pct": 10,
+   "nudge": "上下文不短了。用 checkpoint 记一笔：现在在做哪个事项、新确认的事实（各带留档编号）、排除的路、下一步。记完系统换一个新窗口接着做，记下的都带得过去。",
+   "ask": "上下文到线了，系统要换一个新窗口。先用 checkpoint 补一笔：上一笔之后新确认的事实（各带留档编号）、排除的路、下一步。只记这一笔，不要调用别的工具。",
+   "resume": "现状在上面，接着做。"
+  },
+  "assets": [],
+  "organ": {
+   "class": "感知官",
+   "enable_when": "做完模型的求解会话，参数 on 为 true（缺省关）",
+   "control_arm": "on 为 false：CLI 自己压缩",
+   "retire_signal": "同题同上限的长场实战里，开着的那条臂解出数不高于关着的，且已解题重交、命令行自压缩、换窗后的重复劳动都不比关着的少（焚决 24 第 7 节的判法）"
+  },
+  "lineage": {
+   "dossier": "004",
+   "from": []
+  },
+  "switch": "fires.H4"
+ },
+ "replaces": null,
+ "kernel_lines_changed": 0,
+ "preregistered": "本档第三节（004，入位时登记）；离线的边界探针与长场实战的判法见设计 24 第 6、7 节；试火计划与设计裁决等真跑恢复",
+ "arms": {
+  "B": "此刻的功法：做完模型的会话由命令行自己压缩",
+  "A1": "同一份代码，参数 anchored=false：笔记里的事实不要求留档编号、系统也不核（别家的笔记与句柄照搬，不借我们的账来核）",
+  "F": "h4.carry@2 全开，连同火组成员 h3.base@6（carry_tool：开着时做完模型的工具面多 checkpoint，show 多两种列法）",
+  "B1": "B 再跑一遍，估噪声底",
+  "A0": "Mini-Agent 原形跑同一组题：同一个模型经端点中继打到我们的代理，同样的预算与墙钟（等真跑恢复）"
+ },
+ "readings": [
+  {
+   "dim": "新窗口的接续内容是账的确定性投影：同一段账投两次逐字节相同，中间不调模型",
+   "kind": "新生",
+   "dir": "up",
+   "gate": "每次换窗都是",
+   "B": "0（命令行的压缩是模型现写的）",
+   "test": "adapter/tests/test_carry.py::test_the_projection_is_a_pure_function_of_the_ledger"
+  },
+  {
+   "dim": "带进新窗口的已确认事实里，带有效留档编号且系统核过的占比",
+   "kind": "新生",
+   "dir": "up",
+   "gate": "100%（核不过的全部在未核实一栏）",
+   "B": "0（没有接续包）",
+   "test": "adapter/tests/test_carry.py::test_every_confirmed_fact_in_a_carry_package_has_a_checked_ref"
+  },
+  {
+   "dim": "按序号回放能看到换窗那一刻模型拿到的全部内容",
+   "kind": "新生",
+   "dir": "up",
+   "gate": "每次换窗都能（逐字节）",
+   "B": "0（命令行的压缩不可见）",
+   "test": "adapter/tests/test_carry.py::test_a_carry_package_replays_byte_for_byte"
+  },
+  {
+   "dim": "没带进新窗口的内容都留了编号，一次 show 读得回",
+   "kind": "新生",
+   "dir": "up",
+   "gate": "100%",
+   "B": "0（压缩丢掉的找不回）",
+   "test": "adapter/tests/test_carry.py::test_whatever_is_left_out_keeps_a_handle_and_reads_back"
+  },
+  {
+   "dim": "新起的会话（上一个被收、崩溃或换了租约）开局拿到同一份投影",
+   "kind": "新生",
+   "dir": "up",
+   "gate": "每次都能",
+   "B": "0（新会话只能从工作区猜）",
+   "test": "adapter/tests/test_carry.py::test_a_new_session_starts_from_the_same_projection"
+  },
+  {
+   "dim": "事项记成做完或放下时就地换干净窗口（按事项隔离）",
+   "kind": "新生",
+   "dir": "up",
+   "gate": "上下文不低于地板线时每次都换",
+   "B": "0（多个事项共用一个窗口直到压缩）",
+   "test": "adapter/tests/test_carry.py::test_closing_an_item_switches_to_a_clean_window"
+  },
+  {
+   "dim": "关着时会话看到的内容与工具面不变",
+   "kind": "本火",
+   "dir": "up",
+   "test": "adapter/tests/test_carry.py::test_off_by_default_nothing_changes"
+  },
+  {
+   "dim": "体质试炼 T1–T5 全过",
+   "kind": "本火",
+   "dir": "up",
+   "test": "tests/fenjue/trials.py"
+  },
+  {
+   "dim": "长场题次（上下文至少越过一次硬线）里过线的题次数",
+   "kind": "异火",
+   "dir": "up",
+   "target": true,
+   "n": 20,
+   "test": "评测台盲判（试火台，真跑）"
+  },
+  {
+   "dim": "换窗边界后最初 10 次工具调用里重复边界前命令的次数",
+   "kind": "共有",
+   "dir": "down",
+   "test": "事件账里执行留档的出处字段，读数工具现算（试火台，真跑）"
+  },
+  {
+   "dim": "已经做完的事项被重交的次数",
+   "kind": "共有",
+   "dir": "down",
+   "test": "评测台（试火台，真跑）"
+  },
+  {
+   "dim": "命令行自压缩的次数",
+   "kind": "共有",
+   "dir": "down",
+   "test": "运行流水 turn 行（试火台，真跑）"
+  },
+  {
+   "dim": "尾段单次请求的输入 token",
+   "kind": "共有",
+   "dir": "down",
+   "test": "运行流水 turn 行（分量账动态半边）（试火台，真跑）"
+  },
+  {
+   "dim": "每次交付的花费",
+   "kind": "共有",
+   "dir": "down",
+   "test": "评测台（试火台，真跑）"
+  },
+  {
+   "dim": "交付率",
+   "kind": "共有",
+   "dir": "up",
+   "test": "评测台（试火台，真跑）"
+  }
+ ],
+ "yanti": null,
+ "outcome_proposed": null,
+ "jie_proposed": null,
+ "metrics": {
+  "cycle_days": null,
+  "kernel_lines": 0,
+  "slots": [
+   "H4",
+   "H3"
+  ],
+  "trial_cost_usd_milli": null,
+  "reverts": 0
+ },
+ "design_verdict": null,
+ "verdict": null,
+ "reverts": [],
+ "parity": {
+  "class": "ours_or_neutral",
+  "reason": "火意的主干来自 Folio 与 CarryOn，两篇只有论文，没有能在我们的机器上运行的原形。原形臂取可运行的 Mini-Agent（同一个模型经我们的代理计量，同样的预算与墙钟），它只具备火意的一部分（到线摘要、会话笔记），所以这道门偏松，对我们有利：输了照样不收，没输只作旗帜"
+ },
+ "group": [
+  {
+   "fire": {
+    "id": "h3.base",
+    "ver": 6,
+    "slot": "H3",
+    "ports": [
+     "M1:add_fact",
+     "M1:ask",
+     "M1:deliver",
+     "M1:request_scope",
+     "M1:review",
+     "M2",
+     "M4"
+    ],
+    "params": {
+     "order": [
+      "exec",
+      "jobs",
+      "env",
+      "submit",
+      "show",
+      "request_access",
+      "ask_human",
+      "deliver",
+      "review",
+      "checkpoint"
+     ],
+     "grant_tool": "request_access",
+     "carry_tool": "checkpoint",
+     "continuous": [
+      "jobs",
+      "env",
+      "ask_human"
+     ]
+    },
+    "assets": [],
+    "organ": {
+     "class": "感知官",
+     "enable_when": "常开；request_access 只在运行时扩权开着时给；checkpoint 与 show 的两种列法只在 h4.carry 开着时给（做完模型）",
+     "control_arm": "无 request_access（开题时一次给全授权）",
+     "retire_signal": "扩权申请的批准率与申请次数长期为 0"
+    },
+    "lineage": {
+     "dossier": "004",
+     "from": [
+      "h3.base@3"
+     ]
+    },
+    "switch": "fires.H3"
+   },
+   "replaces": "h3.base@3"
+  }
+ ]
+}

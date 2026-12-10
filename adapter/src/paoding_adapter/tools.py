@@ -109,10 +109,20 @@ class Session:
     # not_final：没到收尾线）。只计数，进会话记录与日志，
     # 给评测与运维数闸的效果用（19 YH1）；不进事件账，不改会话看到的任何东西
     gate_refusals: dict[str, int] = field(default_factory=dict)
-    # 压缩接续带锚（焚决 22 第 5 节，h4.carry 开着时会话运行器置上）：anchored 即火的同名参数（核不核留档编号）；
-    # note 是 checkpoint 交来、核过的那份摘要，会话运行器拿去拼接续包后清掉
+    # 接续（焚决 24，h4.carry 开着时会话运行器置上）。carry_anchored 即火的同名参数（核不核留档编号）；
+    # carry_lines 是三条线（没接运行流水即 None：笔记照记，不因笔记换窗）；carry_size 是最近一次模型请求的上下文
+    # 大小（token）；carry_nudge 是到软线时随工具返回带的那句话，carry_nudged 是这个窗口说过了没有；
+    # carry_asking 是硬线那一轮（会话运行器请模型补一笔）。
+    # checkpoint 记下一笔之后置两样：note_at 是这一笔是第几次工具调用（硬线时看最近记没记过）；carry_switch 是
+    # 这一笔要不要换窗、哪一种（topic | soft | hard），会话运行器在安全的中断点换，换完清掉
     carry_anchored: bool = True
-    carry_note: dict[str, Any] | None = None
+    carry_lines: dict[str, int] | None = None
+    carry_size: int = 0
+    carry_nudge: str = ""
+    carry_nudged: bool = False
+    carry_asking: bool = False
+    carry_switch: str | None = None
+    note_at: int | None = None
 
 
 class EnvPort(TaskEnvPort, Protocol):
@@ -309,6 +319,11 @@ class ToolHost:
         lines = self._crossed()
         if lines:
             extra["crossed"] = lines
+        # 接续开着：上下文到软线时说一次（每个窗口一次），请模型记一笔好换窗（焚决 24 第 5.4 节）
+        ln = self.s.carry_lines
+        if ln and not self.s.carry_nudged and name != "checkpoint" and self.s.carry_size >= ln["soft"]:
+            self.s.carry_nudged = True
+            extra["context"] = self.s.carry_nudge
         sig = sit.signature(name, args if isinstance(args, Mapping) else {})
         if sit.failed(name, out):
             n = self._fails[sig] = self._fails.get(sig, 0) + 1
@@ -620,12 +635,18 @@ class ToolHost:
             for x in rows
         ]
 
-    # ---------- checkpoint（压缩接续带锚，焚决 22 第 5 节；h4.carry 开着才有） ----------
+    # ---------- checkpoint 与进度账（接续，焚决 24；h4.carry 开着才有） ----------
+
+    def _blob(self, h: str) -> bytes:
+        return bytes(self.blobs.get(h))
 
     def _checkpoint(self, a: Obj) -> dict[str, Any]:
-        """接续摘要：会话运行器到线时请模型交一份。已确认的事实每条要带留档编号，这里按计划引用的同一套检查核对
-        （存在、属于本题、类别可采信），核不过的不丢、挪进 unverified 并告诉模型为什么。不提交事件：核过的摘要交给
-        会话运行器，它连同账里的数据拼成接续包登记（求解席位已有的 register_artifact）。凭据先遮掉。"""
+        """进度账的一笔（焚决 24 第 5.1 节）：哪个事项、做到哪、新确认的事实、排除的路、约束、下一步。随时可记。
+        已确认的事实每条要带留档编号，这里当场核（存在、属于本题、类别可采信），核不过的不丢、记成未核实，并在
+        这次返回里就告诉模型是哪条、为什么。核过的这一笔以会话令牌登记为 authored 类留档，parents 指上一笔，
+        成链：之后它是账的一部分，换窗、会话重起都从账里拼现状。凭据先遮掉。
+        返回里回显现有的事项名（免得同一件事前后两个名字）。这一笔要不要换窗由三条线定（carry.on_note），
+        硬线那一轮收下即换；要换时请模型结束这一轮，会话运行器在安全的中断点换。"""
         try:
             got = carry.parse(a.raw)
         except carry.Bad as e:
@@ -633,17 +654,62 @@ class ToolHost:
         got, masked = _mask_deep(got, self.s.secrets)
         arts = self.reader.state["artifacts"]
         note = carry.check(got, lambda r: carry.ref_why(arts, self.s.pid, r), self.s.carry_anchored)
-        self.s.carry_note = note
+        before = carry.notes_of(arts, self.s.pid, self._blob)
+        data = carry.note_bytes(note, self.s.lease_id)
+        body: dict[str, Any] = {
+            "hash": self.blobs.put(data),
+            "size": len(data),
+            "media_type": carry.NOTE_MEDIA,
+            "class": "authored",
+        }
+        if before:
+            body["parents"] = [before[-1]["id"]]
+        out = self.graph.submit(
+            self.s.token,
+            self.s.pid,
+            f"note:{self.s.lease_id}:{self._nonce}:{self._n}",
+            [{"op": "register_artifact", "body": body}],
+        )
+        if not out["ok"]:
+            r = out["results"][0]
+            return _err(r.get("code", "schema_error"), r.get("detail", ""))
+        aid = str(out["results"][0]["id"])
+        folded = carry.fold([*before, {**note, "id": aid}])
+        self.s.note_at = self._n
+        ln = self.s.carry_lines
+        switch = (
+            "hard" if self.s.carry_asking else carry.on_note(self.s.carry_size, note.get("state"), ln) if ln else None
+        )
+        # 上一笔已经要换窗、还没换成（模型没停手，接着又记了一笔）：这一笔不把它取消掉
+        switch = self.s.carry_switch = switch or self.s.carry_switch
         res: dict[str, Any] = {
             "ok": True,
-            "confirmed": len(note["confirmed"]),
-            "detail": "收下了。不要再调用别的工具，直接结束这一轮；系统换一个新窗口，带着计划、摘要与工作区接着做。",
+            "noted": aid,
+            "items": carry.names(folded),
+            "detail": "记下了。不要再调用别的工具，直接结束这一轮：系统换一个新窗口，带着进度账与工作区接着做。"
+            if switch
+            else "记下了，接着做。",
         }
-        if note["unverified"]:
+        if note.get("unverified"):
             res["unverified"] = [{"fact": x["fact"], "why": x["why"]} for x in note["unverified"]]
         if masked:
-            res["masked"] = "摘要里有原话里的凭据，已遮盖后再记；以后不要把凭据写进摘要"
+            res["masked"] = "这一笔里有原话里的凭据，已遮盖后再记；以后不要把凭据写进笔记"
         return res
+
+    def _ledger(self, lst: str, a: Obj) -> dict[str, Any]:
+        """show 的两种列法（焚决 24 第 5.5 节，h4.carry 开着才有）：从账里取笔记链与活动清单，交给纯函数
+        carry.listed。读回的东西照常进窗口。"""
+        arts, pid = self.reader.state["artifacts"], self.s.pid
+        rng = a.array("range", None)
+        if rng and (len(rng) != 2 or not all(isinstance(x, int) and not isinstance(x, bool) for x in rng)):
+            raise BadBody("range 须为两个整数 [起, 止]（序号）")
+        return carry.listed(
+            lst,
+            carry.notes_of(arts, pid, self._blob),
+            carry.activity(arts, pid, lambda t: creds.mask(t, self.s.secrets)[0] if self.s.secrets else t),
+            item=a.opt_string("item"),
+            rng=(int(rng[0]), int(rng[1])) if rng else None,
+        )
 
     # ---------- spawn 与 writeback（做完模型的子任务，17 §8.5；体质修炼 011） ----------
 
@@ -1593,8 +1659,11 @@ class ToolHost:
                     out["body_ref"] = node["body_ref"]
             return out
         lst = a.string("list", "frontier")
-        if lst not in ("frontier", "all", "hints", "budget"):
-            raise BadBody("list 只取 frontier|all|hints|budget")
+        lists = ("frontier", "all", "hints", "budget", *(carry.LEDGER_LISTS if "checkpoint" in self.s.tools else ()))
+        if lst not in lists:
+            raise BadBody(f"list 只取 {'|'.join(lists)}")
+        if lst in carry.LEDGER_LISTS:
+            return self._ledger(lst, a)
         if lst == "budget":
             return dict(self.reader.budget(pid))
         if lst == "hints":
@@ -1834,6 +1903,21 @@ def tool_schemas(
     }
     if task_env:
         s.update(_TASK_TOOLS)
+    if "checkpoint" in tools:  # 接续开着（焚决 24 第 5.5 节）：show 多两种列法；关着时一字不变
+        show: dict[str, Any] = dict(s["show"])
+        props: dict[str, Any] = show["inputSchema"]["properties"]
+        s["show"] = {
+            "description": show["description"]
+            + "list=activity 是操作清单（每条命令一行，range 按序号翻），list=notes 是进度账；都可以加 item。",
+            "inputSchema": {
+                **show["inputSchema"],
+                "properties": {
+                    **props,
+                    "list": {"enum": [*props["list"]["enum"], *carry.LEDGER_LISTS]},
+                    "item": {"type": "string"},
+                },
+            },
+        }
     if order is None:
         order = tool_order(current())
     return [{"name": n, **s[n]} for n in order if n in tools]
@@ -1959,16 +2043,17 @@ _TASK_TOOLS: dict[str, dict[str, Any]] = {
         },
     },
     "checkpoint": {
-        "description": "接续摘要：上下文快到线时系统会请你交一份，交了之后换一个新窗口接着做。"
-        "confirmed 是已经确认的事实，每条写 fact 与支撑它的留档编号 refs"
-        "（exec 返回的 artifact、题目材料或资料的编号），编号核不过或没写的挪进“未验证”；"
-        "ruled_out 是排除了的路（各带原因），in_flight 是在途的事（后台任务、等着的申请与求助），"
-        "next 是下一步，open 是还没想明白的问题。每条一句话。"
-        "计划、工作区与最近几次调用的原文系统会原样带过去，不用抄。",
+        "description": "进度账：随时记一小笔，系统换窗口、会话重起都靠它接上。做完或放下一个事项时记"
+        "（item 是事项的短名，同一件事一直用同一个名字；state 取 done 或 dropped）；确认了要紧的事实时记；"
+        "系统说上下文长了时记。只写新增的：confirmed 每条是 fact 加支撑它的留档编号 refs（核不过的记成未核实）；"
+        "ruled_out 是排除的路与原因；constraints 是运行中才知道、之后必须守的限制；"
+        "in_flight、next、open 是在途的事、下一步、没解决的疑问（写了就整栏替换）。每条一句话。",
         "inputSchema": {
             "type": "object",
             "additionalProperties": False,
             "properties": {
+                "item": {"type": "string"},
+                "state": {"enum": ["doing", "done", "dropped"]},
                 "confirmed": {
                     "type": "array",
                     "items": {
@@ -1982,6 +2067,7 @@ _TASK_TOOLS: dict[str, dict[str, Any]] = {
                     },
                 },
                 "ruled_out": {"type": "array", "items": {"type": "string"}},
+                "constraints": {"type": "array", "items": {"type": "string"}},
                 "in_flight": {"type": "array", "items": {"type": "string"}},
                 "next": {"type": "array", "items": {"type": "string"}},
                 "open": {"type": "array", "items": {"type": "string"}},

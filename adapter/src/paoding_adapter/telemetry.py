@@ -61,6 +61,11 @@ FIELDS: Mapping[str, frozenset[str]] = {
             "asked_wait",
             "gate_refusals",
             "window",
+            # 接续（event=carry，焚决 24）：换窗的来由（topic | soft | hard | start）、换之前的上下文（token）、
+            # 新窗口“⑧ 接续”一节的字数
+            "trigger",
+            "tokens",
+            "landing",
         }
     ),
     "sched": frozenset({"event", "why", "role", "target", "lease", "in_flight", "retry", "wait_s"}),
