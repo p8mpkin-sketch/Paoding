@@ -52,7 +52,7 @@ r7 把计划那一批汰了（[23 §5.4](./23-survival.md)）：开局先列、�
 
 ### 3.1 事项时限
 
-纯函数 `item_box(notes, now, ttc_s, params) -> list[Nudge]`，`notes` 是 24 的 `fold` 之后的事项表，每项带名字、状态、第一次出现的时刻、最近一条已确认事实的时刻。
+纯函数 `item_box(segments, events, now, ttc_s, params) -> list[Nudge]`。输入取自 24（组件外经 `paoding_adapter.contract.carry`）：`carry.segments` 给每段的事项、状态、首末调用与那一笔笔记；`carry.notes_of` 给每一笔笔记带没带新的已确认事实（未核实的不算）。留档记录本身不带时刻，时刻取事件账里这笔笔记登记（`register_artifact`）那条事件的时间，确定、可回放。时刻对不上时退一步按调用次数算（这个事项记下第一笔之后又跑了多少条命令、最近一次确认之后多少条），与 24 的换窗线同一种口径；用哪一种，第 6 节等 r9 定。
 
 - **这一遍的每项时限**：`box = 夹在 [item_min_s, item_cap_s] 里的 (离收尾的时间 × pass_share)`，同 `Situation.first_pass`。系统不知道一共有几项，模型没记的项也看不见，所以不按项数均分，只按离收尾的时间取一份。参数沿用 `broad_first` 的三个，占位值不变。
 - **什么时候说**：当前在做（`doing`）的那一项，同时满足两条：
