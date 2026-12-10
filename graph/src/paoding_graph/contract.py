@@ -30,7 +30,7 @@ ADMISSIBLE_CLASSES = frozenset({"exec", "judge", "input"})  # authored 永不入
 from typing import Protocol  # noqa: E402
 
 from . import views  # noqa: E402,F401
-from .blobs import BlobError, BlobNotFound, BlobStore, CorruptBlob, Readable  # noqa: E402,F401
+from .blobs import MAX_BLOB, BlobError, BlobNotFound, BlobStore, BlobTooLarge, CorruptBlob, Readable  # noqa: E402,F401
 
 # 同种基质的第二个实例（v1.5 通鉴日志，规格 2.4）：事件日志、重放与状态哈希、等级重算都复用这里的实现
 from .eventlog import BatchRejected, EventLog  # noqa: E402,F401

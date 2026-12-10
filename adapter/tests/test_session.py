@@ -358,6 +358,43 @@ def test_a_tool_the_prompt_promises_but_the_cli_does_not_offer_is_logged_and_rec
     assert doc["tools_missing"] == ["Edit"]
 
 
+def test_thinking_progress_events_are_counted_not_kept_in_the_record(rig):
+    """CLI 流式吐思考时每一小段一条的进度事件不进 events（长会话里它们能把会话记录撑过 Blob 上限）：
+    会话记录里只留条数；别的事件照收。"""
+    lid = lease_bootstrap(rig.graph)
+    rig.script([{**sub(final={"outcome": "nothing"}), "think": "想一想", "progress": 40}])
+    rec = rig.run(lid)
+    assert rec.release and rec.release["ok"] and rec.transcript_ref is not None
+    assert not [e for e in rec.events if e.get("subtype") == "thinking_tokens"]
+    assert rec.progress == {"thinking_tokens": 40}
+    doc = json.loads(rig.blobs.get(rig.graph.state["artifacts"][rec.transcript_ref]["hash"]))
+    assert doc["progress"] == {"thinking_tokens": 40}
+    assert [e["type"] for e in doc["events"]] == ["system", "assistant", "user", "result"]
+    assert doc["events"][1]["message"]["content"][0] == {"type": "thinking", "thinking": "想一想"}  # 思考块本身照留
+
+
+def test_an_oversized_record_keeps_head_and_tail_and_says_it_was_cut():
+    """会话记录超过 Blob 上限：留头尾、去中间、写明截了什么（契约 2 的“截断由采集方负责”）；没超的原样。"""
+    from paoding_adapter.session import fit_record
+
+    small = {"lease": "l1", "events": [{"n": 1}], "tool_calls": []}
+    assert fit_record(small, cap=1 << 20) == json.dumps(small, ensure_ascii=False, sort_keys=True).encode()
+    events = [{"n": i, "pad": "x" * 200} for i in range(2000)]
+    calls = [{"n": i, "result": "y" * 100} for i in range(50)]
+    rec = {"lease": "l1", "status": "released", "final": {"outcome": "found"}, "events": events, "tool_calls": calls}
+    cap = 64 * 1024
+    data = fit_record(rec, cap=cap)
+    assert len(data) <= cap
+    doc = json.loads(data)
+    cut = doc["truncated"]
+    assert cut["bytes"] > cap and cut["events"]["total"] == 2000
+    h, t = cut["events"]["head"], cut["events"]["tail"]
+    assert h > 0 and t > 0 and len(doc["events"]) == h + t < 2000
+    assert doc["events"][0]["n"] == 0 and doc["events"][-1]["n"] == 1999  # 头尾都在
+    assert doc["tool_calls"] == calls and "tool_calls" not in cut  # 截 events 就够了，调用一条不少
+    assert doc["final"] == {"outcome": "found"}
+
+
 def test_reason_session_has_no_exec(rig):
     lid = lease_bootstrap(rig.graph)
     rig.graph.submit("tok-sinan", "p1", "rel", [{"op": "release", "body": {"lease": lid, "outcome": "nothing"}}])
