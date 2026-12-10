@@ -132,7 +132,7 @@
    "h1.solo": 9,
    "h1.recall": 1,
    "h1.review": 3,
-   "h2.sinan": 5,
+   "h2.sinan": 6,
    "h3.base": 5,
    "h3.kb": 1,
    "h4.views-notes": 1,
@@ -615,6 +615,30 @@
      "note": "退回三次：钱与墙钟都还没到收尾线，主循环就想交部分完成，闸把它推回去接着做；推回去以后又做了一阵，没有再得分。收尾线一到闸就放行，这一场是钱先到：收尾线按求解会话自己的预留算，预留只是整轮扣掉复核份额的那一截，复核实际只用了份额的零头，整轮的钱还剩一截没用。单臂，归不了功"
     }
    ]
+  },
+  {
+   "id": "focus-box",
+   "name": "按题限时：一个工作对象连着做太久、又没有新确认，就提醒先记一笔换一件",
+   "class": "能力",
+   "status": "trial",
+   "default": "off",
+   "since": [
+    313,
+    318,
+    323
+   ],
+   "origin": "19 YH5 先广后深（吞 DSH 的先快后深，h2.sinan@4 的 broad_first，缺省关）；25 改给串行主循环：单位从计划项换成引擎看得到的工作对象（24 的 focus_of），只提醒不拦",
+   "switch": {
+    "fire": "h2.sinan",
+    "param": "broad_first.serial",
+    "off": false
+   },
+   "tools": [],
+   "signature": [
+    "nudge:focus-box"
+   ],
+   "evidence": [],
+   "note": "登记在先：h2.sinan@6（建在缺省功法现用的 @4 上，broad_first 加 serial，缺省关）由随后的被量改动加。缺省关，不占名额。下一场开着它跑，对照 r9（25 第 5 节预登记）。签名 nudge:focus-box 数运行流水里返回带了这句提醒的工具调用；提醒是会话里的一句话、不是题上的事实，不进事件账（25 第 3.4 节：不碰内核）"
   },
   {
    "id": "unattended",

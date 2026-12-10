@@ -379,10 +379,33 @@ def test_usage_counts_events_by_kind_and_idem_prefix() -> None:
     assert cw.check(ok, fires()) == []  # 账上认得 event 签名
 
 
+def test_usage_counts_nudges_said_on_tool_rows() -> None:
+    """提醒（焚决 25 的按题限时）记在那次工具调用的 tool 行上，键 `nudge` 是提醒的名字：一行算一次，
+    不是字符串或空串的不认；session 行上同名的键不算（提醒只随工具返回说）。工具本身的次数照数。"""
+    rows = [
+        {"n": 1, "kind": "tool", "lease": "l1", "tool": "exec", "ok": True, "nudge": "focus-box"},
+        {"n": 2, "kind": "tool", "lease": "l1", "tool": "exec", "ok": True},
+        {"n": 3, "kind": "tool", "lease": "l1", "tool": "show", "ok": True, "nudge": "focus-box"},
+        {"n": 4, "kind": "tool", "lease": "l1", "tool": "exec", "ok": True, "nudge": "other"},
+        {"n": 5, "kind": "tool", "lease": "l1", "tool": "exec", "ok": True, "nudge": ""},
+        {"n": 6, "kind": "tool", "lease": "l1", "tool": "exec", "ok": True, "nudge": {"focus-box": 1}},
+        {"n": 7, "kind": "session", "lease": "l1", "event": "end", "nudge": "focus-box"},
+    ]
+    doc = ledger(piece("box", signature=["nudge:focus-box", "tool:exec"]), piece("quiet", signature=["nudge:x"]))
+    assert cw.usage(rows, doc) == {
+        "box": {"nudge:focus-box": 2, "tool:exec": 5},
+        "quiet": {"nudge:x": 0},
+    }
+    assert "quiet：没用上" in "\n".join(cw.usage_lines(cw.usage(rows, doc)))
+    ok = ok_ledger()
+    ok["pieces"][2]["signature"] = ["nudge:focus-box"]
+    assert cw.check(ok, fires()) == []  # 账上认得 nudge 签名
+
+
 def test_readout_carries_the_pieces_section(tmp_path: Path) -> None:
     doc = ledger(piece("plan", **PLAN))
     r = ro.readout([], ROWS, "p1", ledger=doc)
-    assert r["readout"] == ro.VERSION == 6 and r["pieces"] == {"plan": {"tool:plan": 2}}
+    assert r["readout"] == ro.VERSION == 7 and r["pieces"] == {"plan": {"tool:plan": 2}}
     assert "## 各件用没用（存亡账，焚决 23）" in ro.markdown(r) and "plan：用上了" in ro.markdown(r)
     live = ro.readout([], ROWS, "p1")["pieces"]  # 缺省读仓库里的账：只列没汰的
     assert set(live) >= {"delivery-gate", "carry"} and "plan" not in live
