@@ -7,7 +7,7 @@
 
 种类与字段在 FIELDS 里列死（会话是哪一种用 role：bootstrap、reason、explore、solve、verify……）：
 
-- `tool`：会话的每次工具调用。租约、工具名、成败、错误码、耗时。
+- `tool`：会话的每次工具调用。租约、工具名、成败、错误码、耗时；show 翻操作清单或进度账时多记是哪一种（list）。
 - `session`：会话开始（event=start）与结束（event=end）。结束一条把散在三处的结局合在一起：运行器的状态、
   释放时的结局、CLI 最后一轮自报的结束方式（cli_end）与退出码、轮数、工具次数、耗时、花费、交付或写回的结局、
   交付闸退回的计数。
@@ -39,7 +39,8 @@ from typing import Any
 LOG = logging.getLogger("adapter")
 
 FIELDS: Mapping[str, frozenset[str]] = {
-    "tool": frozenset({"lease", "tool", "ok", "code", "ms"}),
+    # list：show 用的是接续的哪一种列法（activity | notes；别的调用没有这个键）
+    "tool": frozenset({"lease", "tool", "ok", "code", "ms", "list"}),
     "session": frozenset(
         {
             "lease",
@@ -61,6 +62,11 @@ FIELDS: Mapping[str, frozenset[str]] = {
             "asked_wait",
             "gate_refusals",
             "window",
+            # 接续（event=carry，焚决 24）：换窗的来由（topic | soft | hard | start）、换之前的上下文（token）、
+            # 新窗口“⑧ 接续”一节的字数
+            "trigger",
+            "tokens",
+            "landing",
         }
     ),
     "sched": frozenset({"event", "why", "role", "target", "lease", "in_flight", "retry", "wait_s"}),

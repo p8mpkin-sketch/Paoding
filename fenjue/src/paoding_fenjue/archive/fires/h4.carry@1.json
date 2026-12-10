@@ -1,0 +1,32 @@
+{
+ "id": "h4.carry",
+ "ver": 1,
+ "slot": "H4",
+ "ports": [
+  "M1:register_artifact",
+  "M4"
+ ],
+ "params": {
+  "on": false,
+  "window_pct": 75,
+  "headroom_tokens": 32768,
+  "use_compact_at": true,
+  "recent_pairs": 10,
+  "anchored": true,
+  "cli_margin_pct": 10,
+  "ask": "上下文快到线了。用 checkpoint 交一份接续摘要：已经确认的事实（每条带留档编号）、已经排除的路（带原因）、在途的事、下一步、还没想明白的问题。交了之后系统换一个新窗口，带着计划、摘要与工作区接着做。",
+  "resume": "上下文已经接续。计划、摘要与工作区都在上面，接着做。"
+ },
+ "assets": [],
+ "organ": {
+  "class": "感知官",
+  "enable_when": "做完模型的求解会话与子任务，参数 on 为 true（缺省关）",
+  "control_arm": "on 为 false：CLI 自己压缩（模型档案的 compact_at）",
+  "retire_signal": "同一组题上 CLI 自带的压缩在共有维与异火维上都不输（17 第 12.1 节 H4 那一行）"
+ },
+ "lineage": {
+  "dossier": "003",
+  "from": []
+ },
+ "switch": "fires.H4"
+}
