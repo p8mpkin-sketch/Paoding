@@ -197,12 +197,12 @@ const unitState = (u: Unit<Entry>): XState => { const items = unitItems(u); retu
 const unitFails = (u: Unit<Entry>): number => (u.type === "run" ? u.run.steps.filter((st) => stateOf(st.items, [...new Set(st.items.flatMap(flagsOf))]) === "bad").length : unitState(u) === "bad" ? 1 : 0);
 
 /**
- * 这个单元单独成点、并把组断开：人的操作、在做、等批、交付、判定；出错的只有排在最后（后面没有再接着做）才算。
+ * 这个单元单独成点、并把组断开：人的操作、在做、等批、交付、判定、上下文接续；出错的只有排在最后（后面没有再接着做）才算。
  * last：它是不是这一串里的最后一个。
  */
 function breaks(u: Unit<Entry>, last: boolean): boolean {
   const items = unitItems(u);
-  if (items.some((x) => x.kind === "judge" || x.kind === "deliver" || byHuman(x))) return true;
+  if (items.some((x) => x.kind === "judge" || x.kind === "deliver" || x.kind === "carry" || byHuman(x))) return true;
   const st = unitState(u);
   if (st === "bad") return last;
   return st !== "idle" && st !== "warn";

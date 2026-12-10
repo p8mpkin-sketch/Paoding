@@ -4,9 +4,10 @@
 // 一条一行（时刻、种类、一句话摘要，右侧是状态与用时），点开才有命令全文、输出、思考全文；出错、输出被截断、
 // 模型输出到上限、人插手的地方在一行里就标出来。连续同类的调用并成一行带计数（规则在 model/groups.ts，与执行图共用）。
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Brain, ChevronRight, Coins, CornerDownLeft, Cpu, FileText, Flag, KeyRound, Lightbulb, MessageSquare, PackageCheck, Play, Scale, Scissors, Terminal, TriangleAlert, User, Wrench, type LucideIcon } from "lucide-react";
+import { Brain, ChevronRight, Coins, CornerDownLeft, Cpu, FileText, Flag, KeyRound, Lightbulb, MessageSquare, PackageCheck, Play, RefreshCw, Scale, Scissors, Terminal, TriangleAlert, User, Wrench, type LucideIcon } from "lucide-react";
 import type { Run } from "../model/groups";
 import { group, headline, sigParts } from "../model/groups";
+import { memoOf } from "../model/memo";
 import { isSubTarget } from "../model/plan";
 import type { ActFeed, Entry, Filter, SessionGroup, Trace } from "../model/trace";
 import { buildTrace, byHuman, commandOf, dur, entryAtom, FILTER_WORD, FILTERS, FLAG_WORD, flagsOf, isExec, matches, STOP_WORD, tok } from "../model/trace";
@@ -126,7 +127,8 @@ export function labelOf(x: Entry): { label: string; sub: string } {
       const exec = (x.ev?.body as { exec?: { command?: string } } | undefined)?.exec;
       return { label: x.tool ?? "工具", sub: (exec?.command ?? x.text).slice(0, 22) };
     }
-    case "file": return { label: "文件", sub: x.artifact ?? "" };
+    case "file": return { label: x.ev && memoOf(x.ev) ? "进度笔记" : "文件", sub: x.artifact ?? "" };
+    case "carry": { const m = x.ev ? memoOf(x.ev) : null; return { label: "上下文接续", sub: m?.kind === "carry" && m.n !== null ? (m.n === 0 ? "接着之前的会话" : `第 ${m.n} 次`) : "" }; }
     case "session": return { label: x.ev?.kind === "lease" ? "会话开始" : "会话结束", sub: x.lease ?? "" };
     case "end": return { label: "一轮结束", sub: (x.item as ActEnd).ok ? "" : "异常" };
     default: {
@@ -136,9 +138,9 @@ export function labelOf(x: Entry): { label: string; sub: string } {
   }
 }
 
-const KIND_LABEL: Record<string, string> = { think: "思考", turn: "模型", cost: "模型", say: "自述", call: "工具", end: "轮末", file: "文件" };
+const KIND_LABEL: Record<string, string> = { think: "思考", turn: "模型", cost: "模型", say: "自述", call: "工具", end: "轮末", file: "文件", carry: "接续" };
 const KIND_ICON: Record<string, LucideIcon> = {
-  think: Brain, turn: Cpu, cost: Cpu, say: MessageSquare, call: Wrench, end: CornerDownLeft, file: FileText,
+  think: Brain, turn: Cpu, cost: Cpu, say: MessageSquare, call: Wrench, end: CornerDownLeft, file: FileText, carry: RefreshCw,
   session: Play, plan: Lightbulb, human: User, scope: KeyRound, deliver: PackageCheck, judge: Scale, budget: Coins, alert: TriangleAlert,
 };
 const STATE_WORD: Record<string, string> = { now: "进行中", ok: "成功", bad: "出错", gone: "没等到结果" };

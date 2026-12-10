@@ -5,10 +5,11 @@ import type { ActCall, ActItem, ActResult, ActThink, ActTurn } from "../api/acti
 import type { Event } from "../api/types";
 import type { Atom } from "./groups";
 import { sigOf } from "./groups";
+import { CARRY_MEDIA } from "./memo";
 
 export type Kind =
   | "think" | "turn" | "cost" | "say" | "call" | "end"
-  | "session" | "file" | "plan" | "human" | "scope" | "deliver" | "judge" | "budget" | "alert";
+  | "session" | "file" | "carry" | "plan" | "human" | "scope" | "deliver" | "judge" | "budget" | "alert";
 export type Filter = "all" | "think" | "turn" | "tool" | "exec" | "error" | "orch" | "human" | "deliver";
 export const FILTERS: Filter[] = ["all", "think", "turn", "tool", "exec", "error", "orch", "human", "deliver"];
 export const FILTER_WORD: Record<Filter, string> = {
@@ -114,7 +115,7 @@ export function filtersOf(x: Entry): Filter[] {
     case "think": f.push("think"); break;
     case "turn": case "cost": f.push("turn"); break;
     case "call": f.push("tool"); if (x.tool === "exec" || x.ev?.kind === "register_artifact") f.push("exec"); if (x.state === "bad") f.push("error"); break;
-    case "session": case "plan": case "budget": f.push("orch"); break;
+    case "session": case "plan": case "budget": case "carry": f.push("orch"); break;
     case "scope": f.push("human", "orch"); break;
     case "human": f.push("human"); break;
     case "deliver": case "judge": f.push("deliver"); break;
@@ -217,6 +218,8 @@ export function buildTrace(events: Event[], acts: Record<string, ActFeed>): Trac
       const exec = b.exec as B | undefined;
       if (b.class === "exec" && exec) { kind = "call"; tool = str(exec.tool) || "exec"; }
       else if (b.class === "judge") kind = "judge";
+      // 上下文接续是一道分界，单列一类（工作记录里自己占一行）；进度笔记仍算会话登记的文件，跟着前面的动作走
+      else if (b.class === "authored" && b.media_type === CARRY_MEDIA) kind = "carry";
       else kind = "file";
     }
     if (e.kind === "kb_query") tool = "查资料";
