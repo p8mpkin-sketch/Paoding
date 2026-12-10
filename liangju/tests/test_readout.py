@@ -232,6 +232,138 @@ def test_a_long_session_shows_its_tail_and_its_carries():
     assert "## 上下文（分量账的动态半边）" in md and "| checkpoint 1、mechanical 1 |" in md
 
 
+def _turn(n: int, minute: float, size: int, lease: str = "l_1", **f) -> dict:
+    row = {"n": n, "ts": int(minute * MIN), "kind": "turn", "lease": lease, "req": n, "status": 200}
+    return {**row, "in": 1000, "cache_read": size - 1000, "cache_write": 0, "ms": 2000, "first_ms": 300, **f}
+
+
+def _carry(minute: float, trigger: str, status: str = "notes", lease: str = "l_1", **f) -> dict:
+    row = {"n": 0, "ts": int(minute * MIN), "kind": "session", "event": "carry", "lease": lease}
+    return {**row, "status": status, "trigger": trigger, **f}
+
+
+def a_long_run() -> tuple[list[dict], list[dict]]:
+    """一个长会话：开局接上（start）；第 20 分硬线换窗（换窗时上一窗还有一个请求在途，回来得比换窗晚）；
+    第 40 分切题换窗（降得不到一半）；第 50 分一个旁路的小请求（不是边界）；第 60 分命令行自己压缩了一次
+    （骤降，没有我们的记录）。命令：边界之前跑过的在边界之后又跑，就是重复劳动。"""
+    k = Ledger().at(0)
+    k.add("open_problem", title="做六道题", goal={"statement": "做六道题", "accept": "open"})
+
+    def run(minute: float, cmd: str, code: int | None = 0) -> None:
+        k.at(minute).add("register_artifact", "a", **{"class": "exec", "exec": {"command": cmd, "exit_code": code}})
+
+    def note(minute: float) -> None:
+        k.at(minute).add("register_artifact", "a", **{"class": "authored", "media_type": ro.NOTE_MEDIA})
+
+    for i in range(12):  # 硬线之前 12 条：前 2 条在“前 10 条”之外
+        run(5 + i, "ls -la" if i in (0, 11) else f"python step{i}.py", 1 if i == 10 else 0)
+    note(19)
+    run(21, "ls   -la")  # 空白不同也是同一条命令：重复
+    run(22, "python step3.py", 2)  # 重复，而且失败
+    run(23, "python fresh.py")
+    note(39)
+    run(41, "python fresh.py")  # 切题之后又跑了切题之前的
+    run(61, "python step3.py")  # 命令行自压缩之后
+    run(62, "sleep 600", None)  # 没退出的不算失败
+    rs = [
+        {"n": 0, "ts": 0, "kind": "session", "event": "start", "lease": "l_1", "role": "solve"},
+        _carry(0, "start", landing=900),
+        _turn(1, 2, 12_000),
+        _turn(2, 10, 60_000),
+        _turn(3, 19, 100_000),
+        _carry(20, "hard", tokens=100_000, landing=4200),
+        _turn(4, 20.2, 101_000),  # 上一窗在途的那一次，换窗之后才回来
+        _turn(5, 20.5, 15_000),
+        _turn(6, 39, 30_000),
+        _carry(40, "topic", tokens=30_000, landing=2100),
+        _turn(7, 40.5, 18_000),
+        _turn(8, 49, 70_000),
+        _turn(9, 50, 900),  # 旁路的小请求：下一次又回到原来的大小
+        _turn(10, 51, 72_000),
+        _turn(11, 59, 90_000, out=900, usd_milli=4),
+        _turn(12, 60, 9_000),  # 骤降，没有我们的记录：命令行自己压缩的
+        _turn(13, 63, 12_000),
+        _turn(14, 64, 1_000),  # 最后一次：之后没有请求，无从判断，不算
+        {"n": 0, "ts": 65 * MIN, "kind": "tool", "lease": "l_1", "tool": "show", "ok": True, "list": "activity"},
+        {"n": 0, "ts": 65 * MIN, "kind": "tool", "lease": "l_1", "tool": "show", "ok": True, "list": "notes"},
+        {"n": 0, "ts": 65 * MIN, "kind": "tool", "lease": "l_1", "tool": "show", "ok": True},
+        {"n": 0, "ts": 66 * MIN, "kind": "tool", "lease": "l_1", "tool": "show", "ok": True, "list": "notes"},
+    ]
+    return k.events, rs
+
+
+def test_window_switches_are_told_apart_from_the_cli_compacting_by_itself():
+    events, rs = a_long_run()
+    b = ro.boundaries(rs, events, "p1")
+    assert b["switches"] == {"topic": 1, "soft": 0, "hard": 1} and b["cli_compactions"] == 1 and b["starts"] == 1
+    assert b["notes"] == 2 and b["lookups"] == {"activity": 1, "notes": 2} and b["commands"] == 18
+    hard, topic, cli = b["edges"]
+    assert (hard["kind"], hard["mode"], hard["before"], hard["after"], hard["landing"]) == (
+        "hard",
+        "notes",
+        100_000,
+        15_000,
+        4200,
+    )  # 换后的大小跳过还在途的上一窗请求（它和换前一样大，回来得比换窗晚）
+    assert (topic["kind"], topic["before"], topic["after"], topic["ts"]) == ("topic", 30_000, 18_000, 40 * MIN)
+    assert (cli["kind"], cli["mode"], cli["before"], cli["after"], cli["ts"]) == ("cli", None, 90_000, 9_000, 60 * MIN)
+    # 重复劳动：边界之后的头几条里，有几条的命令在边界之前跑过（边界之后才第一次跑的不算）；同一把尺子也量
+    # 边界之前的那几条（与那一段之前跑过的比）
+    assert (hard["cmds_before"], hard["repeat_before"], hard["fail_before"]) == (10, 1, 1)
+    assert (hard["cmds_after"], hard["repeat_after"], hard["fail_after"]) == (6, 3, 1)
+    assert (topic["cmds_after"], topic["repeat_after"], topic["fail_after"]) == (3, 2, 0)
+    assert (topic["cmds_before"], topic["repeat_before"], topic["fail_before"]) == (10, 3, 2)
+    assert (cli["cmds_after"], cli["repeat_after"], cli["fail_after"]) == (2, 1, 0)
+    # 逐会话与合计：新起的会话接上不算换窗
+    r = ro.readout(events, rs, "p1")
+    (s,) = r["sessions"]
+    assert s["carries"] == {"notes": 2} and s["starts"] == 1
+    assert (r["totals"]["carries"], r["totals"]["starts"]) == (2, 1)
+    md = ro.markdown(r)
+    assert "我们换窗 2 次（切题 1、软线 0、硬线 1），命令行自己压缩 1 次，新起的会话接上 1 次（不算换窗）。" in md
+    assert "进度账记了 2 笔；翻操作清单 1 次、翻进度账 2 次。" in md
+    assert "| l_1 | 20.0 | 硬线 | notes | 100000 | 15000 | 10/1/1 | 6/3/1 |" in md
+    assert "| l_1 | 60.0 | 命令行自压缩 | — | 90000 | 9000 | 10/3/2 | 2/1/0 |" in md
+    blob = json.dumps(r, ensure_ascii=False) + md
+    for text in ("ls -la", "step3", "fresh.py", "sleep 600"):
+        assert text not in blob  # 命令只比指纹，原文不进读数
+
+
+def test_a_side_request_and_the_last_request_are_not_boundaries():
+    """旁路的小请求（之后又回到原来的大小）与最后一次请求不算边界；小上下文的涨落也不算。"""
+    ts = [(i, s) for i, s in enumerate((30_000, 900, 31_000, 50_000, 800))]
+    assert ro._drops(ts) == []
+    assert ro._drops([(1, 19_000), (2, 3_000), (3, 4_000)]) == []  # 没到 DROP_MIN
+    assert ro._drops([(1, 60_000), (2, 20_000), (3, 22_000)]) == [
+        {"ts": 2, "before": 60_000, "after": 20_000, "since": 0}
+    ]
+    assert ro._drops([(1, 60_000), (2, 31_000), (3, 33_000)]) == []  # 没降过半
+    # 没有换窗、没有命令的一场：一栏照出，都是零
+    b = ro.boundaries(rows(), a_run().events, "p1")
+    assert b["edges"] == [] and b["switches"] == {"topic": 0, "soft": 0, "hard": 0} and b["cli_compactions"] == 0
+    assert "| — | — | 没有边界 | — | — | — | — | — |" in ro.markdown(ro.readout(a_run().events, rows(), "p1"))
+
+
+def test_a_carry_row_without_a_trigger_still_counts_and_says_so():
+    """第 1 版接续的流水没有 trigger：照样算换窗，来由记成没记。"""
+    rs = [_turn(1, 1, 90_000), {**_carry(2, "hard"), "trigger": None}, _turn(2, 3, 9_000), _turn(3, 4, 10_000)]
+    b = ro.boundaries(rs, [], "p1")
+    assert b["switches"] == {"topic": 0, "soft": 0, "hard": 0, "?": 1} and b["cli_compactions"] == 0
+    assert b["edges"][0]["before"] == 90_000  # 流水没带换前的大小：取换窗之前最后一次请求的
+
+
+def test_requests_are_binned_by_context_size():
+    _, rs = a_long_run()
+    got = ro.bins(rs)
+    assert [g["below"] for g in got] == [*ro.BINS, None]
+    assert [g["requests"] for g in got] == [8, 3, 3, 0]
+    top = got[2]
+    assert (top["ms_median"], top["first_ms_median"], top["out_median"], top["usd_milli_each"]) == (2000, 300, 0, 1.33)
+    assert got[3]["ms_median"] is None
+    md = ro.markdown(ro.readout([], rs, "p1"))
+    assert "| 0–40000 | 8 | 2.0 | 0.3 | 0 | 0.0 |" in md and "| 120000 以上 | 0 | — | — | — | — |" in md
+
+
 def test_outbound_groups_by_the_platform_problem_when_given_a_pattern():
     raw = ro.targets(rows())
     assert [g["target"] for g in raw][0] in {
@@ -265,6 +397,7 @@ def test_the_whole_readout_and_its_markdown_carry_no_text_from_the_ledger(tmp_pa
         "gate_refusals": 1,
         "net": 3,
         "carries": 0,
+        "starts": 0,
     }
     assert r["end_reasons"] == {"released/done/success": 1, "released/nothing/success": 1}
     m = r["milestones"]
