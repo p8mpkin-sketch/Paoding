@@ -53,6 +53,8 @@ TOOL_EVENTS: dict[str, tuple[str, ...]] = {
     "plan": ("plan",),  # 列计划、改一项的状态与那一句话
     "spawn": ("spawn",),  # 主循环把计划里的一项交给子任务；只带 wait_s 等、空参看清单不提交
     "writeback": ("plan",),  # 子任务写回它那一项（提交 plan，只改交给它的那一项）
+    # 接续的进度账（h4.carry@2，焚决 24）：一笔笔记核过编号之后登记为 authored 类留档，parents 指上一笔
+    "checkpoint": ("register_artifact",),
 }
 
 

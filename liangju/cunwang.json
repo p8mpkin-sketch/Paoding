@@ -485,15 +485,16 @@
   },
   {
    "id": "carry",
-   "name": "压缩接续带锚",
+   "name": "接续：账即记忆（进度账、活动清单、确定性换窗）",
    "class": "能力",
    "status": "trial",
    "default": "off",
    "since": [
     290,
-    295
+    295,
+    308
    ],
-   "origin": "22，吞 ZCode 与 DeepSeek Harness 的压缩接续",
+   "origin": "22，吞 ZCode 与 DeepSeek Harness 的压缩接续；24 改版为账即记忆（h4.carry@2）：平时记、换窗只是对账的投影",
    "switch": {
     "fire": "h4.carry",
     "param": "on",
@@ -503,10 +504,11 @@
     "checkpoint"
    ],
    "signature": [
-    "carry"
+    "carry",
+    "tool:checkpoint"
    ],
    "evidence": [],
-   "note": "在炼档 003 里，还没进功法；打开那一版要实战读数"
+   "note": "@1（炼档 003）从没开过、没有读数；24 把它改成 @2（炼档 004）：checkpoint 从到线交一次摘要改成随时记一笔，换窗不调模型。同一个开关、同一件，缺省关着不占名额，还没进功法。打开要等一场只开这一件的长场实战判赢（24 第 7 节预登记的 r9：与 r8 同题、同上限）；签名里 carry 数换了几次窗，tool:checkpoint 数记了几笔"
   },
   {
    "id": "ctx-window",
