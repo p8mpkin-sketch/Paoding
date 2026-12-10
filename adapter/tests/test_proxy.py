@@ -72,6 +72,18 @@ def test_metering_writes_cost_event(proxy, graph, upstream, stream):
     assert proxy.task("t").spent_usd_milli == 5
 
 
+def test_metering_rounds_the_running_total_not_each_request(proxy, graph, upstream):
+    """每次 4.75 毫美元：逐次向上取整要记 5+5+5+5=20，先累计后取整记 19，差额落在最后一次（可以是 4）。"""
+    lid = lease_bootstrap(graph)
+    proxy.register_task("t", lid, "p1", 1000)
+    for _ in range(4):
+        assert call(proxy, "t")[0] == 200
+    assert [c["usd_milli"] for c in costs(graph)] == [5, 5, 5, 4]
+    t = proxy.task("t")
+    assert t.spent_usd_milli == 19 and t.spent_nano == 4 * 4_750_000
+    assert proxy.global_spent == 19 and proxy.problem_spent["p1"] == 19
+
+
 def test_unknown_model_billed_at_highest_tier():
     pt = PriceTable.load(PRICES)
     u = {"input_tokens": 1_000_000}
