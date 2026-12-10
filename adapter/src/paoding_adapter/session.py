@@ -1479,7 +1479,11 @@ def _tool_rows(
     """一次工具调用进运行流水（19 YH12）：一条 tool（工具面以外的名字调用方已换成 ?，模型写的不照抄）；做完模型的
     exec 连过的目标各一条 net。"""
     failed = out.get("ok") is False
-    tel.emit(pid, "tool", lease=lease_id, tool=name, ok=not failed, code=out.get("code") if failed else None, ms=ms)
+    # show 的两种列法（接续开着才有，焚决 24 第 5.5 节）记下是哪一种：读数数“找回用没用上”
+    lst = {"list": out["list"]} if out.get("list") in cy.LEDGER_LISTS else {}
+    tel.emit(
+        pid, "tool", lease=lease_id, tool=name, ok=not failed, code=out.get("code") if failed else None, ms=ms, **lst
+    )
     code = out.get("exit_code")
     for target in meta.get("net") or ():
         tel.emit(pid, "net", lease=lease_id, target=target, exit=code if type(code) is int else None, ms=ms)

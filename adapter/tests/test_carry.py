@@ -1146,7 +1146,7 @@ def test_a_window_that_opens_over_the_hard_line_is_not_switched_again(rig, upstr
     assert last["ok"] is True and last["detail"] == "记下了，接着做。"
 
 
-def test_whatever_is_left_out_keeps_a_handle_and_reads_back(rig, upstream):  # noqa: F811
+def test_whatever_is_left_out_keeps_a_handle_and_reads_back(rig, upstream, tmp_path):  # noqa: F811
     """读数：没带进新窗口的都留了编号，一次 show 读得回。落地预算压得很小，逼它丢：新窗口里用 show 的两种列法
     把进度账与操作清单翻出来，再按编号读一份留档的原文。"""
     g, r = rig
@@ -1189,6 +1189,11 @@ def test_whatever_is_left_out_keeps_a_handle_and_reads_back(rig, upstream):  # n
     assert raw["artifact"] == execs[0] and raw["text"].startswith("$ echo seen")
     assert [ln.split()[0] for ln in ranged["rows"]] == ["2", "3"] and ranged["total"] == 3
     assert "item" not in other and other["items"] == ["长题（在做）"]
+    # 运行流水记下每次翻的是哪一种（读数数“找回用没用上”）；别的调用没有这个键
+    rows = [json.loads(x) for x in (tmp_path / "telemetry" / "p1.jsonl").read_text().splitlines()]
+    tools = [x for x in rows if x["kind"] == "tool"]
+    assert [x["list"] for x in tools if "list" in x] == ["notes", "activity", "activity", "notes"]
+    assert all(x["tool"] == "show" for x in tools if "list" in x) and any("list" not in x for x in tools)
 
 
 def test_a_registered_small_window_lowers_the_hard_line_and_lifts_the_cli_line(rig, upstream):  # noqa: F811
