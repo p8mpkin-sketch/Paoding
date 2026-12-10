@@ -12,7 +12,8 @@
 `<脚本>.resumed`）。每一轮拿到的提示词（-p）逐行追加到脚本旁的 `<脚本>.prompts`，测试拿它看续接词。
 步骤：{"tool": 名, "input": {...}, "say"?: 自述} | {"say": 自述}（只说话、不调工具的一回合）| {"exit": 码}
 | {"hang": 秒}。
-say 是同一条 assistant 消息里工具调用前的文字块（自述）。
+say 是同一条 assistant 消息里工具调用前的文字块（自述）。progress: n 在这一步的 assistant 消息之前先发 n 条思考进度事件
+（type=system，subtype=thinking_tokens，与真 CLI 流式吐思考时的那种同形）。
 input 里形如 "$r3.artifact" 的字符串替换为第 3 步工具结果的字段（步号从 0 起）；
 字段可以逐级取，例如 "$r0.items.0.id"。
 只用标准库；以 python -I 运行，不导入工作区里的任何东西。
@@ -200,6 +201,17 @@ def main() -> None:
                 }
             )
             sys.exit(1)
+        for k in range(int(step.get("progress", 0))):
+            emit(
+                {
+                    "type": "system",
+                    "subtype": "thinking_tokens",
+                    "session_id": sid,
+                    "uuid": f"{turns}-{k}",
+                    "estimated_tokens": 8 * (k + 1),
+                    "delta": 8,
+                }
+            )
         if "tool" not in step:  # 只说话的一回合：没有工具调用
             emit(
                 {

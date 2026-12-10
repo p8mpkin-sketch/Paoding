@@ -40,7 +40,7 @@ from paoding_executor.contract import (
     compile_spec,
 )
 from paoding_fenjue.contract import View, for_problem, params
-from paoding_graph.contract import Actor, BlobPort, GraphPort, GraphReader, TokenIssuer, spawns, wall_used_ms
+from paoding_graph.contract import MAX_BLOB, Actor, BlobPort, GraphPort, GraphReader, TokenIssuer, spawns, wall_used_ms
 
 from . import activity as act
 from . import backend as be
@@ -144,6 +144,10 @@ def stderr_file(cwd: Path) -> IO[bytes]:
 TTL_S = 120
 STALL_GRACE_S = 10  # 停滞中断之后这么久还不退就终止
 CARRY_SETTLE_S = 1.0  # 接续的中断点：工具不在途、结果都记下了，事件流还要静这么久（焚决 22 第 5.7 节）
+# CLI 流式吐思考时每一小段发一条的进度事件（type=system）：一条两百来字节，有用的只有估计的 token 数。长会话里它能占
+# 会话记录的绝大部分，一场几个小时、思考多的会话因此超过 Blob 上限、登记不进去。读线程照样拿它刷新“最后有输出”的时刻
+# （停滞判断与接续的静默窗口不变），但不收进 events；会话记录里只留每种的条数（progress 一栏）
+PROGRESS_SUBTYPES = frozenset({"thinking_tokens"})
 STALL_ROUNDS = 3  # 做完模型：连续这么多次停滞（一次请求过了停滞门槛没有任何输出）才按故障结束（17 §4.4）
 OUTCOME = {"found": "done", "nothing": "nothing", "unsolved": "nothing", "failed": "failed"}
 # 环境故障收场因由（焚决 21 BJ7 §4）：释放租约时如实填进 release.body.cause，归队算冷却时据它分「坏环境」与「真卡题」。
@@ -238,6 +242,7 @@ class SessionRecord:
     carries: list[str] = field(
         default_factory=list
     )  # 接续（焚决 24）：每次登记的接续包，按序（新起的会话接上时的那份也在）
+    progress: dict[str, int] = field(default_factory=dict)  # 没收进 events 的进度事件，按 subtype 计条数
 
 
 def local_launcher(argv: list[str], env: dict[str, Any], cwd: Path) -> subprocess.Popen[Any]:
@@ -666,8 +671,9 @@ class SessionRunner:
                 **({"tools_missing": rec.tools_missing} if rec.tools_missing else {}),
                 **({"gate_refusals": dict(s.gate_refusals)} if s.gate_refusals else {}),
                 **({"carries": list(rec.carries)} if rec.carries else {}),
+                **({"progress": dict(rec.progress)} if rec.progress else {}),
             }
-            data = json.dumps(transcript, ensure_ascii=False, sort_keys=True).encode()
+            data = fit_record(transcript)
             body = {"lease": lease_id, "outcome": outcome}
             try:
                 rec.transcript_ref = self._register(
@@ -1349,6 +1355,10 @@ class SessionRunner:
                     ev = json.loads(line)
                 except ValueError:
                     continue
+                if _progress(ev):
+                    sub = str(ev["subtype"])
+                    rec.progress[sub] = rec.progress.get(sub, 0) + 1
+                    continue
                 rec.events.append({"round": rec.rounds, **ev})
                 if ev.get("type") == "system" and ev.get("subtype") == "init" and expected:
                     missing = sorted(expected - set(ev.get("tools") or ()))
@@ -1495,6 +1505,55 @@ def _tally(rec: SessionRecord, s: Session, t: Any) -> None:
     rec.requests = int(t.requests) if t is not None else 0
     rec.delivered, rec.written, rec.asked_wait = s.delivered, s.written, s.asked_wait
     rec.gate_refusals = dict(s.gate_refusals)
+
+
+def _progress(ev: Any) -> bool:
+    return isinstance(ev, dict) and ev.get("type") == "system" and ev.get("subtype") in PROGRESS_SUBTYPES
+
+
+def _dump(doc: Any) -> bytes:
+    return json.dumps(doc, ensure_ascii=False, sort_keys=True).encode()
+
+
+def fit_record(transcript: Mapping[str, Any], cap: int = MAX_BLOB) -> bytes:
+    """会话记录按 Blob 上限截断（契约 2：超出的截断由采集方负责，保留头尾、置 truncated）。
+
+    没超就原样序列化。超了先截 events、还不够再截 tool_calls：各留头尾、去掉中间，记下原有几条、留了头几条尾几条与
+    截断前的字节数。去掉的只是记录里的原文：交付、登记、运行流水与活动记录都另有出处，不受影响。"""
+    data = _dump(transcript)
+    if len(data) <= cap:
+        return data
+    doc, total = dict(transcript), len(data)
+    cut: dict[str, Any] = {}
+    for key in ("events", "tool_calls"):
+        items = doc.get(key)
+        if not isinstance(items, list) or not items:
+            continue
+        sizes = [len(_dump(x)) + 2 for x in items]  # 加上列表里的分隔符
+        over = len(_dump(doc)) - cap + 4096  # 留出 truncated 一栏的位置
+        if over <= 0:
+            break
+        budget = max(0, sum(sizes) - over)
+        head = _take(sizes, budget // 2)
+        tail = _take(sizes[head:][::-1], budget - sum(sizes[:head]))
+        doc[key] = items[:head] + (items[len(items) - tail :] if tail else [])
+        cut[key] = {"total": len(items), "head": head, "tail": tail}
+    doc["truncated"] = {"bytes": total, **cut}
+    data = _dump(doc)
+    if len(data) > cap:  # 头尾之外的栏目本身就超了：只留结局与截断说明
+        keep = ("lease", "role", "status", "rounds", "final", "proxy", "truncated")
+        data = _dump({k: doc[k] for k in keep if k in doc})
+    return data
+
+
+def _take(sizes: Sequence[int], budget: int) -> int:
+    """从头数，加起来不超过 budget 的最多几条。"""
+    n, used = 0, 0
+    for z in sizes:
+        if used + z > budget:
+            break
+        n, used = n + 1, used + z
+    return n
 
 
 def _ending(rec: SessionRecord) -> dict[str, Any]:
