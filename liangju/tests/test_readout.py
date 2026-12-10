@@ -329,6 +329,46 @@ def test_window_switches_are_told_apart_from_the_cli_compacting_by_itself():
         assert text not in blob  # 命令只比指纹，原文不进读数
 
 
+def test_a_late_request_from_the_old_window_is_not_a_cli_compaction():
+    """换窗时上一窗还在途的请求，回来得比新窗口头两个请求还晚（运行流水按回来的时刻记）：按时刻排它插在新窗口
+    中间，后一个小请求看着像又一次骤降。请求按编号（发出的先后）排，这一场只有我们换的那一次。"""
+    rs = [
+        _turn(9, 15, 60_000),
+        _turn(10, 19.9, 75_000),
+        _carry(20, "soft", tokens=75_000, landing=18_000),
+        _turn(12, 20.2, 12_000),
+        _turn(13, 20.4, 13_000),
+        _turn(11, 20.6, 76_000),  # 上一窗发出的（编号在前），新窗口两个请求之后才回来
+        _turn(14, 20.8, 17_000),
+        _turn(15, 22, 30_000),
+        _turn(16, 23, 34_000),
+    ]
+    b = ro.boundaries(rs, [], "p1")
+    assert b["switches"] == {"topic": 0, "soft": 1, "hard": 0} and b["cli_compactions"] == 0
+    (soft,) = b["edges"]
+    assert (soft["kind"], soft["before"], soft["after"]) == ("soft", 75_000, 12_000)
+    # 老流水没有请求编号：退回按时刻排（这种迟到的请求那时分不出来，照旧多算一次）
+    old = [{k: v for k, v in r.items() if k != "req"} for r in rs]
+    assert ro.boundaries(old, [], "p1")["cli_compactions"] == 1
+    assert ro._in_sent_order([(2, 50, 9), (1, 70, 8)]) == [(70, 8), (50, 9)]
+    assert ro._in_sent_order([(0, 50, 9), (1, 40, 8)]) == [(40, 8), (50, 9)]  # 编号不全：按时刻
+    assert ro._in_sent_order([]) == []
+
+
+def test_a_boundary_says_how_many_minutes_after_the_problem_opened():
+    """运行流水与事件账的时刻是墙上的钟：边界一栏的“第几分”从开题那一刻数，不是钟面上的分钟数。"""
+    base = 29_900_000 * MIN  # 一个真实量级的钟面时刻
+    events, rs = a_long_run()
+    events = [{**e, "ts": e["ts"] + base} for e in events]
+    rs = [{**r, "ts": r["ts"] + base} for r in rs]
+    r = ro.readout(events, rs, "p1")
+    assert [e["min"] for e in r["boundaries"]["edges"]] == [20.0, 40.0, 60.0]
+    md = ro.markdown(r)
+    assert "| l_1 | 20.0 | 硬线 | notes | 100000 | 15000 | 10/1/1 | 6/3/1 |" in md
+    assert "| l_1 | 60.0 | 命令行自压缩 | — | 90000 | 9000 | 10/3/2 | 2/1/0 |" in md
+    assert [e["min"] for e in ro.boundaries(rs, events, "p1")["edges"]][0] == round((20 * MIN + base) / MIN, 1)
+
+
 def test_a_side_request_and_the_last_request_are_not_boundaries():
     """旁路的小请求（之后又回到原来的大小）与最后一次请求不算边界；小上下文的涨落也不算。"""
     ts = [(i, s) for i, s in enumerate((30_000, 900, 31_000, 50_000, 800))]

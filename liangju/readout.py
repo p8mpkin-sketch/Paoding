@@ -15,7 +15,8 @@
   接续（h4.carry，session 行 event=carry）换了几次窗、各是哪一种。开局固定的那一半在评测台的分量账里。
 - **换窗（焚决 24 第 6.2 节）**：我们换了几次窗、各是什么来由（切题、软线、硬线），新起的会话接上几次（单列，不算
   换窗）；命令行自己压缩了几次（同一个租约里输入量从不低于 DROP_MIN 骤降过半、之后也没回去，而那一段没有我们的
-  carry 记录）；每个边界前后各 EDGE 条命令里，有几条是之前跑过的（重复劳动）、几条失败；进度账记了几笔；
+  carry 记录；请求按代理给的编号即发出的先后排，换窗时还在途、回来得晚的上一窗请求不会被认成又一次骤降）；
+  每个边界给开题后第几分；每个边界前后各 EDGE 条命令里，有几条是之前跑过的（重复劳动）、几条失败；进度账记了几笔；
   show 翻操作清单、翻进度账各几次。命令只取指纹：归一化之后的摘要，只在内存里比对，原文不留、不输出。所以关着
   接续的那条臂、连同以前跑完的场次，也能用同一把尺子量命令行自压缩前后的重复。
 - **上下文分档**：成功的模型请求按输入量分档（BINS），每档几次、耗时与输出量的中位、平均每次的花费。
@@ -55,7 +56,8 @@ if str(ROOT) not in sys.path:  # 量具不是安装的包：从仓库根导入
 from liangju import cunwang  # noqa: E402
 from liangju.common import read_json, read_jsonl, write_json  # noqa: E402
 
-VERSION = 4  # 2：逐会话加上下文一栏（焚决 22 TN4）；3：各件用没用（存亡账，焚决 23）；4：换窗与上下文分档（焚决 24）
+VERSION = 5  # 2：逐会话加上下文一栏（焚决 22 TN4）；3：各件用没用（存亡账，焚决 23）；4：换窗与上下文分档（焚决 24）
+# 5：换窗一栏按请求编号排（迟到的上一窗请求不再被认成命令行自压缩）、边界的时刻改成开题后第几分
 STATE_WORD = {
     "working": "在做",
     "idle": "没有会话",
@@ -293,11 +295,22 @@ def commands(events: Iterable[Mapping[str, Any]], pid: str) -> list[tuple[int, s
     return out
 
 
+def _in_sent_order(turns: Sequence[tuple[int, int, int]]) -> list[tuple[int, int]]:
+    """一个租约的成功请求（请求编号，记账时刻，输入量）→ 按发出的先后排的（时刻，输入量）。
+    运行流水是请求回来时记的，时刻是完成的时刻；换窗时上一窗还在途的那个请求回来得比新窗口头几个请求还晚，
+    按完成时刻排它会插进新窗口中间，后面一个小请求就像又一次骤降，被认成命令行自己压缩。请求编号是代理放行时
+    给的（同一个租约里递增），按它排就是发出的先后。老流水没有编号（或不全）时退回按时刻排。"""
+    if turns and all(req > 0 for req, _, _ in turns):
+        return [(ts, size) for _, ts, size in sorted(turns)]
+    return sorted((ts, size) for _, ts, size in turns)
+
+
 def _drops(turns: Sequence[tuple[int, int]]) -> list[dict[str, int]]:
     """一个租约里输入量骤降的地方。turns：按先后的成功请求（时刻，输入量）。之后又回到原来八成的是旁路的小请求
     （命令行另发的短请求），最后一次请求之后无从判断，都不算，也不拿它们当下一次比较的基准。
     since：骤降之前倒数第二次请求的时刻。我们换窗的记录落在 since 之后、骤降之前，这次骤降才算我们换的
-    （往前多看一次：换窗时上一窗可能还有一个请求在途，回来得比换窗的记录晚）。"""
+    （往前多看一次：换窗时上一窗可能还有一个请求在途，回来得比换窗的记录晚）。turns 按发出的先后排
+    （_in_sent_order），时刻是各自回来的时刻，所以相邻两条的时刻不一定递增。"""
     out: list[dict[str, int]] = []
     main = 0
     for i, (ts, size) in enumerate(turns):
@@ -326,12 +339,15 @@ def _edge(cmds: Sequence[tuple[int, str, bool]], ts: int) -> dict[str, int]:
     }
 
 
-def boundaries(rows: Iterable[Mapping[str, Any]], events: Iterable[Mapping[str, Any]], pid: str) -> dict[str, Any]:
+def boundaries(
+    rows: Iterable[Mapping[str, Any]], events: Iterable[Mapping[str, Any]], pid: str, start_ts: int = 0
+) -> dict[str, Any]:
     """换窗一栏（焚决 24 第 6.2 节）。边界两种：我们换的窗（session 行 event=carry，来由不是 start），命令行自己
-    压缩的（输入量骤降而那一段没有我们的记录）。逐个边界给换之前与之后的输入量、前后各 EDGE 条命令的重复与失败。"""
+    压缩的（输入量骤降而那一段没有我们的记录）。逐个边界给换之前与之后的输入量、前后各 EDGE 条命令的重复与失败。
+    start_ts 是这道题计时的起点（开题的时刻）：每个边界另给 min，开题后第几分。"""
     rows, events = list(rows), list(events)
     cmds = commands(events, pid)
-    turns: dict[str, list[tuple[int, int]]] = {}
+    turns: dict[str, list[tuple[int, int, int]]] = {}
     ours: dict[str, list[Mapping[str, Any]]] = {}
     starts = 0
     lookups = {"activity": 0, "notes": 0}
@@ -344,7 +360,7 @@ def boundaries(rows: Iterable[Mapping[str, Any]], events: Iterable[Mapping[str, 
         if k == "turn" and int(r.get("status") or 0) == 200:
             size = sum(int(r.get(t) or 0) for t in INPUT)
             if size > 0:
-                turns.setdefault(lease, []).append((int(r.get("ts") or 0), size))
+                turns.setdefault(lease, []).append((int(r.get("req") or 0), int(r.get("ts") or 0), size))
         elif k == "session" and r.get("event") == "carry":
             if r.get("trigger") == "start":
                 starts += 1
@@ -352,7 +368,7 @@ def boundaries(rows: Iterable[Mapping[str, Any]], events: Iterable[Mapping[str, 
                 ours.setdefault(lease, []).append(r)
     edges: list[dict[str, Any]] = []
     for lease in sorted(set(turns) | set(ours)):
-        ts_sizes = sorted(turns.get(lease, []))
+        ts_sizes = _in_sent_order(turns.get(lease, []))
         mine = sorted(ours.get(lease, []), key=lambda r: int(r.get("ts") or 0))
         for c in mine:
             at = int(c.get("ts") or 0)
@@ -380,6 +396,7 @@ def boundaries(rows: Iterable[Mapping[str, Any]], events: Iterable[Mapping[str, 
     edges.sort(key=lambda e: (e["ts"], e["lease"]))
     for e in edges:
         e.update(_edge(cmds, e["ts"]))
+        e["min"] = round((e["ts"] - start_ts) / 60000, 1)
     by = Counter(e["kind"] for e in edges)
     return {
         "switches": {t: by.get(t, 0) for t in (*TRIGGERS, "?") if t in TRIGGERS or by.get(t)},
@@ -528,7 +545,7 @@ def readout(
         "end_reasons": dict(sorted(ends.items())),
         "targets": targets(rows, group_re),
         "milestones": milestones(events, pid),
-        "boundaries": boundaries(rows, events, pid),
+        "boundaries": boundaries(rows, events, pid, int(split["start_ts"] or 0)),
         "bins": bins(rows),
         "alerts": alerts(rows),
         "pieces": cunwang.usage(
@@ -565,7 +582,7 @@ def _boundary_lines(b: Mapping[str, Any], groups: Sequence[Mapping[str, Any]]) -
     for e in b["edges"]:
         cells = [
             e["lease"],
-            round(e["ts"] / 60000, 1),
+            e["min"],
             word.get(e["kind"], e["kind"]),
             e["mode"] or "—",
             e["before"] if e["before"] is not None else "—",
