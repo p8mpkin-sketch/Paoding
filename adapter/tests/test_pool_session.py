@@ -69,7 +69,7 @@ def test_the_lead_hands_objects_to_pooled_subtasks_and_waits_for_them_before_del
             {"tool": EXEC, "input": {"cmd": "echo start"}},
             ANSWER,  # 一件在做、一件等着派：不收
             {"tool": SPAWN, "input": {"objects": [{"name": "甲", "brief": "再做一次"}]}},  # 同名还在做：内核拒
-            {"tool": SPAWN, "input": {"item": 1, "brief": "x", "usd": 0.5}},  # 多题并行里没有按份额分
+            {"tool": SPAWN, "input": {"item": 1, "brief": "x", "usd": 0.5}},  # 照旧式：认成第 1 项（甲还在做，内核拒）
             {"tool": EXEC, "input": {"cmd": "echo finish"}},
             {"tool": SPAWN, "input": {}},
             ANSWER,  # 都回来了：收
@@ -93,7 +93,7 @@ def test_the_lead_hands_objects_to_pooled_subtasks_and_waits_for_them_before_del
     assert g.state["leases"][lease]["reserve"]["usd_milli"] == 2000  # 领头的预留不动
     assert early["code"] == "not_final" and "1 个子任务在做、1 个等着派" in early["detail"]
     assert dup["ok"] is False and dup["refused"][0]["code"] == "conflict_leased"
-    assert old["code"] == "schema_error"
+    assert old["ok"] is False and old["refused"][0]["code"] == "conflict_leased" and "usd" in old["ignored"]
     done = {x["name"]: x for x in finished["subtasks_done"]}
     assert done["甲"]["detail"] == "「甲」的子任务写回了" and done["甲"]["note"] == "甲是 42"
     assert done["乙"]["plan_state"] == "stuck"
@@ -136,4 +136,5 @@ def test_a_pooled_subtask_reads_its_own_brief_works_only_its_object_and_writes_b
     assert "系统从题的钱池里分给你 0.30 美元" in text
     assert "不要去开、重启、提交别的件的环境、实例与答案" in text
     assert "- 钱：系统从题的钱池里分给这个子任务 0.30 美元" in text
+    assert "先写回" not in text  # 第一版没有 wrap_at
     assert "- plan：" not in text

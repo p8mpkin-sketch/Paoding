@@ -146,20 +146,25 @@ class Sinan:
         for w in tasks:
             if w["kind"] == "solve" and w.get("target"):
                 sp = next((x for x in st["problems"][pid].get("spawns") or [] if x["id"] == w["target"]), None)
-                if sp is not None and pool.pooled(sp) and (running >= par.max or fund == 0):
+                if (
+                    sp is not None
+                    and pool.pooled(sp)
+                    and (running >= par.max or fund == 0 or self._share(st, pid, par, sp) == 0)
+                ):
                     continue
             elif _main(w) and busy:
                 continue
             out.append(w)
         return out
 
-    def _share(self, st: dict, pid: str, par: pool.Params) -> int:
-        """下一个钱池子任务的份额（毫美元）；0 即此刻分不出一份。"""
+    def _share(self, st: dict, pid: str, par: pool.Params, sp: dict | None = None) -> int:
+        """钱池子任务 sp 此刻领多少（毫美元）；不给 sp 就答此刻有没有哪一件分得出钱（各件里最大的一份）。0 即分不出。
+        第一版按等着的个数平分；第二版（probe）分头一轮与深做（pool.next_share）。"""
         p = st["problems"][pid]
         active = [l for l in st["leases"].values() if l["problem_id"] == pid and l["active"]]
-        waiting = sum(1 for x in spawns(st, pid) if x["state"] == "pending" and pool.pooled(x))
         keep = bool(_orch(p).get("keep_verify_share"))
-        return pool.share(pool.pool_of(self.reader.budget(pid), p, active, par, keep), waiting, par)
+        fund = pool.pool_of(self.reader.budget(pid), p, active, par, keep)
+        return pool.next_share(fund, [x for x in spawns(st, pid) if pool.pooled(x)], par, sp)
 
     def _rank(self, st: dict, w: dict, tasks: list, order: list) -> tuple:
         gain = 0.0
@@ -186,7 +191,7 @@ class Sinan:
             wall = int(sp.get("wall_s") or p["budget"]["wall_s"])
             if pool.pooled(sp):  # 钱池的子任务（体质修炼 015、焚决 26 QY6）：此刻从题的钱池里分一份
                 par = pool.Params.of(_orch(p)) or pool.Params()
-                return {"usd_milli": max(1, self._share(st, pid, par)), "wall_s": wall}
+                return {"usd_milli": max(1, self._share(st, pid, par, sp)), "wall_s": wall}
             return {"usd_milli": int(sp["usd_milli"]), "wall_s": wall}
         rule = _orch(st["problems"][pid])["reserve"][w["kind"]]
         # 开了复核的题（h2.sinan@2 的 keep_verify_share），求解会话的余额预留让出验证份额里还没花的部分：

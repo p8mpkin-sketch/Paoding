@@ -107,6 +107,8 @@ class Situation:
     # 只给主循环（领头的）；子任务看 sub_pooled
     parallel: dict[str, Any] | None = None
     sub_pooled: bool = False  # 这个子任务的钱是从题的钱池里分的（体质修炼 015），不是主循环的预留里分的
+    # 钱池子任务（h2.sinan@8 的 parallel.wrap_at）：花到这一份的这个比例时工具返回里叫它先写回；0 不叫
+    sub_wrap_at: float = 0.0
 
     # ---------- 渲染 ----------
 
@@ -173,8 +175,20 @@ class Situation:
         return out + self._env_lines()
 
     def parallel_line(self) -> str:
-        """多题并行（焚决 26 QY6）时对领头的说的那一句：怎么交、钱怎么分、怎么等、什么时候交付。"""
+        """多题并行（焚决 26 QY6）时对领头的说的那一句：怎么交、钱怎么分、怎么等、什么时候交付。第二版（probe 大于
+        0，焚决 27 第 7 节）换一句：一次全交、头一轮探路小份、有进展的同名再交才给大份。"""
         p = self.parallel or {}
+        if p.get("probe"):
+            return (
+                "题里互相独立的几件（例如几道子题），开头就用 spawn 一次全交出去：objects 给每一件的 name"
+                "（简短、能认出是哪一件）与 brief（一段交代：要做到什么、你已经知道什么）。"
+                f"头一轮每件只分一小份钱（至多 {money(int(p['probe']))}）探路：做得出的就做完了，做不完的会写回做到哪。"
+                "写回说有进展、下一步清楚的，同名再交一次深做（brief 里写上前一次做到哪、下一步试什么），"
+                f"系统再分一大份（至多 {money(int(p.get('share_cap', 300)))}）；写回说卡住、又没有新路的别再交。"
+                f"同时至多开 {p.get('max', 4)} 个子任务、一件一个；你自己不去做这些件，也别碰它们的环境。"
+                "交出去以后用 spawn 只带 wait_s 等（一次至多 4 分钟），做完的会在工具返回里告诉你。"
+                "钱池分不出一份时系统就不再开新的。都回来了（或钱不够再开）就交付，把各件的结论并进答案。"
+            )
         return (
             "题里互相独立的几件（例如几道子题），用 spawn 一次交出去：objects 给每一件的 name（简短、能认出是哪一件）"
             "与 brief（一段交代：要做到什么、你已经知道什么）。系统从题的钱池里给每件分一份钱，"
@@ -190,10 +204,15 @@ class Situation:
         做完写回、不交付。钱池的子任务（体质修炼 015）的钱是系统从题的钱池里分的。"""
         soft = round(self.soft_line * 100)
         whose = "系统从题的钱池里分给这个子任务" if self.sub_pooled else "主循环分给这个子任务"
+        wrap = (
+            f"用到 {round(self.sub_wrap_at * 100)}% 时系统会叫你先写回（做到哪写到哪），"
+            if self.sub_pooled and self.sub_wrap_at > 0
+            else ""
+        )
         out = [
             "- 轮数：没有上限。",
             f"- 钱：{whose} {money(self.reserve)}（就是这次会话的预留），"
-            f"用到 {soft}% 时系统会叫你收尾写回。整个任务还剩 {money(self.usd_cap - self.usd_spent)}。",
+            f"{wrap}用到 {soft}% 时系统会叫你收尾写回。整个任务还剩 {money(self.usd_cap - self.usd_spent)}。",
         ]
         task_left = duration(self.wall_cap_s - self.wall_used_s)
         if self.sub_wall_s is not None:

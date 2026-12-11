@@ -47,6 +47,10 @@ BOX_ARM = "68fa8358cffd9a507349adb5e6bad9e461631168641d07cc501791b93158c558"
 # 子任务去掉交付、求助、再分、接续，多 writeback）。
 PAR_ARM = "21f56eb2870d7f80f7a486d7b18ee2ec9536c8f0b26baacde94c6745d04b7490"
 
+# 多题并行第二版的那条臂（焚决 27 第 7 节；存档原件）：在 PAR_ARM 上只把 H2 的 h2.sinan@7 换成 @8（parallel 多 probe、
+# wrap_at：头一轮探路小份、深做才给大份，子任务花到一份的 wrap_at 叫它先写回）。
+PAR2_ARM = "f3837a090c9682bf0a7cafaa4dbf08435e2e8b9cfb65492c92f61c7b456a04b3"
+
 
 def _on_archived(monkeypatch, tmp_path, dg: str):
     from paoding_fenjue.contract import GONGFA_ENV, at, gongfa
@@ -91,6 +95,12 @@ def box_arm(monkeypatch, tmp_path):
 def par_arm(monkeypatch, tmp_path):
     """此刻的功法换成多题并行打开的那条臂（存档原件）。"""
     yield from _on_archived(monkeypatch, tmp_path, PAR_ARM)
+
+
+@pytest.fixture
+def par2_arm(monkeypatch, tmp_path):
+    """此刻的功法换成多题并行第二版的那条臂（存档原件）。"""
+    yield from _on_archived(monkeypatch, tmp_path, PAR2_ARM)
 
 
 @pytest.fixture
