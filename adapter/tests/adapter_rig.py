@@ -30,9 +30,10 @@ PRE_CUT = "0e7fa437b4af0c3336b3acb0d58b74026a6f42abd9da3d975223edb8f98110e0"
 PRE_R7 = "7d7897593352cd8433ed384789720edec03a28823743fa8c4849db7788aced75"
 
 
-# 账即记忆那一件打开的那条臂（焚决 24 第 7 节；存档原件，仓库缺省不动）：在 CARRY_ARM_BASE 那一版功法上，H3 的
+# 账即记忆那一件打开的那条臂（焚决 24 第 7 节；存档原件）：在 CARRY_ARM_BASE 那一版功法上，H3 的
 # h3.base@3 换成炼档 004 的火组成员 h3.base@6（工具面多 checkpoint），H4 多 h4.carry@5（与 @4 只差参数 on 为真）。
-# 实战里经环境变量指到的就是存档里这一份；要在别的功法上开这一件，得照样另推一份、另存档。
+# r10 判赢之后仓库的缺省功法换成了同样的火（24 第 7.4 节末；摘要不同，因为多了两条修订记录）；CARRY_ARM_BASE 就是
+# 打开之前的那一版缺省，“关着时不变”的测试指回它量（carry_off）。实战里 r9、r10 经环境变量指到的是存档里这两份。
 # 上一版的那条臂（h4.carry@3 = @2 置开，d9a226cc…）留在存档里不动。
 CARRY_ARM = "4d23b8814dd196d86587efbdd5011b31e99b96c772e0eef3cef5510a5545d794"
 CARRY_ARM_BASE = "83d725fb8d1e3ff3bfc5d61b0703f2f0e4a46eb271cda1c6dcc1fb83fa9186de"
@@ -71,6 +72,13 @@ def pre_cut(monkeypatch, tmp_path):
 def carry_arm(monkeypatch, tmp_path):
     """此刻的功法换成打开账即记忆的那条臂（存档原件）：之后开的任务记下的就是它的摘要。"""
     yield from _on_archived(monkeypatch, tmp_path, CARRY_ARM)
+
+
+@pytest.fixture
+def carry_off(monkeypatch, tmp_path):
+    """此刻的功法换成账即记忆打开之前的那一版缺省（存档原件）：关掉这一件就是指回它。
+    那一版里 H3 是 h3.base@3，H4 没有 h4.carry。"""
+    yield from _on_archived(monkeypatch, tmp_path, CARRY_ARM_BASE)
 
 
 @pytest.fixture
