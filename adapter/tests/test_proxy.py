@@ -268,6 +268,45 @@ def test_each_model_request_is_a_turn_line_with_usage_and_timing(proxy, graph, u
     assert "messages" not in text and "content" not in text
 
 
+def _ask(p, token, body):
+    c = http.client.HTTPConnection(*p.addr, timeout=10)
+    hdr = {"content-type": "application/json", "anthropic-version": "2023-06-01", "x-api-key": token}
+    c.request("POST", "/v1/messages", body=json.dumps(body), headers=hdr)
+    r = c.getresponse()
+    r.read()
+    c.close()
+    return r.status
+
+
+def test_a_turn_line_says_what_the_cli_asked_for_without_the_content(proxy, graph, upstream, tmp_path):
+    """焚决 26 QY1：turn 行记 CLI 这次要的思考力度、思考开关、输出上限的取值；没带的记 "-"，形状不对的记 "?"，
+    上限不是整数的不记。请求体原样转给上游（只读不改）。"""
+    from paoding_adapter.telemetry import Telemetry
+
+    proxy.telemetry = tel = Telemetry(tmp_path)
+    lid = lease_bootstrap(graph)
+    proxy.register_task("t", lid, "p1", 1000)
+    base = {"model": "claude-sonnet-5-5", "stream": False, "messages": []}
+    full = {
+        **base,
+        "max_tokens": 32000,
+        "thinking": {"type": "enabled", "budget_tokens": 9},
+        "output_config": {"effort": "high"},
+    }
+    assert _ask(proxy, "t", full) == 200
+    assert _ask(proxy, "t", {**base, "max_tokens": 10}) == 200
+    assert _ask(proxy, "t", {**base, "max_tokens": "10", "thinking": "on", "output_config": {"effort": 3}}) == 200
+    a, b, c = tel.read("p1")["items"]
+    assert (a["effort"], a["thinking"], a["max_out"]) == ("high", "enabled", 32000)
+    assert (b["effort"], b["thinking"], b["max_out"]) == ("-", "-", 10)
+    assert (c["effort"], c["thinking"]) == ("?", "?") and "max_out" not in c
+    assert "budget_tokens" not in (tmp_path / "p1.jsonl").read_text()
+    assert upstream.seen[0]["body"] == full  # 只读不改
+    from paoding_adapter.proxy import asked, asked_of
+
+    assert asked(b"not json") == {} and asked_of([1]) == {}  # 不是 JSON 对象的不记
+
+
 def test_a_key_that_is_not_set_is_a_turn_with_a_reason(graph, upstream, tmp_path):
     from paoding_adapter.contract import KeyRing
     from paoding_adapter.telemetry import Telemetry
