@@ -21,7 +21,9 @@
    缓到那一场记账；过了那天还没跑，照样到期。对照那一场记成关着跑的证据，带 `vs`（开着的那条臂是哪一场），
    它的判法算数。
 4. 留要有据。留下的（`stays`）至少有一场实战判赢。
-5. 汰要真汰。汰了的件，它的工具不在工具面上，开关指在关上。
+5. 汰要真汰。汰了的件，它的工具不在工具面上，开关指在关上。一件没汰的新件要用汰了的件的工具名，得写明接手
+   （`takes_tools_from`：汰了的件的 id），那几样工具从此归新件结账，汰了的件以这样工具为开关（`tool`）的也不再
+   算开着；接手不是复活，新件从试用重新算起。
 6. 缺省对得上。账上写的缺省开关与功法里的实际值一致：被量的改动偷偷把一件打开，这里就红。
 7. 散火点。试用的件要有开关（一团火的某一版、火的某个参数、或一团火工具面上的某样工具），能单独关掉做对照；
    没有的只许是 `rules.no_switch` 里列的老件。
@@ -219,6 +221,19 @@ def _structure(doc: Mapping[str, Any]) -> list[str]:
                 errs.append(f"{pid} 在 {e.get('run')} 的对照（vs）要关着跑，vs 指向登记过的那条开着的臂")
             if e.get("verdict") not in VERDICTS:
                 errs.append(f"{pid} 在 {e.get('run')} 的判法只能是 {VERDICTS}")
+    retired = {str(p.get("id")): p for p in doc.get("pieces") or [] if p.get("status") == "retired"}
+    owner = {str(t): pid for pid, p in retired.items() for t in p.get("tools") or []}
+    for p in doc.get("pieces") or []:
+        if p.get("status") == "retired":
+            continue
+        pid, takes = str(p.get("id")), [str(x) for x in p.get("takes_tools_from") or []]
+        for x in takes:
+            if x not in retired:
+                errs.append(f"{pid} 的 takes_tools_from 里的 {x} 不是汰了的件")
+        for t in p.get("tools") or []:
+            was = owner.get(str(t))
+            if was is not None and was not in takes:
+                errs.append(f"{pid} 的工具 {t} 原归汰了的 {was}：换个名，或写 takes_tools_from 明说接手")
     for x in (doc.get("rules") or {}).get("no_switch") or []:
         if x not in ids:
             errs.append(f"rules.no_switch 里的 {x} 不是登记过的件")
@@ -276,10 +291,17 @@ def check(doc: Mapping[str, Any], fires: Mapping[str, Mapping[str, Any]], today:
             errs.append(f"{pid} 标了留下，却没有一场实战判赢")
         # 5 汰要真汰
         if st == "retired":
-            left = set(p.get("tools") or []) & tool_surface(fires)
+            taken = {
+                t
+                for q in pieces
+                if q.get("status") != "retired" and pid in (q.get("takes_tools_from") or [])
+                for t in q.get("tools") or []
+            }
+            left = (set(p.get("tools") or []) - taken) & tool_surface(fires)
             if left:
                 errs.append(f"{pid} 汰了，工具 {sorted(left)} 还在工具面上")
-            if on:
+            sw = p.get("switch") or {}
+            if on and not ("tool" in sw and str(sw["tool"]) in taken):  # 开关那样工具归了接手的件：这件没回来
                 errs.append(f"{pid} 汰了，开关还开着")
         # 6 缺省对得上：只拦“偷偷打开”。被量的改动关掉一件（散火）不红——减不设门，账在随后的量具改动里补上
         elif on is True and p.get("default") != "on":

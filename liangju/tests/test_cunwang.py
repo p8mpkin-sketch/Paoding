@@ -268,6 +268,38 @@ def test_retired_tool_must_leave_the_surface() -> None:
     assert any("plan 没登记" in e for e in errs)  # 汰了的件不再替它的工具登记
 
 
+POOL = {"switch": {"fire": "h2.sinan", "param": "parallel.on", "off": False}, "tools": ["spawn", "writeback"]}
+
+
+def test_a_new_piece_must_say_it_takes_over_a_retired_pieces_tools() -> None:
+    old = piece("spawn", status="retired", default="off", **{**SPAWN, "switch": None})
+    doc = ledger(piece("plan", **PLAN), old, piece("pool", default="off", **POOL))
+    errs = cw.check(doc, fires())
+    assert any("pool 的工具 spawn 原归汰了的 spawn" in e for e in errs)
+    assert any("工具 ['spawn', 'writeback'] 还在工具面上" in e for e in errs)  # 没写接手，工具仍算汰了的那件的
+    doc["pieces"][2]["takes_tools_from"] = ["spawn"]
+    assert cw.check(doc, fires()) == []  # 写明接手：工具归新件，汰了的那件不算回来
+    doc["pieces"][2]["takes_tools_from"] = ["spawn", "plan"]
+    assert any("takes_tools_from 里的 plan 不是汰了的件" in e for e in cw.check(doc, fires()))
+
+
+def test_a_tool_switch_taken_over_does_not_count_as_the_retired_piece_coming_back() -> None:
+    old = piece("spawn", status="retired", default="off", **{**SPAWN, "switch": {"fire": "h3.base", "tool": "spawn"}})
+    doc = ledger(piece("plan", **PLAN), old, piece("pool", default="off", **POOL))
+    errs = cw.check(doc, fires())
+    assert any("spawn 汰了，开关还开着" in e for e in errs)
+    doc["pieces"][2]["takes_tools_from"] = ["spawn"]
+    assert cw.check(doc, fires()) == []
+
+
+def test_a_retired_piece_whose_taker_is_retired_too_must_leave_the_surface() -> None:
+    old = piece("spawn", status="retired", default="off", **{**SPAWN, "switch": None})
+    gone = piece("pool", status="retired", default="off", takes_tools_from=["spawn"], **POOL)
+    errs = cw.check(ledger(piece("plan", **PLAN), old, gone), fires())
+    assert any("spawn 汰了，工具 ['spawn', 'writeback'] 还在工具面上" in e for e in errs)
+    assert any("pool 汰了，工具 ['spawn', 'writeback'] 还在工具面上" in e for e in errs)
+
+
 def test_retired_switch_must_be_off() -> None:
     doc = ledger(piece("auto", status="retired", **AUTO))
     assert any("开关还开着" in e for e in cw.check(doc, fires(base_ver=3)))
