@@ -66,3 +66,58 @@ def test_only_spawns_without_a_share_are_pooled_and_only_untargeted_solves_lead(
     assert pool.pooled({"id": "sp_1", "item": 1}) and not pool.pooled({"id": "sp_1", "usd_milli": 200})
     assert pool.is_lead({"kind": "solve"}) and not pool.is_lead({"kind": "solve", "target": "sp_1"})
     assert not pool.is_lead({"kind": "verify"})
+
+
+# ---------- 第二版（h2.sinan@8：probe、wrap_at；焚决 27 第 7 节） ----------
+
+P2 = pool.Params(probe=120, wrap_at=0.75)
+
+
+def sp(i: int, item: int, state: str = "pending") -> dict:
+    return {"id": f"sp_{i}", "item": item, "state": state}
+
+
+def test_the_second_version_params_are_read_and_default_to_the_first():
+    on = {"parallel": {"on": True, "probe": 120, "wrap_at": 0.75}}
+    assert pool.Params.of(on) == P2
+    assert (P.probe, P.wrap_at) == (0, 0.0)
+
+
+def test_a_first_round_share_is_a_small_probe_split_by_who_waits_for_one():
+    assert pool.share2(1725, 6, 0, True, P2) == 120  # 2 美元的题、六件：每件探路 120，不是把池子分光
+    assert pool.share2(585, 6, 0, True, P2) == 97  # 钱紧：按件平分，不到上限
+    assert pool.share2(0, 6, 0, True, P2) == 0
+
+
+def test_a_deep_share_leaves_a_probe_for_each_first_round_waiting_then_splits_the_rest_capped():
+    assert pool.share2(1000, 2, 1, False, P2) == 300  # 1000 − 2×120 = 760，一件深做：至多 300
+    assert pool.share2(1000, 2, 4, False, P2) == 190  # 760 / 4
+    assert pool.share2(280, 2, 1, False, P2) == 0  # 280 − 240 = 40 < 50：先保头一轮
+    assert pool.share2(1000, 0, 0, False, P2) == 0  # 没有等着深做的
+
+
+def test_when_an_even_split_is_below_the_floor_the_one_being_sent_takes_what_there_is():
+    """r11：钱池剩 95、三件等着，平分 31 不到 50，整池闲着。第二版：正要派的这一件拿走可分的（至多上限）。"""
+    assert pool.share2(95, 3, 0, True, P2) == 95
+    assert pool.share2(400, 0, 3, False, P2) == 133
+    assert pool.share2(120, 0, 3, False, P2) == 120
+    assert pool.share2(49, 1, 0, True, P2) == 0  # 不够一份的下限：不派
+
+
+def test_a_spawn_is_first_round_until_its_object_has_been_sent_once():
+    spawns = [sp(1, 1, "done"), sp(2, 1), sp(3, 2), sp(4, 3, "running"), sp(5, 3)]
+    assert not pool.first(spawns[1], spawns)  # 第 1 件做过一次：再交的是深做
+    assert pool.first(spawns[2], spawns)  # 第 2 件没派过
+    assert not pool.first(spawns[4], spawns)  # 第 3 件有一个在做：同名再交的也是深做
+
+
+def test_next_share_picks_the_round_of_the_target_or_the_best_one_and_the_first_version_is_unchanged():
+    spawns = [sp(1, 1, "done"), sp(2, 1), sp(3, 2), sp(4, 3)]
+    assert pool.next_share(1000, spawns, P2, spawns[2]) == 120  # 头一轮
+    assert pool.next_share(1000, spawns, P2, spawns[1]) == 300  # 深做：1000 − 2×120 = 760，至多 300
+    assert pool.next_share(1000, spawns, P2) == 300  # 不给目标：各件里最大的一份
+    assert pool.next_share(1000, spawns, P) == pool.share(1000, 3, P) == 300  # 第一版：照旧按等着的个数平分
+    assert pool.next_share(585, spawns, P) == 195
+    assert pool.next_share(1000, [sp(1, 1, "done")], P2) == 0  # 没有等着的
+    pooled_only = [*spawns, {"id": "sp_9", "item": 4, "state": "pending", "usd_milli": 200}]
+    assert pool.next_share(1000, pooled_only, P2, spawns[2]) == 120  # 带份额的不是钱池的，不算等着

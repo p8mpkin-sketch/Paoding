@@ -143,3 +143,35 @@ def test_when_the_pool_cannot_pay_a_share_nothing_new_opens_and_the_lead_is_call
         [{"op": "cost", "body": {"task_id": lead, "source": "proxy", "usd_milli": 3750, "price_table": "t"}}],
     )
     assert w.sinan.pick("p1") == {"do": {"kind": "solve"}}  # 分不出一份：不开子任务，叫领头的来收尾
+
+
+# ---------- 第二版（h2.sinan@8 的 probe、wrap_at；焚决 27 第 7 节） ----------
+
+ARM2 = "f3837a090c9682bf0a7cafaa4dbf08435e2e8b9cfb65492c92f61c7b456a04b3"  # 多题并行第二版那条臂（存档原件）
+PAR2 = dataclasses.replace(CONT, gongfa=(2, ARM2))
+
+
+def test_the_first_round_takes_a_small_probe_each_and_a_second_hand_of_the_same_object_goes_deep(tmp_path):
+    """r11：先交的四件按“此刻等着派的个数”把整池分光，后交的两件一分没领到。第二版头一轮每件至多 probe，
+    领头的把有进展的同名再交一次才给到 share_cap。"""
+    w = ParWorld(tmp_path, cfg=PAR2)
+    w.open()
+    w.plan.append(("objects", 6, None))
+    w.one()
+    leased = [w.lease(w.sinan.pick("p1")["do"]) for _ in range(4)]
+    assert [w.svc.state["leases"][l]["reserve"]["usd_milli"] for l in leased] == [120] * 4
+    assert w.sinan.pick("p1") == {"wait": "in_flight"}  # 四个在做
+    w.release(leased[0], "nothing")
+    w.release(leased[1])
+    rest = [w.lease(w.sinan.pick("p1")["do"]) for _ in range(2)]  # 后交的两件照样领到探路的一份
+    assert [w.svc.state["leases"][l]["reserve"]["usd_milli"] for l in rest] == [120, 120]
+    # 领头的把第 1 件同名再交（深做）：领到 share_cap
+    lead = w.lease({"kind": "solve"})
+    ltok = f"tok-s-{lead}"
+    w.reg.issue({"kind": "adapter", "id": "ad1", "session": lead, "role": "solve"}, ltok)
+    w.sub(ltok, "p1", [{"op": "spawn", "body": {"item": 1, "brief": "接着上一次做到的往下做"}}])
+    w.release(lead, "nothing")
+    assert w.sinan.pick("p1") == {"wait": "in_flight"}  # 又是四个在做：深做的那一件等空位
+    w.release(leased[2])
+    deep = w.lease(w.sinan.pick("p1")["do"])
+    assert w.svc.state["leases"][deep]["reserve"]["usd_milli"] == 300

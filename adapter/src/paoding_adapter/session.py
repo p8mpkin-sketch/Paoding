@@ -134,6 +134,8 @@ def parallel_of(gf: View, pid: str) -> dict[str, Any] | None:
         "max": par.max,
         "lead_milli": par.lead_milli,
         "share_cap": par.share_cap,
+        "probe": par.probe,
+        "wrap_at": par.wrap_at,
         "keep_verify": bool(h2.get("keep_verify_share")),
     }
 
@@ -1102,6 +1104,8 @@ class SessionRunner:
         if sub is not None:  # 子任务（体质修炼 011）：钱是分给它的那一份（预留），时间是给它的时限
             x.sub_item = int(sub["item"])
             x.sub_pooled = bool(sub.get("pooled"))
+            if x.sub_pooled:  # 第二版（h2.sinan@8）：花到这一份的 wrap_at 叫它先写回
+                x.sub_wrap_at = float((parallel_of(for_problem(p), pid) or {}).get("wrap_at") or 0.0)
             x.sub_title = str(sub.get("title") or "")
             x.sub_wall_s = int(sub["wall_s"]) if sub.get("wall_s") else None
             x.sub_used_s = max(0.0, (now - int(lease.get("issued_ts") or now)) / 1000)

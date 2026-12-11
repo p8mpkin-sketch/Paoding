@@ -183,8 +183,19 @@ def _err(code: str, detail: str) -> dict[str, Any]:
     return {"ok": False, "code": code, "detail": detail}
 
 
+def _pool_params(d: Mapping[str, Any]) -> pool.Params:
+    """处境里的多题并行参数（session.parallel_of 折的那几样）折回 pool.Params；没有的取缺省。"""
+    return pool.Params(**{k: d[k] for k in ("max", "lead_milli", "share_cap", "probe", "wrap_at") if k in d})
+
+
 CARRY_PASS = ("checkpoint", "deliver", "writeback")  # 接续到线之后也照常执行的工具
 POOL_NAME_MAX = 80  # 多题并行：一件的名字至多这么多字（计划项的标题）
+# 多题并行时领头的 spawn 等子任务至多这么多秒（r11：等 301–600 秒的那几次撞上了模型那头工具调用的时限，
+# 等到的写回没送回去）。多给的按这个数等，不拒
+POOL_WAIT_MAX = 240
+POOL_IGNORED = ("usd", "minutes")  # 多题并行时 spawn 不收的旧参数：钱由系统从钱池里分、时间跟着题走；给了不拒，说一句
+POOL_WRAP_EVERY = 5  # 钱池子任务过了 wrap_at 还没写回：每隔这么多次调用再说一次
+POOL_WRAP = "pool-wrap"  # 运行流水 tool 行的 nudge：钱池子任务被叫先写回（存亡账签名 nudge:pool-wrap）
 WRITEBACK_NOTE_MAX = 200  # 写回的一句话至多这么多字（与内核 reducer.plan.NOTE_MAX 同一个数）
 # 写回的状态：近义词认成两个正名（r5 的写回格式错多半在这里）
 WRITEBACK_STATES = {
@@ -299,6 +310,7 @@ class ToolHost:
         self._used: dict[str, float] = {}
         self._hints: set[str] = set()
         self._since_plan = 0  # 上一次更新计划以来的工具调用数（plan 工具的提醒，17 §9.2）
+        self._wrap_said: int | None = None  # 钱池子任务（第二版）上一次被叫先写回是第几次调用
         self.on_reserve = on_reserve
         self._told: set[str] = set()  # 主循环已经被告知做完了的子任务（体质修炼 011）
         self._refused: set[int] = set()  # 自动分派交不出去（内核拒了）的项：这次会话里不再自动交，闸也不再等它
@@ -399,9 +411,10 @@ class ToolHost:
         if lines:
             extra["crossed"] = lines
         # 接续开着：上下文到了软线，请模型记一笔好换窗（焚决 24 第 5.4 节）。先说一次；它没记，每隔 nudge_every 次
-        # 调用再说一次（r9：只说一次的那句多半没被理会）。带上还没记的命令落在哪
+        # 调用再说一次（r9：只说一次的那句多半没被理会）。带上还没记的命令落在哪。工具面上没有 checkpoint 的会话
+        # （钱池的子任务）不说：r11 里对它们说了几次，一笔也记不了（与硬线那里请补一笔的条件同一个）
         ln = self.s.carry_lines
-        if ln and name != "checkpoint" and self.s.carry_size >= ln["soft"]:
+        if ln and name != "checkpoint" and "checkpoint" in self.s.tools and self.s.carry_size >= ln["soft"]:
             every = int((self.s.carry_p or {}).get("nudge_every") or 0)
             at = self.s.carry_nudged_at
             if at is None or (every > 0 and self._n - at >= every):
@@ -429,6 +442,10 @@ class ToolHost:
             if m is not None:
                 extra["context"] = carry.moved_words(m, cp)
                 self._meta["told"] = "moved"
+        wrap = self._pool_wrap(name)
+        if wrap is not None:
+            extra["wrap_up"] = wrap
+            self._meta["nudge"] = POOL_WRAP
         box = self._focus_box(name)
         if box is not None:
             extra["time_box"] = fb.words(box, "checkpoint" in self.s.tools)
@@ -525,6 +542,25 @@ class ToolHost:
                 lines.append(line)
         self._used = now
         return lines
+
+    def _pool_wrap(self, name: str) -> str | None:
+        """钱池子任务（第二版，wrap_at 大于 0）花到自己那一份的 wrap_at：叫它先写回。先说一次；还没写回，每隔
+        POOL_WRAP_EVERY 次调用再说一次。收尾那一轮不说（哮天犬那句已经叫它写回）。r11 里一个子任务花到收尾线、
+        收尾那一轮又被钱截断，做到哪一句没留下。用掉的比例取 _crossed 刚更新的那个（同一个分母：这一份）。"""
+        x = self.situation
+        if x is None or not x.sub_pooled or x.sub_wrap_at <= 0 or name == "writeback" or self.s.closing:
+            return None
+        used = self._used.get("usd", 0.0)
+        if used < x.sub_wrap_at:
+            return None
+        if self._wrap_said is not None and self._n - self._wrap_said < POOL_WRAP_EVERY:
+            return None
+        self._wrap_said = self._n
+        return (
+            f"这一份钱已经用到 {min(99, int(used * 100))}%：现在就用 writeback 写回。做出来了写 done；没做完写 stuck，"
+            "note 写做到哪、下一步该试什么，refs 带上留档编号。主循环看了写回会决定要不要再交给你深做；"
+            "钱用完还没写回，这一件做到哪就丢了。"
+        )
 
     def _round_start(self) -> int:
         """这一轮从哪条事件起算：最后一次追问的 seq；没有追问即开题（与内核 work.open_round 同一个算法）。"""
@@ -956,7 +992,7 @@ class ToolHost:
         x = self.situation
         if x is None or x.parallel is None or self.s.sub is not None:
             return None
-        par = pool.Params(**{k: x.parallel[k] for k in ("max", "lead_milli", "share_cap")})
+        par = _pool_params(x.parallel)
         st = self.reader.state
         start = self._round_start()
         rows = [r for r in self._spawns() if int(r["seq"]) > start]
@@ -965,7 +1001,9 @@ class ToolHost:
         p = st["problems"][self.s.pid]
         active = [l for l in st["leases"].values() if l["problem_id"] == self.s.pid and l["active"]]
         fund = pool.pool_of(self.reader.budget(self.s.pid), p, active, par, bool(x.parallel.get("keep_verify")))
-        return running, waiting, pool.share(fund, max(1, waiting), par)
+        if not par.probe:  # 第一版：照旧按等着的个数平分（r11 跑的那一版）
+            return running, waiting, pool.share(fund, max(1, waiting), par)
+        return running, waiting, pool.next_share(fund, [r for r in self._spawns() if pool.pooled(r)], par)
 
     def _pool_busy(self) -> dict[str, Any] | None:
         """多题并行时交付闸的那一条：子任务在做（或等着派、钱池又分得出钱）就先不收，不管是哪一种交付。
@@ -997,11 +1035,34 @@ class ToolHost:
         handed = any(int(r["seq"]) > start for r in self._spawns())
         return handed and now[0] == 0 and now[2] == 0
 
+    @property
+    def pooled(self) -> bool:
+        """多题并行时领头的会话：功法里 parallel 开着的主循环（子任务不算）。它的 spawn 是交件的那一种。"""
+        x = self.situation
+        return x is not None and x.parallel is not None and self.s.sub is None and "spawn" in self.s.tools
+
+    def _pool_wait(self, wait_s: int) -> dict[str, Any]:
+        """多题并行时领头的等子任务：多给的按 POOL_WAIT_MAX 等，不拒，说一句。"""
+        if wait_s <= POOL_WAIT_MAX:
+            return self._wait_subtasks(wait_s)
+        return {
+            **self._wait_subtasks(POOL_WAIT_MAX),
+            "wait_note": f"wait_s 至多 {POOL_WAIT_MAX} 秒，这次按 {POOL_WAIT_MAX} 秒等了",
+        }
+
     def _spawn_pool(self, a: Obj) -> dict[str, Any]:
         """多题并行时的 spawn：objects 一次交几件，每件 {name, brief}。件名第一次出现时记成计划里的一项（标题即件名），
-        再交同名的就是再交那一项（深做）。钱不在这里分：司南领租约时从题的钱池里定（体质修炼 015）。"""
-        extra = set(a.keys()) - {"objects", "wait_s"}
+        再交同名的就是再交那一项（深做）。钱不在这里分：司南领租约时从题的钱池里定（体质修炼 015）。
+
+        第二版放宽（r11 里领头的五次交件有五次格式错：照旧说明给 item、usd、minutes）：usd、minutes 不论在哪一层都
+        不收也不拒，说一句；不给 objects 而照旧式给一件（name 或计划里的 item，加 brief）的，认成那一件。"""
+        keys = set(a.keys()) - set(POOL_IGNORED)
+        ignored = bool(set(a.keys()) & set(POOL_IGNORED))
         objs = a.get("objects")
+        if objs is None and "brief" in keys and keys <= {"name", "item", "brief", "wait_s"}:
+            objs = [{"name": self._pool_name_of(a.get("name"), a.get("item")), "brief": a.get("brief")}]
+            keys = (keys - {"name", "item", "brief"}) | {"objects"}
+        extra = keys - {"objects", "wait_s"}
         if extra or not isinstance(objs, list) or not objs:
             raise BadBody(
                 "spawn 交件要 objects：[{name, brief}]，一次可以交几件，可选 wait_s 交完接着等；"
@@ -1009,8 +1070,9 @@ class ToolHost:
             )
         got: list[tuple[str, str]] = []
         for o in objs:
-            if not isinstance(o, dict) or set(o) - {"name", "brief"}:
+            if not isinstance(o, dict) or set(o) - {"name", "brief", *POOL_IGNORED}:
                 raise BadBody("objects 的每一件是 {name, brief}")
+            ignored = ignored or bool(set(o) & set(POOL_IGNORED))
             name, brief = str(o.get("name") or "").strip(), str(o.get("brief") or "").strip()
             if not name or len(name) > POOL_NAME_MAX or "\n" in name:
                 raise BadBody(f"name 是一行、至多 {POOL_NAME_MAX} 字，能认出是哪一件")
@@ -1064,11 +1126,22 @@ class ToolHost:
             res["refused"] = refused
         if masked_any:
             res["masked"] = "交代里有原话里的凭据，已遮盖后再记；子任务从题目简报里看得到原话"
+        if ignored:
+            res["ignored"] = "usd、minutes 不用给：钱由系统从钱池里分，时间跟着题走"
         if "wait_s" in a and handed:
-            res.update({k: v for k, v in self._wait_subtasks(a.integer("wait_s")).items() if k != "ok"})
+            res.update({k: v for k, v in self._pool_wait(a.integer("wait_s")).items() if k != "ok"})
         else:
             res["subtasks"] = self._subtask_rows()
         return res
+
+    def _pool_name_of(self, name: Any, item: Any) -> str:
+        """照旧式交一件时的件名：给了 name 用 name；给了计划里的编号用那一项的标题；都没有就空（交件时拒）。"""
+        if name is not None:
+            return str(name)
+        if isinstance(item, int) and not isinstance(item, bool):
+            plan = self.reader.state["problems"][self.s.pid].get("plan") or []
+            return next((str(r["title"]) for r in plan if int(r["id"]) == item), "")
+        return ""
 
     # ---------- 自动分派与轮转（焚决 20 BJ1–BJ3；h2.sinan@5 的 broad_first.auto） ----------
 
@@ -1242,12 +1315,15 @@ class ToolHost:
         """子任务：带 item、brief、usd（可选 minutes）就把计划里那一项交给一个子任务；只带 wait_s 就等到有子任务
         结束或到时；什么都不带就是看子任务清单。分出去的钱当场从这次会话的预留里扣下，代理同步。"""
         keys = set(a.keys())
+        if self._pool_now() is not None:  # 多题并行（焚决 26 QY6）：交件、钱从钱池出；等的上限另算
+            keys -= set(POOL_IGNORED)
+            if not keys or keys == {"wait_s"}:
+                return self._pool_wait(a.integer("wait_s")) if keys else {"ok": True, "subtasks": self._subtask_rows()}
+            return self._spawn_pool(a)
         if not keys or keys == {"wait_s"}:
             if keys:
                 return self._wait_subtasks(a.integer("wait_s"))
             return {"ok": True, "subtasks": self._subtask_rows()}
-        if self._pool_now() is not None:  # 多题并行（焚决 26 QY6）：交件、钱从钱池出
-            return self._spawn_pool(a)
         extra = keys - {"item", "brief", "usd", "minutes"}
         if extra or not {"item", "brief", "usd"} <= keys:
             raise BadBody(
@@ -1992,11 +2068,13 @@ class ToolHost:
 
 
 def tool_schemas(
-    tools: tuple[Any, ...], order: tuple[str, ...] | None = None, task_env: bool = False
+    tools: tuple[Any, ...], order: tuple[str, ...] | None = None, task_env: bool = False, pooled: bool = False
 ) -> list[dict[str, Any]]:
     """MCP tools/list 的条目。参数 Schema 由工具定义强制（3.4.4）。
     order：工具面的顺序；会话给的是它这道题锁定的那一版功法的 H3（FJ6），不给就用此刻的功法。
-    task_env：任务级环境上的会话（做完模型）：exec 换成到时转后台的那一种，show 的区间放宽；别的会话逐字不变。"""
+    task_env：任务级环境上的会话（做完模型）：exec 换成到时转后台的那一种，show 的区间放宽；别的会话逐字不变。
+    pooled：多题并行时领头的会话（ToolHost.pooled）：spawn 换成交件的那一种（objects、钱由系统分）；别的逐字不变。
+    r11 里领头的照着旧的 spawn 说明（item、usd、minutes）交了五次，五次格式错。"""
     s = {
         "exec": {
             "description": "在执行容器里运行一条命令。返回 ArtifactId、退出码与回显；回显超过 8 KB 只给头尾，"
@@ -2206,9 +2284,46 @@ def tool_schemas(
                 },
             },
         }
+    if pooled and "spawn" in tools:
+        s["spawn"] = _POOL_SPAWN
     if order is None:
         order = tool_order(current())
     return [{"name": n, **s[n]} for n in order if n in tools]
+
+
+# 多题并行时领头的 spawn（焚决 26 QY6 第二版、27 第 7 节）：交件、等、看清单三用；钱由系统从钱池里分
+_POOL_SPAWN: dict[str, Any] = {
+    "description": "子任务（多题并行）：把题里互相独立的几件一次交出去，每件一个子任务，各自的上下文，同时做。"
+    "交件给 objects：每件 name（简短、能认出是哪一件；同名再交就是让它深做那一件）与 brief（一段交代：要做到什么、"
+    "已经知道什么、前一次做到哪）。钱不用给：系统从题的钱池里给每件分一份，头一轮一小份，同名再交的一大份。"
+    f"只带 wait_s 就等到有子任务结束或到时（至多 {POOL_WAIT_MAX} 秒）；什么都不带就是看清单。"
+    "子任务做完把结果写回（状态、一句话、留档编号），下一次工具返回里告诉你。子任务不交付；"
+    "有子任务在做时你先不能交付（到收尾线除外）。",
+    "inputSchema": {
+        "type": "object",
+        "additionalProperties": False,
+        "properties": {
+            "objects": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "required": ["name", "brief"],
+                    "additionalProperties": False,
+                    "properties": {
+                        "name": {"type": "string", "description": f"一行，至多 {POOL_NAME_MAX} 字"},
+                        "brief": {"type": "string", "description": "交代"},
+                    },
+                },
+            },
+            "wait_s": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": POOL_WAIT_MAX,
+                "description": "交完接着等，或只等：等到有子任务结束，至多这么多秒",
+            },
+        },
+    },
+}
 
 
 # 任务级环境上的会话的工具形状（执行模型重做 17 §6.5、§6.6、§4.5；功法 h3.base@3）
