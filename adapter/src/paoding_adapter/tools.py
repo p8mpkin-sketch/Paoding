@@ -31,7 +31,7 @@ import secrets
 import threading
 import time
 from collections import Counter
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
@@ -77,6 +77,28 @@ SPAWN_POLL_S = 2.0  # spawn 的 wait_s 多久看一次账（子任务结束是�
 SHOW_RANGE_TASK = 64 * 1024  # 任务级环境上的会话：回显 32 KB，按区间读放宽到 64 KB（17 §6.5）
 LATER_OPS = {"escalate_intent": "M1", "add_support": "完整版", "add_contradiction": "完整版"}
 FINAL_OUTCOMES = ("found", "nothing", "failed", "unsolved")
+
+
+class Own:
+    """各记各的账（h4.carry 的 per_worker，焚决 24 第 5.8 节）：题里同时有几个会话在干活时（主循环与各件的子任务），
+    这个会话只看自己这一方的命令与笔记。一个会话一份：一条命令是哪条租约跑的记在事件账里登记它的那一条的幂等键上
+    （carry.ran_by），这里把它攒成一张表，事件账只往后读；这一方是哪些租约每次从账的状态现取（carry.sides）。"""
+
+    def __init__(self, lease: str, pid: str, events: Callable[[str, int], Iterable[Mapping[str, Any]]]):
+        self.lease, self.pid, self._events = lease, pid, events
+        self._ran: dict[str, str] = {}
+        self._seq = 0
+        self._lock = threading.Lock()
+
+    def mine(self, state: Mapping[str, Any]) -> carry.Mine:
+        """此刻这一方的筛子。先取状态再调：事件读到的至少与那份状态一样新。"""
+        with self._lock:
+            evs = list(self._events(self.pid, self._seq))
+            carry.ran_by(evs, self._ran)
+            self._seq = max([self._seq, *(int(e["seq"]) for e in evs)])
+            ran = dict(self._ran)
+        leases = carry.sides(state, self.pid)
+        return carry.Mine(leases.get(self.lease, carry.LEAD), ran, leases)
 
 
 @dataclass
@@ -136,6 +158,8 @@ class Session:
     carry_gate: threading.Event = field(default_factory=threading.Event)
     carry_unrun: list[dict[str, Any]] = field(default_factory=list)
     carry_calls0: int | None = None
+    # 各记各的账（h4.carry 的 per_worker，焚决 24 第 5.8 节）：这个会话看账时用的筛子；None 即整道题一本账
+    own: Own | None = None
     focus_p: dict[str, Any] | None = None  # 按题限时开着时认工作对象的参数（24 的 focus_strip；焚决 25）
 
 
@@ -390,13 +414,24 @@ class ToolHost:
                 s.carry_asked += 1
                 s.carry_asking = True
                 self._meta["told"] = "ask"
-                where = carry.unnoted(
-                    carry.ledger_rows(self.reader.state, s.pid, self._mask, p),
-                    carry.notes_of(self.reader.state["artifacts"], s.pid, self._blob),
-                )
+                where = carry.unnoted(*self._book(self._mask, p))
                 return _err(carry.SWITCHING, f"{carry.NOT_RUN}{p['ask']}{where}"), False
         self._meta["told"] = "held"
         return _err(carry.SWITCHING, str(p.get("held") or carry.HELD)), True
+
+    def _book(
+        self,
+        mask: Callable[[str], str],
+        p: Mapping[str, Any],
+        read: Callable[[str], bytes] | None = None,
+        state: Mapping[str, Any] | None = None,
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        """这个会话看的账：（活动清单连同工作对象，进度账）。各记各的账开着时（Session.own）只有这一方的，
+        否则是整道题的。工具端凡是看账的地方都从这里取，与换窗时的投影（会话运行器）同一个筛子。"""
+        st = self.reader.state if state is None else state
+        mine = self.s.own.mine(st) if self.s.own is not None else None
+        rows = carry.ledger_rows(st, self.s.pid, mask, p, mine)
+        return rows, carry.notes_of(st["artifacts"], self.s.pid, read or self._blob, mine)
 
     # ---------- 做完模型：随工具返回带的几样（17 §5.3、§4.3、§9.4） ----------
 
@@ -419,10 +454,7 @@ class ToolHost:
             at = self.s.carry_nudged_at
             if at is None or (every > 0 and self._n - at >= every):
                 self.s.carry_nudged_at = self._n
-                where = carry.unnoted(
-                    carry.ledger_rows(self.reader.state, self.s.pid, self._mask, self.s.carry_p or {}),
-                    carry.notes_of(self.reader.state["artifacts"], self.s.pid, self._blob),
-                )
+                where = carry.unnoted(*self._book(self._mask, self.s.carry_p or {}))
                 extra["context"] = f"{self.s.carry_nudge}{where}"
                 self._meta["told"] = "soft"
         # 接续开着：刚跑完的这条命令换了工作对象，而上一个对象上连做了好几次、一笔没记——请它把上一件记一笔
@@ -432,13 +464,9 @@ class ToolHost:
         cp = self.s.carry_p
         made = out.get("artifact")
         if cp and cp.get("moved") and made and "context" not in extra and "checkpoint" in self.s.tools:
-            rows = carry.ledger_rows(self.reader.state, self.s.pid, str, cp)
+            rows, noted = self._book(str, cp)
             last = next((r for r in reversed(rows) if r["kind"] == "exec"), None)
-            m = (
-                carry.moved(rows, carry.notes_of(self.reader.state["artifacts"], self.s.pid, self._blob), cp)
-                if name == "exec" and last is not None and last["id"] == made
-                else None
-            )
+            m = carry.moved(rows, noted, cp) if name == "exec" and last is not None and last["id"] == made else None
             if m is not None:
                 extra["context"] = carry.moved_words(m, cp)
                 self._meta["told"] = "moved"
@@ -496,8 +524,7 @@ class ToolHost:
         if box is None:
             return None
         st = self.reader.state
-        rows = carry.ledger_rows(st, self.s.pid, str, fp)
-        notes = carry.notes_of(st["artifacts"], self.s.pid, self._note_blob)
+        rows, notes = self._book(str, fp, self._note_blob, st)
         run = fb.current(fb.steps_of(rows, st["artifacts"], notes))
         if run is None:
             return None
@@ -626,7 +653,7 @@ class ToolHost:
             self.s.sandbox_id,
             cmd,
             self.s.pid,
-            f"exec:{self.s.lease_id}:{self._nonce}:{self._n}",
+            carry.exec_key(self.s.lease_id, self._nonce, self._n),
             timeout_s=a.integer("timeout_s", 60),
             cwd=a.text("cwd", "/workspace"),
         )
@@ -660,7 +687,7 @@ class ToolHost:
         r = self.envs.exec(
             self.s.pid,
             cmd,
-            f"exec:{self.s.lease_id}:{self._nonce}:{self._n}",
+            carry.exec_key(self.s.lease_id, self._nonce, self._n),
             wait_s=wait,
             background=background,
             cwd=a.text("cwd", self._cwd()),
@@ -832,9 +859,9 @@ class ToolHost:
         got, masked = _mask_deep(got, self.s.secrets)
         arts = self.reader.state["artifacts"]
         note = carry.check(got, lambda r: carry.ref_why(arts, self.s.pid, r), self.s.carry_anchored)
-        before = carry.notes_of(arts, self.s.pid, self._blob)
         cp = self.s.carry_p or {}
-        span = carry.spanned(carry.ledger_rows(self.reader.state, self.s.pid, str, cp), before, cp)
+        rows, before = self._book(str, cp)  # 这一方的账：这一笔接在这一方的上一笔后面
+        span = carry.spanned(rows, before, cp)
         data = carry.note_bytes(note, self.s.lease_id)
         body: dict[str, Any] = {
             "hash": self.blobs.put(data),
@@ -863,7 +890,10 @@ class ToolHost:
         elif ln:
             since = None if self.s.carry_calls0 is None else self._n - 1 - self.s.carry_calls0
             gap = int((self.s.carry_p or {}).get("min_gap_calls") or 0)
-            switch = carry.on_note(self.s.carry_size, note.get("state"), ln, since, gap)
+            # 各记各的账里的子任务不因为记成做完或放下而换窗：切题换窗是给串行的主循环做到一题一窗用的，子任务
+            # 本来就是一件一个会话，记完“做完”紧跟着就是写回，换一次窗白读一遍开局（焚决 24 第 5.8 节）。软线照旧
+            state = None if self.s.own is not None and self.s.sub is not None else note.get("state")
+            switch = carry.on_note(self.s.carry_size, state, ln, since, gap)
         # 上一笔已经要换窗、还没换成（模型没停手，接着又记了一笔）：这一笔不把它取消掉
         switch = self.s.carry_switch = switch or self.s.carry_switch
         res: dict[str, Any] = {
@@ -886,15 +916,14 @@ class ToolHost:
     def _ledger(self, lst: str, a: Obj) -> dict[str, Any]:
         """show 的两种列法（焚决 24 第 5.5 节，h4.carry 开着才有）：从账里取笔记链与活动清单，交给纯函数
         carry.listed。读回的东西照常进窗口。"""
-        arts, pid = self.reader.state["artifacts"], self.s.pid
-        p = self.s.carry_p or {}
         rng = a.array("range", None)
         if rng and (len(rng) != 2 or not all(isinstance(x, int) and not isinstance(x, bool) for x in rng)):
             raise BadBody("range 须为两个整数 [起, 止]（序号）")
+        rows, notes = self._book(self._mask, self.s.carry_p or {})
         return carry.listed(
             lst,
-            carry.notes_of(arts, pid, self._blob),
-            carry.ledger_rows(self.reader.state, pid, self._mask, p),
+            notes,
+            rows,
             item=a.opt_string("item"),
             rng=(int(rng[0]), int(rng[1])) if rng else None,
         )

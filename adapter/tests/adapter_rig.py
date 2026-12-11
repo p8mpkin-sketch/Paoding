@@ -50,6 +50,9 @@ PAR_ARM = "21f56eb2870d7f80f7a486d7b18ee2ec9536c8f0b26baacde94c6745d04b7490"
 # 多题并行第二版的那条臂（焚决 27 第 7 节；存档原件）：在 PAR_ARM 上只把 H2 的 h2.sinan@7 换成 @8（parallel 多 probe、
 # wrap_at：头一轮探路小份、深做才给大份，子任务花到一份的 wrap_at 叫它先写回）。
 PAR2_ARM = "f3837a090c9682bf0a7cafaa4dbf08435e2e8b9cfb65492c92f61c7b456a04b3"
+# 各记各的账也打开的那条臂（焚决 24 第 5.8 节；存档原件，仓库缺省不动）：在 PAR2_ARM 上把 H4 的 h4.carry@5 换成 @6
+# （多 per_worker）、H3 的 h3.base@7 换成 @8（子任务那一层不再去掉 checkpoint）。
+SIDES_ARM = "cf62cd8d7090ec1850c1698589ebeff827963918b5ba34db4ec02cf9f8482535"
 
 
 def _on_archived(monkeypatch, tmp_path, dg: str):
@@ -101,6 +104,12 @@ def par_arm(monkeypatch, tmp_path):
 def par2_arm(monkeypatch, tmp_path):
     """此刻的功法换成多题并行第二版的那条臂（存档原件）。"""
     yield from _on_archived(monkeypatch, tmp_path, PAR2_ARM)
+
+
+@pytest.fixture
+def sides_arm(monkeypatch, tmp_path):
+    """此刻的功法换成多题并行第二版加各记各的账的那条臂（存档原件）。"""
+    yield from _on_archived(monkeypatch, tmp_path, SIDES_ARM)
 
 
 @pytest.fixture
@@ -276,6 +285,7 @@ class Rig:
             stall_s=30,
             judges_cfg=CFG.judges,
             binding=be.CliBinding(program=be.fake_program()),
+            events=graph.events,  # 事件账的读口（组装根里也接着）：接续的各记各的账要用，别的不读它
         )
         self.runner = SessionRunner(
             self.cfg, graph, graph, self.blobs, graph.tokens, self.proxy, self.endpoint, self.executor

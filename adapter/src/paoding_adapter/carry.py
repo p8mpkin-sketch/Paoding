@@ -13,6 +13,10 @@
 - **手上的工作对象**（@4）：每条命令连过的目标本来就在执行留档的出处里。`focus_of` 把它们归成“这一次调用时手上
   是哪一个对象”，活动清单据此说清楚一段命令各落在哪，不靠模型给事项起的名字。
 
+- **各记各的账**（参数 per_worker，@6）：题里同时有几个会话在干活时（多题并行：主循环与各件的子任务），一方只看
+  自己名下的命令与笔记。一条命令是哪条租约跑的，从登记它的那条事件的幂等键读（`exec_key`、`ran_by`）；一方是哪些
+  租约，从账里的子任务表读（`sides`）。没有这个参数的版本照旧按题取。
+
 这里只放纯函数：参数、三条线、笔记的栏目与核对、归拢、活动清单、工作对象、投影、登记的接续包。什么时候换窗口在
 会话运行器（session.py）；checkpoint、show 的两种列法、到线之后拦下工具调用在 tools.py。体质零行：线读运行流水的
 turn 行（端点代理不动），接续不换租约、不释放、不加事件种类；笔记与接续包走求解席位已有的 register_artifact。
@@ -26,7 +30,7 @@ import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from fnmatch import fnmatchcase
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from paoding_fenjue.contract import View
 
@@ -227,12 +231,15 @@ def note_bytes(note: Mapping[str, Any], lease: str) -> bytes:
 
 
 def notes_of(
-    artifacts: Mapping[str, Mapping[str, Any]], pid: str, read: Callable[[str], bytes]
+    artifacts: Mapping[str, Mapping[str, Any]], pid: str, read: Callable[[str], bytes], mine: Mine | None = None
 ) -> list[dict[str, Any]]:
-    """这道题的进度账：账里登记过的每一笔，按账序。read(hash) 取留档原文。读不出来的那一笔跳过（账不因它断）。"""
+    """这道题的进度账：账里登记过的每一笔，按账序。read(hash) 取留档原文。读不出来的那一笔跳过（账不因它断）。
+    mine：只要这一方记的（并行时各记各的，见 Mine；不给即整道题的）。"""
     out = []
     for aid, a in artifacts.items():
         if a.get("problem_id") != pid or a.get("media_type") != NOTE_MEDIA:
+            continue
+        if mine is not None and not mine.has(aid, a):
             continue
         try:
             doc = json.loads(read(str(a["hash"])))
@@ -296,6 +303,74 @@ def names(folded: Mapping[str, Any]) -> list[str]:
     return [f"{_name(it['item'])}（{STATE_WORD[it['state']]}）" for it in folded["items"]]
 
 
+# ---------------------------------------------------------------- 各记各的账：并行时一方只看自己的（焚决 24 第 5.8 节）
+
+EXEC_KEY = "exec"  # exec 调用的幂等键的头一段
+LEAD = ""  # 主循环这一方：不带目标的租约（主循环，以及复核这些不分件的席位），与归不了的命令
+
+
+def exec_key(lease: str, nonce: str, n: int) -> str:
+    """exec 这一次调用的幂等键。执行层登记这条命令的留档时用的就是它（后台任务在结束时登记，用的是起它的那次调用
+    的键），所以账里每条命令是哪条租约跑的读得回来（ran_by）。写法只在这里定。"""
+    return f"{EXEC_KEY}:{lease}:{nonce}:{n}"
+
+
+def ran_by(events: Iterable[Mapping[str, Any]], into: dict[str, str] | None = None) -> dict[str, str]:
+    """执行留档各是哪条租约跑的：{留档编号: 租约}，从事件账里登记那一条的幂等键读。键不是 exec_key 的写法的
+    （系统自己跑的环境清单之类）不在表里。into：接着往一张已有的表里记（会话里事件账只往后读）。"""
+    out = {} if into is None else into
+    for ev in events:
+        if ev.get("kind") != "register_artifact":
+            continue
+        parts = str(ev.get("idem_key") or "").split(":")
+        if len(parts) >= 4 and parts[0] == EXEC_KEY and parts[1]:
+            out[f"a_{ev['seq']}"] = parts[1]
+    return out
+
+
+def sides(state: Mapping[str, Any], pid: str) -> dict[str, str]:
+    """这道题上哪些租约是替计划里的哪一项干活的：{租约: 项}，只列子任务的租约（带目标的 solve）。不在表里的租约
+    是主循环那一方。按项不按子任务编号：同一项再交出去（深做、上一个没写回就结束了），新的子任务接着那一项的账。"""
+    item = {str(sp["id"]): str(sp["item"]) for sp in state["problems"][pid].get("spawns") or []}
+    return {
+        str(lid): item[str(l["target"])]
+        for lid, l in state["leases"].items()
+        if l.get("problem_id") == pid and l.get("kind") == "solve" and str(l.get("target")) in item
+    }
+
+
+class Mine(NamedTuple):
+    """一方的账怎么筛。side：这一方（子任务是它那一项，主循环是 LEAD）；ran：ran_by 的表；leases：sides 的表。"""
+
+    side: str
+    ran: Mapping[str, str]
+    leases: Mapping[str, str]
+
+    def of(self, lease: Any) -> str:
+        return self.leases.get(str(lease), LEAD) if lease else LEAD
+
+    def has(self, aid: str, a: Mapping[str, Any]) -> bool:
+        """这份留档是不是这一方的：执行留档看是哪条租约跑的，别的（笔记）看是哪个会话登记的。"""
+        if a.get("class") == "exec":
+            return self.of(self.ran.get(aid)) == self.side
+        return self.of((a.get("producer") or {}).get("session")) == self.side
+
+    def asked(self, q: Mapping[str, Any]) -> bool:
+        """这条扩权申请是不是这一方提的。"""
+        return self.of(q.get("session")) == self.side
+
+
+def not_mine(artifacts: Mapping[str, Mapping[str, Any]], pid: str, mine: Mine | None) -> int:
+    """这道题上不是这一方跑的命令有几条（不分时是 0）：新窗口里只说个数，不列。"""
+    if mine is None:
+        return 0
+    return sum(
+        1
+        for aid, a in artifacts.items()
+        if a.get("problem_id") == pid and a.get("class") == "exec" and not mine.has(aid, a)
+    )
+
+
 # ---------------------------------------------------------------- 活动清单：账的投影
 
 
@@ -316,13 +391,15 @@ def _kb(n: Any) -> str:
 
 
 def activity(
-    artifacts: Mapping[str, Mapping[str, Any]], pid: str, mask: Callable[[str], str] = str
+    artifacts: Mapping[str, Mapping[str, Any]], pid: str, mask: Callable[[str], str] = str, mine: Mine | None = None
 ) -> list[dict[str, Any]]:
     """这道题做过什么，按账序：每份执行类留档一行（编号、命令首行、退出码、输出大小、用时），每笔笔记一个记号。
-    全从账里现成的出处字段来，不靠模型写。mask：命令首行先遮凭据。"""
+    全从账里现成的出处字段来，不靠模型写。mask：命令首行先遮凭据。mine：只要这一方的（不给即整道题的）。"""
     rows: list[dict[str, Any]] = []
     for aid, a in artifacts.items():
         if a.get("problem_id") != pid:
+            continue
+        if mine is not None and not mine.has(aid, a):
             continue
         if a.get("class") == "exec":
             ex = a.get("exec") or {}
@@ -486,12 +563,15 @@ def with_focus(
 
 
 def ledger_rows(
-    state: Mapping[str, Any], pid: str, mask: Callable[[str], str], p: Mapping[str, Any]
+    state: Mapping[str, Any], pid: str, mask: Callable[[str], str], p: Mapping[str, Any], mine: Mine | None = None
 ) -> list[dict[str, Any]]:
-    """这道题的活动清单连同每条命令的工作对象，全从账的状态里取（留档的出处、范围里批下来的规则、扩权申请）。"""
+    """这道题的活动清单连同每条命令的工作对象，全从账的状态里取（留档的出处、范围里批下来的规则、扩权申请）。
+    mine：只要这一方的命令，申请也只拿这一方提的来对位（哪些目标算运行中申请来的仍按整道题看：别人申请来的目标，
+    这一方连上去了也是它手上的对象）。"""
     reqs = list((state.get("scope_requests") or {}).values())
     spans = runtime_targets(state["problems"][pid]["scope"], reqs, pid)
-    return with_focus(activity(state["artifacts"], pid, mask), spans, p, reqs, pid)
+    own = reqs if mine is None else [q for q in reqs if mine.asked(q)]
+    return with_focus(activity(state["artifacts"], pid, mask, mine), spans, p, own, pid)
 
 
 def foci(run: Sequence[Mapping[str, Any]]) -> list[list[Any]]:
@@ -737,6 +817,8 @@ HELP = (
     "- show list=activity：翻操作清单；show list=notes：翻进度笔记。两样都可以加 item=事项名。\n"
 )
 NOTES_MORE = "（更早的 {n} 条没列：show list=notes）"
+# 各记各的账（参数 per_worker）：新窗口里说一句别的会话另跑过几次命令，不列
+NOT_MINE = "这道题上还有别的会话在干活（主循环与各件的子任务各记各的账），它们跑过的 {n} 次命令不在下面。"
 
 
 def _take(rows: Sequence[str], room: int, newest: bool = True) -> list[str]:
@@ -848,10 +930,11 @@ def project(
     recent: Sequence[Mapping[str, Any]],
     p: Mapping[str, Any],
     unrun: Sequence[Mapping[str, Any]] = (),
+    not_mine: int = 0,
 ) -> tuple[dict[str, Any], str]:
     """新窗口的“⑧ 接续”：对账的一次确定性投影。入参只有账（笔记链、活动清单）与几样现状（后台任务、工作区目录、
     上一窗最后几对调用、换窗前拦下没执行的调用）；不调模型，同样的入参逐字节同样的结果。返回（给机器看的摘要，
-    给模型看的那一节）。
+    给模型看的那一节）。not_mine：各记各的账时（Mine），这道题上别的会话跑过几次命令——只说个数，不列。
 
     装的次序即保留的优先次序（落地预算 landing_chars 从上往下用）：事项一览（整栏，不靠后面让）；运行中才知道的
     约束；当前事项的笔记（没有当前事项时：最后一笔里留下的下一步、在途的事、疑问）；还没记的这一段操作的尾部；
@@ -868,6 +951,7 @@ def project(
         f"{title}{WHY[kind]}之前的对话不在这个窗口里。租约、预算、执行环境与工作区都没换。"
         "下面是系统从账里拼出来的现状，不是谁凭记忆写的：带 a_ 编号的都是留档，原文读得回。"
         + ("" if notes else "进度账里还没有笔记，下面只有系统记下的操作。")
+        + (NOT_MINE.format(n=not_mine) if not_mine > 0 else "")
         + "\n",
     )
     pk.fixed("help", HELP)
@@ -1015,6 +1099,7 @@ def project(
         # 下面两样没有就不写（没有信号、没有拦下的调用时，这一份与以前逐字节相同）
         **({"focus": where_tail} if where_tail else {}),
         **({"unrun": len(unrun)} if unrun else {}),
+        **({"not_mine": not_mine} if not_mine > 0 else {}),
     }
     return carried, text
 

@@ -24,7 +24,7 @@ import signal
 import subprocess
 import threading
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import IO, Any
@@ -54,7 +54,7 @@ from .proxy import EndpointProxy
 from .situation import VENV, Situation, lease_spent, plan_counts, todo_unhanded
 from .telemetry import OFF as NO_TELEMETRY
 from .telemetry import Telemetry
-from .tools import EnvPort, KnowledgePort, Session, ToolHost, solve_reach, tool_order
+from .tools import EnvPort, KnowledgePort, Own, Session, ToolHost, solve_reach, tool_order
 
 LOG = logging.getLogger("adapter")
 
@@ -260,6 +260,9 @@ class AdapterConfig:
     image_note: Callable[[str], str] | None = None
     wall_clock: Callable[[], int] = field(default=lambda: int(time.time() * 1000))  # 毫秒；与事件账的 ts 同一把钟
     telemetry: Telemetry | None = None  # 运行流水（19 YH12）：工具调用、会话起止的元数据；不给即不记
+    # 事件账的读口：(题号, 序号) → 这道题上序号大于它的事件。接续的各记各的账（h4.carry 的 per_worker，焚决 24
+    # 第 5.8 节）从登记事件的幂等键读每条命令是哪条租约跑的。不给即不分（整道题一本账，与没有那个参数时一样）
+    events: Callable[[str, int], Iterable[Mapping[str, Any]]] | None = None
 
 
 @dataclass
@@ -477,6 +480,11 @@ class SessionRunner:
         s.secrets = creds.found(statement)  # 原话里的凭据：写进扩权申请与交付之前逐字遮盖（creds.py）
         s.carry_anchored = bool(carry.get("anchored", True)) if carry is not None else True
         s.carry_p = carry  # 开着才有；到线之后在工具端拦要用它（还要接了运行流水，见下面 carry_lines）
+        if carry is not None and carry.get("per_worker"):  # 各记各的账（焚决 24 第 5.8 节）：这个会话只看自己这一方的
+            if self.cfg.events is not None:
+                s.own = Own(lease_id, pid, self.cfg.events)
+            else:
+                LOG.warning("会话 %s：功法要各记各的账，但没接事件账的读口，这个会话照整道题一本账看", lease_id)
         s.focus_p = focus_params(gf) if sit is not None and sit.focus_box else None  # 按题限时开着才要（焚决 25）
         host = ToolHost(
             s,
@@ -1214,18 +1222,30 @@ class SessionRunner:
     ) -> tuple[dict[str, Any], str]:
         """此刻的账投影成“⑧ 接续”一节（cy.project）：笔记链与活动清单（连同每条命令的工作对象）从账里取，后台任务、
         工作区目录取现状；unrun 是上一窗在换窗前拦下没执行的调用。"""
-        arts = self.reader.state["artifacts"]
+        st = self.reader.state
+        arts = st["artifacts"]
         envs = self.cfg.task_envs
+        mine = s.own.mine(st) if s.own is not None else None  # 各记各的账：只投这一方的（与工具端同一个筛子）
+        jobs = envs.jobs(pid) if envs is not None else []
+        root, mount = ws, "/workspace"
+        if mine is not None:
+            # 结束了的后台任务有留档，认得出是谁起的：别人的不列。还在跑的认不出，照列（jobs 工具里本来也都看得到）
+            jobs = [
+                j for j in jobs if (a := arts.get(str(j.get("artifact")))) is None or mine.has(str(j["artifact"]), a)
+            ]
+            if s.sub is not None:  # 子任务：目录只列它自己的那一个（别的件的文件不是它的现状）
+                root, mount = ws / "sub" / str(s.sub["item"]), f"/workspace/sub/{s.sub['item']}"
         return cy.project(
             kind=kind,
             n=n,
-            notes=cy.notes_of(arts, pid, lambda h: bytes(self.blobs.get(h))),
-            rows=cy.ledger_rows(self.reader.state, pid, lambda t: creds.mask(t, s.secrets)[0] if s.secrets else t, p),
-            jobs=envs.jobs(pid) if envs is not None else [],
-            workspace=cy.listing(ws),
+            notes=cy.notes_of(arts, pid, lambda h: bytes(self.blobs.get(h)), mine),
+            rows=cy.ledger_rows(st, pid, lambda t: creds.mask(t, s.secrets)[0] if s.secrets else t, p, mine),
+            jobs=jobs,
+            workspace=cy.listing(root, mount),
             recent=recent,
             p=p,
             unrun=unrun,
+            not_mine=cy.not_mine(arts, pid, mine),
         )
 
     def _carry(
