@@ -62,9 +62,11 @@ if str(ROOT) not in sys.path:  # 量具不是安装的包：从仓库根导入
 from liangju import cunwang  # noqa: E402
 from liangju.common import read_json, read_jsonl, write_json  # noqa: E402
 
-VERSION = 6  # 2：逐会话加上下文一栏（焚决 22 TN4）；3：各件用没用（存亡账，焚决 23）；4：换窗与上下文分档（焚决 24）
+VERSION = 7  # 2：逐会话加上下文一栏（焚决 22 TN4）；3：各件用没用（存亡账，焚决 23）；4：换窗与上下文分档（焚决 24）
 # 5：换窗一栏按请求编号排（迟到的上一窗请求不再被认成命令行自压缩）、边界的时刻改成开题后第几分
 # 6：换窗一栏加“说了几次、之后记没记、拦下几次、迟到的请求”（h4.carry@4 起运行流水有这些栏）
+# 7：按题限时一栏（焚决 25 第 4 节）：出站目标按 --group-re 归一之后按先后分趟，每个对象的停留、趟数、头一次出现，
+#    提醒说了几次、说了之后多久换了对象
 STATE_WORD = {
     "working": "在做",
     "idle": "没有会话",
@@ -91,6 +93,7 @@ DROP_MIN = 20_000  # 输入量不低于这么多 token 时骤降过半，才算�
 DROP_LOOK = 3  # 骤降之后这么多次请求里又回到原来八成的，是旁路的小请求，不算边界
 EDGE = 10  # 边界前后各看这么多条命令
 BINS = (40_000, 80_000, 120_000)  # 上下文分档的上沿（token）；最后一档没有上沿
+NUDGE = "focus-box"  # 按题限时随工具返回说的那句（tool 行的 nudge；量具不 import 组件，照抄适配层的名字）
 
 
 # ---------------------------------------------------------------- 时间怎么花的
@@ -545,6 +548,87 @@ def targets(rows: Iterable[Mapping[str, Any]], group_re: str | None = None) -> l
     return sorted(out, key=lambda g: (-g["commands"], g["target"]))
 
 
+def foci(rows: Sequence[Mapping[str, Any]], start_ts: int, group_re: str | None = None) -> dict[str, Any] | None:
+    """按题限时的读数（焚决 25 第 4 节）：手上的工作对象按出站认。
+
+    只看运行流水的 net 行。给了 group_re：只数匹配上的目标、按第一组归一（实例名换了还是同一个对象；开题就给的
+    中继、平台这类匹配不上，不算对象）；没给：每个目标原样算一个对象。按先后，同一个对象连着的一段是一趟，
+    一趟从它头一条出站算到下一趟头一条出站（最后一趟算到运行流水的最后一行）；中间没有出站的调用算在这一趟里。
+    每个对象：停留分钟、趟数、最长一趟、开题后第几分头一次出现、花费（模型请求按发生的时刻归到那一刻的那一趟；头一个
+    对象之前的不归任何对象）。提醒（tool 行 nudge）：说了几次，各在哪个对象
+    上，说了之后多少分钟换到了别的对象（到最后都没换的记 None）。另给头一个对象出现之前的 exec 调用占全部 exec
+    的比例（这一段不归任何对象）。一个对象都没有：None。"""
+    pat = re.compile(group_re) if group_re else None
+    seq: list[tuple[int, str]] = []
+    for r in rows:
+        t, ts = r.get("target"), r.get("ts")
+        if r.get("kind") != "net" or not isinstance(t, str) or not isinstance(ts, int):
+            continue
+        key = t
+        if pat is not None:
+            m = pat.search(t)
+            if m is None:
+                continue
+            key = m.group(1) if m.groups() else m.group(0)
+        seq.append((ts, key))
+    if not seq:
+        return None
+    last = max([int(r["ts"]) for r in rows if isinstance(r.get("ts"), int)] + [seq[-1][0]])
+    runs: list[list[Any]] = []  # [对象, 起, 止]
+    for ts, key in seq:
+        if runs and runs[-1][0] == key:
+            continue
+        if runs:
+            runs[-1][2] = ts
+        runs.append([key, ts, last])
+    by: dict[str, dict[str, Any]] = {}
+    for key, a, b in runs:
+        g = by.setdefault(
+            key, {"focus": key, "runs": 0, "ms": 0, "longest_ms": 0, "first_ts": a, "nudges": 0, "usd_milli": 0}
+        )
+        g["runs"] += 1
+        g["ms"] += b - a
+        g["longest_ms"] = max(g["longest_ms"], b - a)
+    for r in rows:
+        ts = r.get("ts")
+        if r.get("kind") == "turn" and isinstance(ts, int) and isinstance(r.get("usd_milli"), int):
+            at = next((x for x in reversed(runs) if x[1] <= ts), None)
+            if at is not None:
+                by[at[0]]["usd_milli"] += int(r["usd_milli"])
+    moved: list[float | None] = []
+    for r in rows:
+        ts = r.get("ts")
+        if r.get("kind") != "tool" or r.get("nudge") != NUDGE or not isinstance(ts, int):
+            continue
+        cur = next((x for x in reversed(runs) if x[1] <= ts), None)
+        if cur is None:
+            continue
+        by[cur[0]]["nudges"] += 1
+        nxt = runs.index(cur) + 1 < len(runs)
+        moved.append(round((cur[2] - ts) / 60000, 1) if nxt else None)
+    execs = [r for r in rows if r.get("kind") == "tool" and r.get("tool") == "exec" and isinstance(r.get("ts"), int)]
+    before = sum(1 for r in execs if int(r["ts"]) < seq[0][0])
+    out = [
+        {
+            "focus": g["focus"],
+            "runs": g["runs"],
+            "minutes": round(g["ms"] / 60000, 1),
+            "longest_min": round(g["longest_ms"] / 60000, 1),
+            "first_min": round((g["first_ts"] - start_ts) / 60000, 1) if start_ts else None,
+            "nudges": g["nudges"],
+            "usd_milli": g["usd_milli"],
+        }
+        for g in by.values()
+    ]
+    return {
+        "foci": sorted(out, key=lambda g: (-g["minutes"], g["focus"])),
+        "runs": len(runs),
+        "nudges": len(moved),
+        "moved_after_min": moved,
+        "unfocused_share": round(before / len(execs), 3) if execs else None,
+    }
+
+
 def alerts(rows: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
     return [
         {k: r.get(k) for k in ("ts", "alert", "level", "key", "lease", "why") if r.get(k) is not None}
@@ -619,6 +703,7 @@ def readout(
         },
         "end_reasons": dict(sorted(ends.items())),
         "targets": targets(rows, group_re),
+        "foci": foci(rows, int(split["start_ts"] or 0), group_re),
         "milestones": milestones(events, pid),
         "boundaries": boundaries(rows, events, pid, int(split["start_ts"] or 0)),
         "bins": bins(rows),
@@ -711,6 +796,30 @@ def _boundary_lines(b: Mapping[str, Any], groups: Sequence[Mapping[str, Any]]) -
     return lines
 
 
+def _focus_lines(f: Mapping[str, Any] | None) -> list[str]:
+    lines = ["", "## 按题限时（焚决 25）", ""]
+    if not f:
+        return [*lines, "- 没有出站目标可认（或 --group-re 一个都没匹配上）"]
+    lines += [
+        f"出站目标归成 {len(f['foci'])} 个对象，共 {f['runs']} 趟；头一个对象出现之前的 exec 占 "
+        + (f"{round(f['unfocused_share'] * 100)}%" if f["unfocused_share"] is not None else "—")
+        + "（不归任何对象）。",
+        "",
+        "| 对象 | 停留（分钟） | 趟数 | 最长一趟 | 头一次（开题后第几分） | 毫美元 | 提醒 |",
+        "|---|---|---|---|---|---|---|",
+    ]
+    for g in f["foci"]:
+        first = g["first_min"] if g["first_min"] is not None else "—"
+        cells = [g["focus"], g["minutes"], g["runs"], g["longest_min"], first, g["usd_milli"], g["nudges"]]
+        lines.append("| " + " | ".join(str(c) for c in cells) + " |")
+    if f["nudges"]:
+        after = "、".join("没换" if x is None else f"{x} 分" for x in f["moved_after_min"])
+        lines += ["", f"提醒说了 {f['nudges']} 次；说了之后多久换到别的对象：{after}。"]
+    else:
+        lines += ["", "提醒一次没说。"]
+    return lines
+
+
 def markdown(r: Mapping[str, Any]) -> str:
     t = r["time"]
     lines = [f"# 跑完的读数：{r['problem']}", "", "## 时间怎么花的", "", "| 状态 | 分钟 | 占比 |", "|---|---|---|"]
@@ -790,6 +899,7 @@ def markdown(r: Mapping[str, Any]) -> str:
         lines.append(
             f"| {g['target']} | {g['commands']} | {round(g['ms'] / 1000)} | {g['names']} | {len(g['leases'])} |"
         )
+    lines += _focus_lines(r.get("foci"))
     m = r["milestones"]
     lines += ["", "## 交付与求助", ""]
     lines += [f"- 交付 seq {d['seq']}：{d['outcome']}" for d in m["deliveries"]] or ["- 没有交付"]

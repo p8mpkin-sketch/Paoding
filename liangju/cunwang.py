@@ -48,7 +48,7 @@ CLASSES = ("能力", "护栏")
 DEFAULTS = ("on", "off")
 VERDICTS = ("+", "-", "0", "?")
 RUN_KINDS = ("real", "sim")
-SIG_KINDS = ("tool", "gate", "carry", "event")
+SIG_KINDS = ("tool", "gate", "carry", "event", "nudge")
 TOOL_KEYS = {"H1": ("tools",), "H3": ("tools", "order", "continuous", "add", "drop")}
 
 
@@ -284,6 +284,8 @@ def usage(
     """从运行流水与这道题的事件账数各件的读数签名：`tool:<名>` 数这个工具被调了几次，`gate` 数交付闸退回了几次，
     `carry` 数压缩接续了几次，`event:<种类>` 数账上记下的这种事件，`event:<种类>:<前缀>` 只数幂等键以 `<前缀>:`
     打头的（比如 `event:spawn:auto` 是代码自动派的子任务，模型自己派的是 `spawn:`）。内核拒了的操作不成事件，不算。
+    `nudge:<名>` 数工具返回里带了这种提醒的调用（tool 行的 `nudge` 键，值是提醒的名字；焚决 25 的按题限时）：
+    提醒只是会话里的一句话，不是题上的事实，不进事件账。
     没写签名的件给 None（这一场量不到，只能靠关掉它的对照）。只看元数据。"""
     rows = list(rows)
     count: dict[str, int] = {}
@@ -299,6 +301,9 @@ def usage(
         if k == "tool":
             key = f"tool:{r.get('tool')}"
             count[key] = count.get(key, 0) + 1
+            nudge = r.get("nudge")
+            if isinstance(nudge, str) and nudge:
+                count[f"nudge:{nudge}"] = count.get(f"nudge:{nudge}", 0) + 1
         elif k == "session" and r.get("event") == "carry":
             count["carry"] = count.get("carry", 0) + 1
         elif k == "session" and r.get("event") == "end" and isinstance(r.get("gate_refusals"), Mapping):
