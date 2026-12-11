@@ -745,6 +745,9 @@ class Stack:
             packages=lambda: packages_of(self.settings.store.settings),
             soft_line=SOFT_LINE,
             image_note=self.images.note if self.images is not None else None,
+            # 事件账的读口：接续的各记各的账（h4.carry 的 per_worker，焚决 24 第 5.8 节）从登记事件的幂等键认
+            # 每条命令是哪条租约跑的
+            events=self.graph.events,
         )
         self.runner = SessionRunner(
             self.adapter_cfg,
