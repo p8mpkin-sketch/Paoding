@@ -8,6 +8,8 @@
 
 - 合成账：带种子，若干事项、若干笔笔记、若干条执行记录。每一笔笔记照线上的路走一遍（parse、check、note_bytes、
   登记成留档），栏目里每一条都带一个唯一的记号，是一个**状态单元**；记号的位置随机（开头、中间、末尾）。
+  第 2 版起命令还带着出站的目标（执行留档出处里的 touched，与执行层记的同一形状）：每个事项一个工作对象，
+  做它的时候多半连它的目标（实例后缀不时换一个），偶尔碰一下别的对象；另有一个开题时就给的目标，谁都连。
   单元分四类：约束（constraints）、进度（每个事项此刻的状态）、事实（confirmed）、认知（ruled_out、next、
   in_flight、open，以及编号核不过的说法）。“取最新”的栏被后一笔整栏覆盖的单元算作废，不要求还在。
 - 真值不靠被量的代码：生成账的时候另记一份（每个单元生在哪、废在哪，每个事项的状态），与 fold 无关。
@@ -23,15 +25,19 @@
   6. 一笔笔记都没有时：操作清单的尾部在场，最近几对调用的原文在场（预算很小装不下原文的题型：那条命令的
      编号在场，原文按编号读得回）；
   7. ⑧ 里操作清单的序号与 show list=activity 按序号翻到的是同一条；
-  8. 全部状态单元直接在场的占比（不靠读回）。
+  8. 没有当前事项时（最后一笔把它的事项收束了），那一笔里留下的下一步、在途的事、疑问照样直接在场
+     （h4.carry@4 起；r9 里它们挂在收束了的事项上进不了新窗口）；
+  9. 命令按工作对象分段：还没记的一段与收束了的各段各落在哪个对象上、几次，与真值一致（真值是造账时记下的
+     “这条命令时手上是哪个对象”，与被量的代码无关）；
+  10. 全部状态单元直接在场的占比（不靠读回）。
 
 题型（SHAPES）：常见、长场、改名（同一件事前后两个名字）、没有笔记、预算很小、超大（事项多过一览的上限、
-条目写满上限、笔记上百）。门的第 1 条只对“写得合规矩”的题型要求 100%（一条一句话、装得进预算）；预算很小与超大
-两种只要求读得回。
+条目写满上限、笔记上百）。门的第 1、8 条只对“写得合规矩”的题型要求 100%（一条一句话、装得进预算）；预算很小与
+超大两种只要求读得回。
 
-门（--check <初值>）：上面第 1–7 条有任何一处不满足，或者第 8 条比初值低，就非零退出。第 8 条升了要把初值跟着
-抬（单独提一份量具改动改 liangju/baseline/bianjie.json）。火清单里 h4.carry 换了版本、或者参数变了，初值作废，
-同样单独重记。
+门（--check <初值>）：上面第 1–9 条有任何一处不满足，或者第 10 条比初值低，就非零退出。第 10 条升了要把初值
+跟着抬（单独提一份量具改动改 liangju/baseline/bianjie.json）。火清单里 h4.carry 换了版本、或者参数变了，初值
+作废，同样单独重记（火升版之前可以先在初值里预告下一版，见 awaited）。
 
 它量的是“记下来的东西换窗后还在不在”，量不了“模型会不会记”，后者只能实战看（设计 24 第 7 节）。
 
@@ -57,7 +63,7 @@ from typing import Any
 from paoding_adapter.contract import carry
 from paoding_fenjue.contract import fire
 
-RULE = "1"
+RULE = "2"  # 2：账里带工作对象的信号；多两条必须满分的门（留下的在场、对象一致）
 PID = "p_probe"
 LEASE = "l_probe"
 CLASSES = ("约束", "进度", "事实", "认知")
@@ -78,8 +84,13 @@ GATES = (
     "overview",
     "mechanical",
     "numbering",
-)  # 必须满分的七条；第八条 all_direct 只许升
+    "left_direct",
+    "focus",
+)  # 必须满分的九条；第十条 all_direct 只许升
+RELAY = "relay.probe.test:443"  # 开题时就给的目标：每件事都走它，不算工作对象的信号
 CUTS_MAX = 24  # 一份账至多切这么多刀（多了按种子抽样；每一笔笔记之后的优先）
+# 火的参数里探针的数跟着变的那几样（记进初值，变了初值作废）
+PARAMS = ("landing_chars", "activity_tail", "recent_pairs", "pair_chars", "facts_per_item", "focus_strip")
 FILL = "的 了 在 是 有 不 这 上 下 里 个 也 到 说 要 会 可 以 对 没 还 能 都 而 把 被 从 让 用 等"
 
 
@@ -143,6 +154,8 @@ class Ledger:
     units: list[Unit] = field(default_factory=list)
     states: list[tuple[int, str, str]] = field(default_factory=list)  # (事件位置, 事项, 状态)：每一笔笔记之后
     outputs: dict[str, str] = field(default_factory=dict)  # 执行留档的回显（最近几对原文用）
+    hand: dict[str, str | None] = field(default_factory=dict)  # 真值：每条命令时手上是哪个工作对象（还没有即 None）
+    scope: list[dict[str, Any]] = field(default_factory=list)  # 这道题的范围：开题时给的目标与运行中批下来的
 
 
 def _text(rng: random.Random, mark: str, lo: int, hi: int) -> str:
@@ -171,7 +184,26 @@ def build(shape: Shape, seed: int) -> Ledger:
         arts[aid] = a
         return aid
 
-    def run(k: int) -> None:
+    objs: dict[str, tuple[str, int]] = {}  # 事项（改名之前的名字）→ 它的工作对象（主机名的主干，端口）
+    inst: dict[str, str] = {}  # 主干 → 此刻的实例后缀
+    hand: list[str | None] = [None]
+
+    def touch(name: str | None) -> list[str]:
+        """这条命令连了哪：做 name 这件事时多半连它的目标（不时换一个实例，还是同一个对象），偶尔碰一下别的
+        对象；一半的命令还走开题时给的那个目标。连了运行中批下来的目标，手上的对象就是它（真值记在 hand）。"""
+        out = [f"net:{RELAY}"] if rng.random() < 0.5 else []
+        roll = rng.random()
+        if name is None or roll >= 0.7:
+            return out
+        if name not in objs:
+            objs[name] = (f"svc{len(objs) + 1:02d}", 8000 + len(objs))
+        stem, port = objs[name] if roll >= 0.08 or len(objs) < 2 else objs[rng.choice(sorted(objs))]
+        if stem not in inst or rng.random() < 0.15:
+            inst[stem] = f"{rng.getrandbits(24):06x}"
+        hand[0] = f"{stem}:{port}"
+        return [*out, f"net:{stem}-{inst[stem]}:{port}"]
+
+    def run(k: int, name: str | None = None) -> None:
         for _ in range(k):
             m = mark()
             code = rng.choice((0, 0, 0, 1, 2, None))
@@ -187,10 +219,23 @@ def build(shape: Shape, seed: int) -> Ledger:
                     "ended_at": 1000 + rng.randint(0, 90_000),
                     "tool": "shell:background" if code is None else "shell",
                     "truncated": rng.random() < 0.1,
+                    "touched": touch(name),
                 },
             }
             # 回显里的记号与命令里的不同形：最近几对原文在不在，不能靠操作清单里那一行蒙混
-            led.outputs[add(a)] = f"out ⟪{m[1:-1]}⟫ " + "y" * rng.randint(0, 3000)
+            aid = add(a)
+            led.outputs[aid] = f"out ⟪{m[1:-1]}⟫ " + "y" * rng.randint(0, 3000)
+            led.hand[aid] = hand[0]
+
+    def scope() -> list[dict[str, Any]]:
+        granted = {"seq": 1, "by": "probe"}
+        return [
+            {"resource": "net", "pattern": RELAY, "actions": ["connect"]},
+            *(
+                {"resource": "net", "pattern": f"{stem}-*:{port}", "actions": ["connect"], "granted": granted}
+                for stem, port in sorted(objs.values())
+            ),
+        ]
 
     def texts(col: str, item: str, span: tuple[int, int]) -> list[str]:
         out = []
@@ -201,8 +246,13 @@ def build(shape: Shape, seed: int) -> Ledger:
         return out
 
     n_items = rng.randint(*shape.items)
-    if n_items == 0:  # 一笔笔记都没有：只有命令
-        run(rng.randint(*shape.execs))
+    if n_items == 0:  # 一笔笔记都没有：只有命令（一段一段地换着对象做）
+        left = rng.randint(*shape.execs)
+        while left:
+            k = min(left, rng.randint(1, 12))
+            run(k, rng.choice(("甲", "乙", "丙", None)))
+            left -= k
+        led.scope = scope()
         return led
     plan = {f"事项{i + 1:02d}": rng.randint(*shape.notes) for i in range(n_items)}
     renamed: dict[str, str] = {}
@@ -211,7 +261,7 @@ def build(shape: Shape, seed: int) -> Ledger:
     while plan:
         if name not in plan or rng.random() < 0.2:  # 多半接着做同一件，有时换一件没做完的（来回切）
             name = rng.choice(sorted(plan))
-        run(rng.randint(*shape.execs))
+        run(rng.randint(*shape.execs), name)
         plan[name] -= 1
         last = plan[name] == 0
         if last:
@@ -273,7 +323,8 @@ def build(shape: Shape, seed: int) -> Ledger:
             state[label] = args["state"]
         state.setdefault(label, "doing")
         led.states.append((len(led.events), label, state[label]))
-    run(rng.randint(0, shape.execs[1]))  # 最后一笔之后还跑了几条没记的
+    run(rng.randint(0, shape.execs[1]), name)  # 最后一笔之后还跑了几条没记的
+    led.scope = scope()
     return led
 
 
@@ -312,11 +363,26 @@ def _events(led: Ledger, ids: Sequence[str]) -> list[dict[str, Any]]:
 
 
 def _view(
-    led: Ledger, events: Sequence[tuple[str, dict[str, Any]]]
+    led: Ledger, events: Sequence[tuple[str, dict[str, Any]]], p: Mapping[str, Any]
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """这一段账的笔记链与活动清单，走线上读账的那两个函数。留档放进字典的次序照 events（确定性不该看它）。"""
+    """这一段账的笔记链与活动清单（连同每条命令的工作对象），走线上读账的那几个函数（会话运行器与工具端用的
+    是同一条 ledger_rows）。留档放进字典的次序照 events（确定性不该看它）。"""
     arts = dict(events)
-    return carry.notes_of(arts, PID, lambda h: led.blobs[h]), carry.activity(arts, PID)
+    state = {"artifacts": arts, "problems": {PID: {"scope": led.scope}}, "scope_requests": {}}
+    return carry.notes_of(arts, PID, lambda h: led.blobs[h]), carry.ledger_rows(state, PID, str, p)
+
+
+def _foci(led: Ledger, run: Sequence[str]) -> list[list[Any]]:
+    """真值：一段命令各落在哪个工作对象上（次数多的在前，同次数按名字；没有对象的并在最后；一条都没有即空）。"""
+    count: dict[str, int] = {}
+    for aid in run:
+        h = led.hand[aid]
+        if h is not None:
+            count[h] = count.get(h, 0) + 1
+    if not count:
+        return []
+    rest = len(run) - sum(count.values())
+    return [[k, n] for k, n in sorted(count.items(), key=lambda kv: (-kv[1], kv[0]))] + ([[None, rest]] if rest else [])
 
 
 def probe(shape: Shape, seed: int, params: Mapping[str, Any]) -> dict[str, Any]:
@@ -339,7 +405,7 @@ def probe(shape: Shape, seed: int, params: Mapping[str, Any]) -> dict[str, Any]:
         last = led.events[k - 1][1] if k else {}
         closing = bool(led.states) and last.get("class") != "exec" and cur is None
         kind = "topic" if closing else rng.choice(("soft", "hard", "hard", "start"))
-        notes, rows = _view(led, led.events[:k])
+        notes, rows = _view(led, led.events[:k], p)
         execs = [r["id"] for r in rows if r["kind"] == "exec"]
         recent = carry.pairs(
             _events(led, execs[-int(p["recent_pairs"]) :]), int(p["recent_pairs"]), int(p["pair_chars"])
@@ -352,7 +418,7 @@ def probe(shape: Shape, seed: int, params: Mapping[str, Any]) -> dict[str, Any]:
 
         # 3. 逐字节确定：账经 JSON 来回一遍、倒着插入，再投一次
         again = json.loads(json.dumps(led.events[:k]))
-        notes2, rows2 = _view(led, [(a, b) for a, b in reversed(again)])
+        notes2, rows2 = _view(led, [(a, b) for a, b in reversed(again)], p)
         carried2, text2 = carry.project(
             kind=kind, n=n, notes=notes2, rows=rows2, jobs=jobs, workspace=ws, recent=recent, p=p
         )
@@ -429,6 +495,25 @@ def probe(shape: Shape, seed: int, params: Mapping[str, Any]) -> dict[str, Any]:
             at = {int(x.split()[0]): x.split()[1] for x in page}
             for i, aid in numbered:
                 count("numbering", at.get(i) == aid, f"序号 {i} {aid}")
+        # 8. 没有当前事项：最后一笔里留下的下一步、在途的事、疑问照样直接在场（写得合规矩的题型）
+        if shape.strict and cur is None and notes:
+            at_note = max(i for i, (_, a) in enumerate(led.events[:k]) if a["class"] != "exec")
+            for u in live:
+                if u.born == at_note and u.col in carry.LATEST:
+                    count("left_direct", u.mark in text, f"{u.col} {u.mark}")
+        # 9. 命令按工作对象分段，与真值一致：收束了的各段（一条命令都没有的段不列）、还没记的一段
+        runs: list[list[str]] = [[]]
+        for aid, a in led.events[:k]:
+            if a["class"] == "exec":
+                runs[-1].append(aid)
+            else:
+                runs.append([])
+        want = [_foci(led, r) for r in runs[:-1] if r]
+        got = [c.get("foci", []) for c in carry.listed("activity", notes, rows)["segments"]]
+        count("focus", got == want, f"第 {n} 刀 收束了的各段")
+        tail = _foci(led, runs[-1])
+        said = ("（这一段里，" in text) == bool(tail) if "## 最近的操作" in text else True
+        count("focus", carried.get("focus", []) == tail and said, f"第 {n} 刀 还没记的一段")
     return {"tally": tally, "by_class": by_class, "lost": lost}
 
 
@@ -443,7 +528,7 @@ def readout(params: Mapping[str, Any] | None = None, shapes: Sequence[Shape] = S
     out: dict[str, Any] = {
         "rule": RULE,
         "fire": {"id": f["id"], "ver": f["ver"]},
-        "params": {k: p[k] for k in ("landing_chars", "activity_tail", "recent_pairs", "pair_chars", "facts_per_item")},
+        "params": {k: p[k] for k in PARAMS},
         "shapes": {},
     }
     total: dict[str, list[int]] = {g: [0, 0] for g in (*GATES, "all_direct")}
@@ -480,7 +565,7 @@ def awaited(now: Mapping[str, Any], base: Mapping[str, Any]) -> bool:
 
     火的版本在被量的一侧，初值在量具的一侧，两样不许同一个改动里动：没有这一栏，火一升版这一步就红，而初值又
     不能跟着改。所以升版之前先单独提一份量具改动，在初值里预告下一版是哪一版；被量的改动合进来之后这一步照过
-    （七条必须满分的照查，直接在场的占比照样不许比初值低，只是“火与初值不同”不算错），再单独提一份量具改动
+    （必须满分的各条照查，直接在场的占比照样不许比初值低，只是“火与初值不同”不算错），再单独提一份量具改动
     按新版重记初值、去掉预告。预告的只有火的版本：数法与探针用的参数变了，照旧是初值作废。"""
     nxt = (base.get("awaiting") or {}).get("fire")
     return nxt is not None and now["fire"] == nxt and now["fire"] != base.get("fire")
@@ -518,6 +603,8 @@ def table(r: Mapping[str, Any]) -> str:
         "overview": "一览一致",
         "mechanical": "没笔记",
         "numbering": "序号一致",
+        "left_direct": "留下的在",
+        "focus": "对象一致",
         "all_direct": "全部在场",
     }
     lines = [

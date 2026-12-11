@@ -19,6 +19,12 @@
   每个边界给开题后第几分；每个边界前后各 EDGE 条命令里，有几条是之前跑过的（重复劳动）、几条失败；进度账记了几笔；
   show 翻操作清单、翻进度账各几次。命令只取指纹：归一化之后的摘要，只在内存里比对，原文不留、不输出。所以关着
   接续的那条臂、连同以前跑完的场次，也能用同一把尺子量命令行自压缩前后的重复。
+  h4.carry@4 起运行流水多记了几样（只有计数与枚举值），第 6 版据此数：系统随工具返回说的四种话各说了几次
+  （过软线的提醒、换了工作对象的提醒、到线拦下调用请它先记一笔、拦着等换窗），前三种说了之后 TOLD_LOOK 次工具
+  调用之内记没记下一笔；到线请它先记一笔一共说了几次（连同续的那一轮）；拦下没执行的调用几次；换窗时上一窗还在途、
+  之后才回来的请求几次、花了多少（上游照样跑完、照样计费，输出丢了）。换窗的记录带着那一刻的放行数时，一次骤降
+  是不是我们换的、换后多大，按请求编号认（上一窗迟到几个请求都不会认成命令行自己压缩）。老流水没有这些栏的，
+  各项是 0，迟到的请求记成没有数，骤降照第 5 版按时刻认。
 - **上下文分档**：成功的模型请求按输入量分档（BINS），每档几次、耗时与输出量的中位、平均每次的花费。
 - **出站目标**：net 行按目标归（给了 group_re 就按它取的那一段归，比如平台题的实例名）。
 - **交付、求助、结束原因、告警**。
@@ -56,8 +62,9 @@ if str(ROOT) not in sys.path:  # 量具不是安装的包：从仓库根导入
 from liangju import cunwang  # noqa: E402
 from liangju.common import read_json, read_jsonl, write_json  # noqa: E402
 
-VERSION = 5  # 2：逐会话加上下文一栏（焚决 22 TN4）；3：各件用没用（存亡账，焚决 23）；4：换窗与上下文分档（焚决 24）
+VERSION = 6  # 2：逐会话加上下文一栏（焚决 22 TN4）；3：各件用没用（存亡账，焚决 23）；4：换窗与上下文分档（焚决 24）
 # 5：换窗一栏按请求编号排（迟到的上一窗请求不再被认成命令行自压缩）、边界的时刻改成开题后第几分
+# 6：换窗一栏加“说了几次、之后记没记、拦下几次、迟到的请求”（h4.carry@4 起运行流水有这些栏）
 STATE_WORD = {
     "working": "在做",
     "idle": "没有会话",
@@ -74,6 +81,12 @@ TAIL = 10  # 尾段：一个会话最后这么多次成功的模型请求
 # 换窗一栏（焚决 24 第 6.2 节）
 NOTE_MEDIA = "application/vnd.paoding.carry-note+json"  # 进度账一笔笔记的留档类型（量具不 import 组件，照抄适配层的）
 TRIGGERS = ("topic", "soft", "hard")  # 我们换窗的来由；start 是新起的会话接上，不算换窗
+# 接续随工具返回对模型说的话（tool 行的 told；量具不 import 组件，照抄适配层的枚举）：过软线的提醒、换了工作对象、
+# 到线拦下调用请它先记一笔、拦着等换窗。前三种是请它记一笔的
+TOLD = ("soft", "moved", "ask", "held")
+TOLD_LOOK = 5  # 说了之后看这么多次工具调用：其中有没有记下一笔
+NOTE_TOOL = "checkpoint"
+NOT_RUN = "window_switch"  # 工具端拦下、没有执行的调用，tool 行的 code
 DROP_MIN = 20_000  # 输入量不低于这么多 token 时骤降过半，才算一个边界（小上下文的涨落不算）
 DROP_LOOK = 3  # 骤降之后这么多次请求里又回到原来八成的，是旁路的小请求，不算边界
 EDGE = 10  # 边界前后各看这么多条命令
@@ -310,7 +323,7 @@ def _drops(turns: Sequence[tuple[int, int]]) -> list[dict[str, int]]:
     （命令行另发的短请求），最后一次请求之后无从判断，都不算，也不拿它们当下一次比较的基准。
     since：骤降之前倒数第二次请求的时刻。我们换窗的记录落在 since 之后、骤降之前，这次骤降才算我们换的
     （往前多看一次：换窗时上一窗可能还有一个请求在途，回来得比换窗的记录晚）。turns 按发出的先后排
-    （_in_sent_order），时刻是各自回来的时刻，所以相邻两条的时刻不一定递增。"""
+    （_in_sent_order），时刻是各自回来的时刻，所以相邻两条的时刻不一定递增。at：骤降的那一次是第几条。"""
     out: list[dict[str, int]] = []
     main = 0
     for i, (ts, size) in enumerate(turns):
@@ -318,7 +331,7 @@ def _drops(turns: Sequence[tuple[int, int]]) -> list[dict[str, int]]:
             nxt = [s for _, s in turns[i + 1 : i + 1 + DROP_LOOK]]
             if not nxt or any(s * 5 >= main * 4 for s in nxt):
                 continue
-            out.append({"ts": ts, "before": main, "after": size, "since": turns[i - 2][0] if i >= 2 else 0})
+            out.append({"ts": ts, "before": main, "after": size, "since": turns[i - 2][0] if i >= 2 else 0, "at": i})
         main = size
     return out
 
@@ -339,6 +352,46 @@ def _edge(cmds: Sequence[tuple[int, str, bool]], ts: int) -> dict[str, int]:
     }
 
 
+def _told(tools: Mapping[str, Sequence[Mapping[str, Any]]]) -> dict[str, dict[str, int | None]]:
+    """接续随工具返回对模型说的四种话各说了几次（tool 行的 told）；请它记一笔的那三种，说了之后 TOLD_LOOK 次工具
+    调用之内（同一个租约）有没有记下一笔（checkpoint 且成功）。拦着等换窗的那一种不问记没记（那一轮就此打断）。"""
+    out: dict[str, dict[str, int | None]] = {k: {"said": 0, "noted": None if k == "held" else 0} for k in TOLD}
+    for calls in tools.values():
+        for i, r in enumerate(calls):
+            kind = r.get("told")
+            if kind not in out:
+                continue
+            out[kind]["said"] = int(out[kind]["said"] or 0) + 1
+            after = calls[i + 1 : i + 1 + TOLD_LOOK]
+            if kind != "held" and any(x.get("tool") == NOTE_TOOL and x.get("ok") is True for x in after):
+                out[kind]["noted"] = int(out[kind]["noted"] or 0) + 1
+    return out
+
+
+def _late(rows: Sequence[Mapping[str, Any]]) -> dict[str, int] | None:
+    """换窗时上一窗还在途、之后才回来的请求：几次、花了多少。换窗的那一行记着那一刻这个租约放行过几个请求
+    （requests，h4.carry@4 起）；流水里排在它之后、编号又不大于它的 turn 行，就是上一窗的请求迟到了——上游照样
+    跑完、照样计费，输出丢了。一行只数一次。没有一行换窗的记录带这个数（老流水，或没换过窗）即 None：没有数，
+    不是 0。"""
+    marks: dict[str, int] = {}  # 租约 → 此刻为止最近一次换窗记下的放行数
+    known = False
+    seen: set[tuple[str, int]] = set()
+    usd = 0
+    for r in rows:
+        lease, k = r.get("lease"), r.get("kind")
+        if not isinstance(lease, str) or not lease:
+            continue
+        if k == "session" and r.get("event") == "carry" and r.get("trigger") != "start":
+            if type(r.get("requests")) is int:
+                marks[lease], known = int(r["requests"]), True
+        elif k == "turn" and lease in marks:
+            req = int(r.get("req") or 0)
+            if 0 < req <= marks[lease] and (lease, req) not in seen:
+                seen.add((lease, req))
+                usd += int(r.get("usd_milli") or 0)
+    return {"requests": len(seen), "usd_milli": usd} if known else None
+
+
 def boundaries(
     rows: Iterable[Mapping[str, Any]], events: Iterable[Mapping[str, Any]], pid: str, start_ts: int = 0
 ) -> dict[str, Any]:
@@ -351,13 +404,19 @@ def boundaries(
     ours: dict[str, list[Mapping[str, Any]]] = {}
     starts = 0
     lookups = {"activity": 0, "notes": 0}
+    tools: dict[str, list[Mapping[str, Any]]] = {}  # 每个租约的工具调用，按流水的先后
+    not_run = 0
     for r in rows:
         lease, k = r.get("lease"), r.get("kind")
         if k == "tool" and r.get("list") in lookups:
             lookups[str(r["list"])] += 1
+        if k == "tool" and r.get("code") == NOT_RUN:
+            not_run += 1
         if not isinstance(lease, str) or not lease:
             continue
-        if k == "turn" and int(r.get("status") or 0) == 200:
+        if k == "tool":
+            tools.setdefault(lease, []).append(r)
+        elif k == "turn" and int(r.get("status") or 0) == 200:
             size = sum(int(r.get(t) or 0) for t in INPUT)
             if size > 0:
                 turns.setdefault(lease, []).append((int(r.get("req") or 0), int(r.get("ts") or 0), size))
@@ -369,6 +428,9 @@ def boundaries(
     edges: list[dict[str, Any]] = []
     for lease in sorted(set(turns) | set(ours)):
         ts_sizes = _in_sent_order(turns.get(lease, []))
+        numbered = sorted(turns.get(lease, []))
+        # 与 ts_sizes 对齐的请求编号；老流水编号不全时是空的（那时只能按时刻排，下面两处退回老办法）
+        reqs = [q for q, _, _ in numbered] if numbered and all(q > 0 for q, _, _ in numbered) else []
         mine = sorted(ours.get(lease, []), key=lambda r: int(r.get("ts") or 0))
         for c in mine:
             at = int(c.get("ts") or 0)
@@ -377,6 +439,10 @@ def boundaries(
             # 换后的大小：之后头几次请求里第一个比换前小的（换窗时还在途的上一窗请求回来得晚，它和换前一样大，跳过）
             nxt = [s for t, s in ts_sizes if t > at][:DROP_LOOK]
             after = next((s for s in nxt if before is None or s < before), nxt[0] if nxt else None)
+            if reqs and type(c.get("requests")) is int:
+                # 换窗的记录带着那一刻的放行数（h4.carry@4 起）：换后的大小就是那之后发出的头一个请求，
+                # 不用猜哪几个是迟到的
+                after = next((s for q, (_, s) in zip(reqs, ts_sizes, strict=True) if q > int(c["requests"])), None)
             trig = str(c.get("trigger") or "?")
             edges.append(
                 {
@@ -389,19 +455,28 @@ def boundaries(
                     "landing": c.get("landing"),
                 }
             )
+        marks = [int(c["requests"]) for c in mine if type(c.get("requests")) is int]
         for d in _drops(ts_sizes):
-            since = d.pop("since")
-            if not any(since < int(c.get("ts") or 0) <= d["ts"] for c in mine):
+            since, i = d.pop("since"), d.pop("at")
+            # 是不是我们换的。记了放行数的：骤降的那个请求是换窗之后发的、它前一个是换窗之前发的，就是（上一窗迟到
+            # 几个请求都不会认错）；没记的（老流水）照旧按时刻、往前多看一次
+            exact = bool(reqs) and any(reqs[i - 1] <= m < reqs[i] for m in marks)
+            if not exact and not any(since < int(c.get("ts") or 0) <= d["ts"] for c in mine):
                 edges.append({"lease": lease, "kind": "cli", "mode": None, "landing": None, **d})
     edges.sort(key=lambda e: (e["ts"], e["lease"]))
     for e in edges:
         e.update(_edge(cmds, e["ts"]))
         e["min"] = round((e["ts"] - start_ts) / 60000, 1)
     by = Counter(e["kind"] for e in edges)
+    late = _late(rows)
     return {
         "switches": {t: by.get(t, 0) for t in (*TRIGGERS, "?") if t in TRIGGERS or by.get(t)},
         "cli_compactions": by.get("cli", 0),
         "starts": starts,
+        "told": _told(tools),
+        "asked": sum(int(c.get("asked") or 0) for cs in ours.values() for c in cs),
+        "not_run": not_run,
+        "late": late,
         "notes": sum(
             1
             for e in events
@@ -559,6 +634,22 @@ def readout(
 # ---------------------------------------------------------------- 排版
 
 
+def _told_lines(b: Mapping[str, Any]) -> list[str]:
+    """换窗一栏里“系统说了什么、之后记没记”的那一段。流水里一样都没有（接续关着，或 h4.carry@4 之前的流水）不出。"""
+    t, late = b.get("told") or {}, b.get("late")
+    if not any(v["said"] for v in t.values()) and not b.get("asked") and not b.get("not_run") and late is None:
+        return []
+    word = {"soft": "过软线的提醒", "moved": "换了工作对象的提醒", "ask": "到线拦下调用请它先记一笔"}
+    said = "；".join(f"{word[k]}说了 {t[k]['said']} 次、其中 {t[k]['noted']} 次之后记了一笔" for k in word)
+    tail = "没有数（流水里没记放行数）" if late is None else f"{late['requests']} 次，共 {late['usd_milli']} 毫美元"
+    return [
+        f"系统随工具返回说的话（之后 {TOLD_LOOK} 次工具调用之内记没记下一笔）：{said}。"
+        f"到线请它先记一笔一共说了 {b['asked']} 次（连同续的那一轮）；拦下没执行的调用 {b['not_run']} 次，"
+        f"其中拦着等换窗 {t['held']['said']} 次。换窗时上一窗迟到的请求：{tail}。",
+        "",
+    ]
+
+
 def _boundary_lines(b: Mapping[str, Any], groups: Sequence[Mapping[str, Any]]) -> list[str]:
     if not b:
         return []
@@ -574,6 +665,7 @@ def _boundary_lines(b: Mapping[str, Any], groups: Sequence[Mapping[str, Any]]) -
         f"翻操作清单 {b['lookups']['activity']} 次、翻进度账 {b['lookups']['notes']} 次。"
         f"这道题一共登记了 {b['commands']} 条命令。",
         "",
+        *_told_lines(b),
         f"每个边界前后各看 {EDGE} 条命令：“重复”是命令与这一段之前跑过的相同（只比指纹），“失败”是非零退出。",
         "",
         "| 租约 | 第几分 | 来由 | 接续包 | 换前输入 | 换后输入 | 前：条/重复/失败 | 后：条/重复/失败 |",
