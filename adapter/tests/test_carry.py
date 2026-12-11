@@ -1,4 +1,5 @@
-"""接续：账即记忆（焚决 24；炼档 004 的 h4.carry@4，缺省关。@4 是 r9 之后改的一版）。
+"""接续：账即记忆（焚决 24；炼档 004 的 h4.carry@4。@4 是 r9 之后改的一版；r10 判赢之后缺省功法里装的是它打开的
+那一版 @5，包里的清单仍是关着的 @4；关掉这一件就是把功法指回打开之前的那一版缺省）。
 
 前半是纯函数：三条线、一笔笔记的栏目与核对、按事项归拢、活动清单（账的投影）、手上的工作对象（从出处算）、
 确定性投影与落地预算、工具面只在开着时多 checkpoint 与 show 的两种列法。
@@ -14,7 +15,7 @@
 - test_whatever_is_left_out_keeps_a_handle_and_reads_back（没带进窗口的读得回）
 - test_a_new_session_starts_from_the_same_projection（新起的会话接得上）
 - test_closing_an_item_switches_to_a_clean_window（按事项隔离）
-- test_off_by_default_nothing_changes（关着时不变）
+- test_off_by_default_nothing_changes（关着时不变；缺省打开之后，量的是功法指回打开之前那一版）
 """
 
 from __future__ import annotations
@@ -24,7 +25,7 @@ import re
 from pathlib import Path
 
 import pytest
-from adapter_rig import CARRY_ARM, CARRY_ARM_BASE, carry_arm, upstream  # noqa: F401  fixture
+from adapter_rig import CARRY_ARM, CARRY_ARM_BASE, carry_arm, carry_off, upstream  # noqa: F401  fixture
 from test_continuous_session import ANSWER, HookEnvs, prompts, system_md
 from test_solve import lease_solve
 from test_task_env_session import EXEC, make, results
@@ -67,8 +68,9 @@ def member() -> dict:
 
 
 class CarryView:
-    """此刻的功法换上炼档 004 的火组：H3 的 h3.base 用火组成员 @6，H4 多 h4.carry@4（缺省打开；参数可改）。
-    别的都交给此刻的功法。h3=False：H3 用此刻功法里那一版（没有 carry_tool）。"""
+    """给它的那套功法换上炼档 004 的火组：H3 的 h3.base 用火组成员 @6，H4 多 h4.carry@4（打开；参数可改）。
+    别的都交给那套功法。h3=False：H3 用那套功法自己的那一版（打开之前的那一版缺省里没有 carry_tool）。
+    此刻的缺省功法已经装着同样的火，套在它上面参数不变，只是方便改参数。"""
 
     def __init__(self, base, h3=True, **over):
         self.base = base
@@ -92,12 +94,19 @@ P = {**fire("h4.carry")["params"], "on": True}
 # ---------------------------------------------------------------- 纯函数：开关与三条线
 
 
-def test_the_fire_is_off_in_the_current_gongfa():
-    """缺省关：此刻的功法里没有 h4.carry（清单在，没装），火清单里 on 也是假。炼档里登记的清单就是包里那一份。"""
-    assert cy.params_of(current()) is None
+def test_the_fire_is_on_in_the_current_gongfa_and_off_one_version_back():
+    """缺省开（r10 判赢之后，焚决 24 第 7.4 节末）：此刻的功法里装的火与打开这一件的那条臂是同样的火，H4 上是
+    h4.carry@5。包里的清单仍是关着的 @4（炼档里登记的就是它；@5 只在存档里，与 @4 只差版本号与 on）。
+    关掉这一件 = 功法指回打开之前的那一版缺省：那一版里没有 h4.carry。"""
+    now, arm, before = current(), at(CARRY_ARM), at(CARRY_ARM_BASE)
+    assert arm is not None and before is not None
+    assert now.g["fires"] == arm.g["fires"] and now.g.get("holdout") == arm.g.get("holdout")
+    assert cy.params_of(now) == P == cy.params_of(arm)
+    assert now.params("H3", "h3.base") == member()
+    assert cy.params_of(before) is None
     assert fire("h4.carry")["params"]["on"] is False and fire("h4.carry")["ver"] == 4
-    assert cy.params_of(CarryView(current())) == P
-    assert cy.params_of(CarryView(current(), on=False)) is None
+    assert cy.params_of(CarryView(before)) == P
+    assert cy.params_of(CarryView(now, on=False)) is None
     assert json.loads(DOSSIER.read_text(encoding="utf-8"))["fire"] == fire("h4.carry")
 
 
@@ -945,17 +954,19 @@ def test_a_carry_package_holds_everything_the_new_window_was_given():
 
 
 def test_the_checkpoint_tool_and_the_two_listings_are_only_given_when_the_fire_is_on():
-    """与 grant_tool 同一做法：关着（缺省）时工具面、工具说明与参数 Schema 一字不变，所以分量账也一字不变。"""
-    base = current()
+    """与 grant_tool 同一做法：关着（功法指回打开之前的那一版缺省）时工具面、工具说明与参数 Schema 一字不变。
+    此刻的缺省开着，工具面与在那一版上打开是同一个。"""
+    base = at(CARRY_ARM_BASE)
+    assert base is not None
     _, off = pk.surface(base, "solve", task_env=True)
     _, on = pk.surface(CarryView(base), "solve", task_env=True)
     _, closed = pk.surface(CarryView(base, on=False), "solve", task_env=True)
     _, old_face = pk.surface(
         CarryView(base, h3=False), "solve", task_env=True
-    )  # H3 是此刻功法里那一版：没有 carry_tool
+    )  # H3 是打开之前那一版里的：没有 carry_tool
     _, not_cont = pk.surface(CarryView(base), "solve")  # 不是做完模型
     assert "checkpoint" not in off and closed == off and old_face == off and "checkpoint" not in not_cont
-    assert on == (*off, "checkpoint")
+    assert on == (*off, "checkpoint") == pk.surface(current(), "solve", task_env=True)[1]
     order = tuple(member()["order"])
     plain = {t["name"]: t for t in tl.tool_schemas(off, order, task_env=True)}
     lit = {t["name"]: t for t in tl.tool_schemas(on, order, task_env=True)}
@@ -1850,9 +1861,10 @@ def test_a_registered_small_window_lowers_the_hard_line_and_lifts_the_cli_line(r
     assert {e.get(COMPACT_ENV) for e in r.envs_seen} == {"78"}
 
 
-def test_off_by_default_nothing_changes(tmp_path, upstream, monkeypatch):  # noqa: F811
-    """此刻的功法（h4.carry 没装）：上下文越线也不换窗，工具面没有 checkpoint，show 没有那两种列法，交给 CLI 的
-    压缩线不动；账里有上一个会话跑过的命令，新起的会话也没有“⑧ 接续”一节。"""
+def test_off_by_default_nothing_changes(tmp_path, upstream, monkeypatch, carry_off):  # noqa: F811
+    """关着时不变（名字是炼档 004 预登记的，不改；缺省打开之后，“关着”= 功法指回打开之前的那一版缺省，h4.carry
+    没装）：上下文越线也不换窗，工具面没有 checkpoint，show 没有那两种列法，交给 CLI 的压缩线不动；账里有上一个
+    会话跑过的命令，新起的会话也没有“⑧ 接续”一节。"""
     g, r = make(tmp_path, upstream)
     try:
         r.envs = HookEnvs(g, r.blobs)
