@@ -77,7 +77,7 @@ FIELDS: Mapping[str, frozenset[str]] = {
     "sched": frozenset({"event", "why", "role", "target", "lease", "in_flight", "retry", "wait_s"}),
     "dog": frozenset({"action", "lease", "why"}),
     # 每次模型请求（端点代理）：状态码、首字节与总耗时（毫秒）、token 四段、毫美元。挡在代理门口的（预算、令牌、
-    # 密钥没设、连不上上游）也记一条，why 是理由码
+    # 密钥没设、连不上上游）也记一条，why 是理由码。effort、thinking、max_out：CLI 这次要了什么（焚决 26 QY1）
     "turn": frozenset(
         {
             "lease",
@@ -92,6 +92,9 @@ FIELDS: Mapping[str, frozenset[str]] = {
             "cache_read",
             "cache_write",
             "usd_milli",
+            "effort",
+            "thinking",
+            "max_out",
         }
     ),
     # 出站（19 YH12 ②）：做完模型的一条命令连过哪个目标（出口网关放行的“地址:端口”或名字:端口），一个目标一条，

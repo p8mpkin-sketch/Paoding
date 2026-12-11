@@ -359,6 +359,7 @@ class EndpointProxy:
                 up = urllib.parse.urlsplit(task.upstream or proxy.cfg.upstream)
                 openai = task.format == "openai"
                 tr: StreamTranslator | None = None
+                ask: dict[str, Any] = {}  # CLI 这次要了什么（焚决 26 QY1），只在模型请求上有
                 if openai:
                     route = urllib.parse.urlsplit(self.path).path
                     if self.command == "POST" and route.endswith("/v1/messages/count_tokens"):
@@ -371,6 +372,7 @@ class EndpointProxy:
                         return self._reject(400, "invalid_json")
                     if not isinstance(req, dict):
                         return self._reject(400, "invalid_json")
+                    ask = asked_of(req)
                     oreq = to_openai_request(req)
                     up_body: bytes | None = json.dumps(oreq, ensure_ascii=False).encode()
                     headers = {
@@ -383,6 +385,8 @@ class EndpointProxy:
                         tr = StreamTranslator(str(oreq.get("model") or ""))
                 else:
                     up_body = body
+                    if self.command == "POST" and urllib.parse.urlsplit(self.path).path.endswith("/v1/messages"):
+                        ask = asked(body)
                     headers = {k: v for k, v in self.headers.items() if k.lower() not in HOP}
                     headers["x-api-key"] = key
                     headers["accept-encoding"] = "identity"  # 压缩的响应没法边转边计量
@@ -482,7 +486,7 @@ class EndpointProxy:
                         used = self._meter(task, n, body, resp, ctype, meter)
                     except Exception:  # noqa: BLE001  计量出错不能吞掉响应收尾，否则客户端一直等最后一块
                         LOG.exception("计量：%s 第 %d 个请求入账失败", task.lease_id, n)
-                    proxy.turn(task, req=n, status=resp.status, first_ms=first_ms, ms=_ms(t0), **used)
+                    proxy.turn(task, req=n, status=resp.status, first_ms=first_ms, ms=_ms(t0), **used, **ask)
                 if not client_gone:
                     try:
                         self.wfile.write(b"0\r\n\r\n")
@@ -635,6 +639,40 @@ def estimate_usage(request: bytes | None, response_bytes: int) -> dict[str, int]
         "input_tokens": math.ceil(len(request or b"") / BYTES_PER_TOKEN),
         "output_tokens": math.ceil(response_bytes / BYTES_PER_TOKEN),
     }
+
+
+def asked(body: bytes | None) -> dict[str, Any]:
+    """CLI 这次请求要了什么（焚决 26 QY1）。请求体不是 JSON 的什么都不记。"""
+    try:
+        req = json.loads(body or b"{}")
+    except ValueError:
+        return {}
+    return asked_of(req)
+
+
+def asked_of(req: object) -> dict[str, Any]:
+    """思考力度（output_config.effort）、思考开关（thinking.type）、输出上限（max_tokens）三样的取值。
+    只取值、不取内容，进运行流水的 turn 行：没带的记 "-"，带了但不是这几样该有的形状记 "?"，上限不是整数的不记。
+    兼容端点不认思考预算、只认思考力度（26 §2.1），所以 budget_tokens 不记。"""
+    if not isinstance(req, dict):
+        return {}
+    mt = req.get("max_tokens")
+    return {
+        "effort": _pick(req.get("output_config"), "effort"),
+        "thinking": _pick(req.get("thinking"), "type"),
+        "max_out": mt if type(mt) is int else None,
+    }
+
+
+def _pick(d: object, k: str) -> str:
+    if d is None:
+        return "-"
+    if not isinstance(d, dict):
+        return "?"
+    v = d.get(k)
+    if v is None:
+        return "-"
+    return v if isinstance(v, str) else "?"
 
 
 def _req_model(body: bytes | None) -> str:
