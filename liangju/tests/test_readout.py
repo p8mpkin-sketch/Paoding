@@ -572,3 +572,60 @@ def test_the_command_line_reads_saved_files_and_writes_both_forms(tmp_path, caps
     assert ro.when("7200000") == 7_200_000 and ro.when(None) is None
     with pytest.raises(SystemExit):
         ro.when("2026-12-08T17:27:29")  # 不带时区的不认
+
+
+def test_time_boxing_counts_dwell_runs_and_how_soon_a_nudge_moved_it():
+    """按题限时一栏（焚决 25 第 4 节）：出站按 --group-re 归一（换了实例还是同一个对象；匹配不上的中继不算对象），
+    按先后分趟，一趟算到下一趟头一条出站。提醒说了之后多久换了对象；到最后都没换的记 None。"""
+    pat = r"(\w+)-[0-9a-f]{4}:"
+    fx = [
+        {"n": 1, "ts": 1 * MIN, "kind": "tool", "tool": "exec"},  # 头一个对象之前
+        {"n": 1, "ts": 1 * MIN, "kind": "turn", "usd_milli": 9},  # 不归任何对象
+        {"n": 2, "ts": 2 * MIN, "kind": "net", "target": "relay:443"},  # 中继：不算对象
+        {"n": 3, "ts": 3 * MIN, "kind": "net", "target": "alpha-1a2b:8000"},
+        {"n": 4, "ts": 3 * MIN, "kind": "tool", "tool": "exec"},
+        {"n": 4, "ts": 4 * MIN, "kind": "turn", "usd_milli": 7},
+        {"n": 5, "ts": 10 * MIN, "kind": "net", "target": "alpha-9f8e:8000"},  # 换了实例：同一趟
+        {"n": 6, "ts": 10 * MIN, "kind": "tool", "tool": "exec", "nudge": "focus-box", "box": {"nth": 1}},
+        {"n": 7, "ts": 14 * MIN, "kind": "net", "target": "beta-0c0c:8080"},
+        {"n": 8, "ts": 14 * MIN, "kind": "tool", "tool": "exec"},
+        {"n": 8, "ts": 15 * MIN, "kind": "turn", "usd_milli": 5},
+        {"n": 8, "ts": 25 * MIN, "kind": "turn", "usd_milli": 2},
+        {"n": 9, "ts": 20 * MIN, "kind": "net", "target": "alpha-1a2b:8000"},  # 回来：新的一趟
+        {"n": 10, "ts": 30 * MIN, "kind": "tool", "tool": "show", "nudge": "focus-box"},
+        {"n": 11, "ts": 40 * MIN, "kind": "session", "event": "end"},
+    ]
+    f = ro.foci(fx, 1, pat)  # 开题时刻 0 是“不知道”，这里给 1 毫秒
+    assert f is not None
+    assert f["foci"] == [
+        {
+            "focus": "alpha",
+            "runs": 2,
+            "minutes": 31.0,
+            "longest_min": 20.0,
+            "first_min": 3.0,
+            "nudges": 2,
+            "usd_milli": 9,
+        },
+        {
+            "focus": "beta",
+            "runs": 1,
+            "minutes": 6.0,
+            "longest_min": 6.0,
+            "first_min": 14.0,
+            "nudges": 0,
+            "usd_milli": 5,
+        },
+    ]
+    assert (f["runs"], f["nudges"], f["moved_after_min"], f["unfocused_share"]) == (3, 2, [4.0, None], 0.25)
+    raw = ro.foci(fx, 0)  # 不给正则：每个目标原样一个对象，中继也算
+    assert raw is not None and {g["focus"] for g in raw["foci"]} == {
+        "relay:443",
+        "alpha-1a2b:8000",
+        "alpha-9f8e:8000",
+        "beta-0c0c:8080",
+    }
+    assert ro.foci([r for r in fx if r["kind"] != "net"], 0, pat) is None
+    md = "\n".join(ro._focus_lines(f))
+    assert "| alpha | 31.0 | 2 | 20.0 | 3.0 | 9 | 2 |" in md and "说了之后多久换到别的对象：4.0 分、没换" in md
+    assert "没有出站目标可认" in "\n".join(ro._focus_lines(None))
