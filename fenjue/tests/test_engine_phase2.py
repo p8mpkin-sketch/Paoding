@@ -47,6 +47,36 @@ def _today(ref: str | None) -> str | None:
     return now[0] if len(now) == 1 else ref
 
 
+CARRY = "h4.carry"  # 接续（焚决 24）：r10 之后进了缺省功法，管着 ctx.compress（压缩的触发与保留）
+
+
+def _carry_live() -> str | None:
+    """今天功法里的接续是哪一版；不在功法里（指回打开之前的那一版）就是 None。"""
+    ref = _today(f"{CARRY}@0")
+    return None if ref == f"{CARRY}@0" else ref
+
+
+def _since_carry(want: dict) -> dict:
+    """样例乙写成时，功法里没有管“压缩的触发与保留”的火：ctx.compress 无主，候选是新增。接续进了缺省功法之后
+    这个原子有主了。样例乙的候选碰它，规则族不同（它是原地折叠，接续是换窗），是语义冲突，缺省化解是顶替：入位
+    多这一处冲突，顶替的是接续，出身写上它，经脉并上它的。样例文件不改（它记的是写成时的读法）；今天的读法在
+    这里对着样例逐处写明，其余照样例。功法指回打开之前的那一版时，这里原样返回。"""
+    ref = _carry_live()
+    if ref is None:
+        return want
+    w = copy.deepcopy(want)
+    (a,) = [a for a in w["atoms"] if a["atom"] == "ctx.compress"]
+    assert "owner_now" not in a
+    a["owner_now"] = ref
+    w["replaces"] = CARRY
+    w["conflicts"]["fires"].insert(
+        0, {"fire": ref, "atom": "ctx.compress", "kind": "semantic", "resolution": "replace"}
+    )
+    w["fire"]["lineage"] = {**w["fire"]["lineage"], "from": [CARRY]}
+    w["fire"]["ports"] = sorted({*w["fire"]["ports"], *shapes.fire_at(ref)["ports"]})
+    return w
+
+
 def _run(fx: str, tmp: Path):
     """一路走到交接包：G1 全选、G2 全确认、G3 按 cases.g3_block。返回 (引擎, [每次交付])。"""
     eng = cases.engine(fx, "code", tmp, Recorded.load(cases.recording(fx, "code")))
@@ -78,6 +108,8 @@ def test_placement_matches_the_design_example(runs, fx):
     eng, _ = runs[fx]
     p = eng.get("placement:C1")
     want = _example(fx)["placement"]
+    if fx == "beta":
+        want = _since_carry(want)
     assert [(a["atom"], a["home"], a.get("owner_now")) for a in p["atoms"]] == [
         (a["atom"], a["home"], _today(a.get("owner_now"))) for a in want["atoms"]
     ]
@@ -108,19 +140,24 @@ def test_placement_matches_the_design_example(runs, fx):
 
 
 def test_three_typical_resolutions(runs):
-    """甲：跨火位成火组、必须替换；乙：参数冲突按道分区；丙：单火位互补并存。"""
+    """甲：跨火位成火组、必须替换；乙：参数冲突按道分区（接力笔记那一处）；丙：单火位互补并存。
+    接续进了缺省功法之后，乙碰压缩的那一处另有一条语义冲突，要顶替接续（见 _since_carry）。"""
     a = runs["alpha"][0].get("placement:C1")
     b = runs["beta"][0].get("placement:C1")
     c = runs["gamma"][0].get("placement:C1")
     assert a["replaces"] == "h1.solo" and [g["id"] for g in a["group"]] == ["h7.result-stages"]
     assert {x["resolution"] for x in a["conflicts"]["fires"]} == {"replace"}
-    part = b["conflicts"]["fires"][0]
+    (part,) = [x for x in b["conflicts"]["fires"] if x["atom"] == "ctx.relay_notes"]
     assert (part["kind"], part["resolution"], part["partition_by"]) == (
         "parametric",
         "partition",
         "题的道（goal.accept = open）",
     )
-    assert b["replaces"] is None
+    live = _carry_live()
+    assert b["replaces"] == (CARRY if live else None)
+    assert [(x["fire"], x["kind"], x["resolution"]) for x in b["conflicts"]["fires"] if x is not part] == (
+        [(live, "semantic", "replace")] if live else []
+    )
     assert [(x["kind"], x["resolution"]) for x in c["conflicts"]["fires"]] == [("none", "coexist")]
 
 
@@ -588,6 +625,12 @@ def test_dry_run_report(dry):
     )
     for it in want["items"]:  # 样例写成时的火版本换成今天的（见 _today）
         it["conflicts"] = [" ".join([_today(c.split(" ", 1)[0]) or "", c.split(" ", 1)[1]]) for c in it["conflicts"]]
+    live = _carry_live()
+    if live:  # 碰压缩那个原子的候选（C3）：接续进了缺省功法之后多一处语义冲突、要顶替接续（见 _since_carry）
+        (c3,) = [it for it in want["items"] if it["candidate"] == "C3"]
+        assert c3["replaces"] is None
+        c3["replaces"] = CARRY
+        c3["conflicts"].insert(0, f"{live} ctx.compress：semantic → replace")
     assert [{k: it.get(k) for k in pick} for it in r["items"]] == [{k: it.get(k) for k in pick} for it in want["items"]]
     assert all(c["ok"] for c in eng.get("dry_run.v"))
     assert all(c["id"] != "K6" for it in r["items"] for c in it["checks"])

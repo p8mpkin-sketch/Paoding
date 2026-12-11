@@ -2978,7 +2978,7 @@
    "key": "ruwei:C3:r1:design:1",
    "role": "main",
    "tier": "heavy",
-   "input_sha256": "d8103c78a19a505d0a3106dcb096d44547ffbd2cbb2f5f5418cd8b83be2ad19f",
+   "input_sha256": "75e7ebb5826ca16ae5225a80a6855a9a3d330a8cad441ab5ea874be876f881d0",
    "output": {
     "arms": {
      "B": "当前配置原样（不压缩，NOTES.md 接力）",
@@ -3083,7 +3083,7 @@
    "key": "ruwei:C3:r1:place:1",
    "role": "placer",
    "tier": "mid",
-   "input_sha256": "7e78ed54512cb3f52560ccf246573033a1c28f59cf5fe4e5c8c2e382be1f7d6d",
+   "input_sha256": "7b70d6a9531a2a8fc9df69405fe1580edab06c181a61292640f6af8624eba68c",
    "output": {
     "atoms": [
      {

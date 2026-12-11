@@ -576,6 +576,11 @@
    "atom": "tool.set"
   },
   {
+   "slot": "H3",
+   "key": "carry_tool",
+   "atom": "tool.set"
+  },
+  {
    "slot": "H4",
    "key": "package",
    "atom": "ctx.package"
@@ -603,6 +608,131 @@
   {
    "slot": "H4",
    "key": "anchor_kinds",
+   "atom": "ctx.compress"
+  },
+  {
+   "slot": "H4",
+   "key": "on",
+   "atom": "ctx.compress"
+  },
+  {
+   "slot": "H4",
+   "key": "floor_tokens",
+   "atom": "ctx.compress"
+  },
+  {
+   "slot": "H4",
+   "key": "soft_tokens",
+   "atom": "ctx.compress"
+  },
+  {
+   "slot": "H4",
+   "key": "hard_tokens",
+   "atom": "ctx.compress"
+  },
+  {
+   "slot": "H4",
+   "key": "window_pct",
+   "atom": "ctx.compress"
+  },
+  {
+   "slot": "H4",
+   "key": "headroom_tokens",
+   "atom": "ctx.compress"
+  },
+  {
+   "slot": "H4",
+   "key": "use_compact_at",
+   "atom": "ctx.compress"
+  },
+  {
+   "slot": "H4",
+   "key": "landing_chars",
+   "atom": "ctx.compress"
+  },
+  {
+   "slot": "H4",
+   "key": "activity_tail",
+   "atom": "ctx.compress"
+  },
+  {
+   "slot": "H4",
+   "key": "recent_pairs",
+   "atom": "ctx.compress"
+  },
+  {
+   "slot": "H4",
+   "key": "pair_chars",
+   "atom": "ctx.compress"
+  },
+  {
+   "slot": "H4",
+   "key": "facts_per_item",
+   "atom": "ctx.compress"
+  },
+  {
+   "slot": "H4",
+   "key": "ask_fresh_calls",
+   "atom": "ctx.compress"
+  },
+  {
+   "slot": "H4",
+   "key": "ask_calls",
+   "atom": "ctx.compress"
+  },
+  {
+   "slot": "H4",
+   "key": "min_gap_calls",
+   "atom": "ctx.compress"
+  },
+  {
+   "slot": "H4",
+   "key": "nudge_every",
+   "atom": "ctx.compress"
+  },
+  {
+   "slot": "H4",
+   "key": "focus_strip",
+   "atom": "ctx.compress"
+  },
+  {
+   "slot": "H4",
+   "key": "focus_calls",
+   "atom": "ctx.compress"
+  },
+  {
+   "slot": "H4",
+   "key": "anchored",
+   "atom": "ctx.compress"
+  },
+  {
+   "slot": "H4",
+   "key": "cli_margin_pct",
+   "atom": "ctx.compress"
+  },
+  {
+   "slot": "H4",
+   "key": "nudge",
+   "atom": "ctx.compress"
+  },
+  {
+   "slot": "H4",
+   "key": "ask",
+   "atom": "ctx.compress"
+  },
+  {
+   "slot": "H4",
+   "key": "moved",
+   "atom": "ctx.compress"
+  },
+  {
+   "slot": "H4",
+   "key": "held",
+   "atom": "ctx.compress"
+  },
+  {
+   "slot": "H4",
+   "key": "resume",
    "atom": "ctx.compress"
   },
   {

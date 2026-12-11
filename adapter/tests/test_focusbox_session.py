@@ -7,8 +7,9 @@ import json
 import re
 
 import pytest
-from adapter_rig import BOX_ARM, CARRY_ARM, box_arm, upstream  # noqa: F401  fixture
+from adapter_rig import BOX_ARM, CARRY_ARM, CARRY_ARM_BASE, box_arm, upstream  # noqa: F401  fixture
 from test_carry import ANSWER, CarryView, NetEnvs, _calls, _rigged, note, run
+from test_continuous_session import prompts
 from test_solve import lease_solve
 
 from paoding_adapter import carry as cy
@@ -153,9 +154,49 @@ def test_off_by_default_nothing_changes(box_rig, tmp_path, view):
     assert all("nudge" not in x and "box" not in x for x in _rows(tmp_path))
 
 
+def test_on_but_never_reached_the_model_sees_the_same_bytes(tmp_path, upstream, monkeypatch):  # noqa: F811
+    """开着、整场没到时限（r10 那一场就是这样，一句没说）：模型看得到的东西与关着时逐字节相同——每次工具调用的
+    返回、每个窗口开局拿到的话、工具面；运行流水的 tool 行里也没有 nudge。焚决 24 第 7.4 节把 r10 读成“行为上
+    就是只开接续”、只把接续放进缺省，凭的是这一条。开着的那一遍确实走到了“该不该说”那一步（不是没算）。"""
+    monkeypatch.setattr(fb, "box_s", lambda ttc_s, p: 3600)  # 时限一小时；剧本一共七分钟
+    monkeypatch.setattr(
+        cy, "runtime_targets", lambda scope, requests, pid: [("alpha-*", 1, 65535), ("beta-*", 1, 65535)]
+    )
+    asked = []
+    due = fb.due
+    monkeypatch.setattr(fb, "due", lambda *a, **kw: (asked.append(1), due(*a, **kw))[1])
+    seen = {}
+    for arm, serial in (("off", False), ("on", True)):
+        (tmp_path / arm).mkdir()
+        before = len(asked)
+        for g, r in _rigged(tmp_path / arm, upstream, monkeypatch, view=True):
+            r.envs = ClockEnvs(g, r.blobs)
+            r.cfg.task_envs = r.envs
+            r.view = BoxView(current(), serial=serial)
+            assert (se.focus_box_of(r.view, "p1") is not None) is serial
+            r.script(SCRIPT)
+            rec = r.run(lease_solve(g))
+            assert rec.release["outcome"] == "done", rec.release
+            calls = _calls(g, r, rec)
+            init = next(e for e in rec.events if e.get("subtype") == "init")
+            seen[arm] = {
+                "returns": json.dumps([c["result"] for c in calls], ensure_ascii=False, sort_keys=True),
+                "prompts": json.dumps(prompts(r), ensure_ascii=False).replace(str(tmp_path / arm), "<根>"),
+                "tools": init["tools"],
+                "asked": len(asked) - before,
+                "rows": _rows(tmp_path / arm),
+            }
+    off, on = seen["off"], seen["on"]
+    assert off["asked"] == 0 and on["asked"] > 0
+    assert on["returns"] == off["returns"] and "time_box" not in on["returns"]
+    assert on["prompts"] == off["prompts"] and on["tools"] == off["tools"]
+    assert all("nudge" not in x and "box" not in x for x in [*off["rows"], *on["rows"]])
+    assert len(on["rows"]) == len(off["rows"]) == len(SCRIPT)
+
+
 def test_the_switch_reads_the_fire_and_the_focus_rule_is_shared():
     """开关读 H2 的 broad_first.serial（与先广后深的 on 无关）；@6 打开、此刻的功法（@4）关着。认对象的规则取
-    24 那团火的 focus_strip：功法里没有 h4.carry 时取包里的清单。"""
+    24 那团火的 focus_strip：功法里没有 h4.carry 时取包里的清单（接续打开之前的那一版缺省就是这样）。"""
     assert se.focus_box_of(current(), "p1") is None
     six = fire_at("h2.sinan@6")["params"]["broad_first"]
     assert six["serial"] is True and six["on"] is False
@@ -165,7 +206,10 @@ def test_the_switch_reads_the_fire_and_the_focus_rule_is_shared():
     }
     assert se.focus_box_of(BoxView(current(), serial=False), "p1") is None
     strip = fire("h4.carry")["params"]["focus_strip"]
-    assert se.focus_params(current())["focus_strip"] == strip  # 此刻的功法里没有 h4.carry
+    before = at(CARRY_ARM_BASE)  # 接续打开之前的那一版缺省：功法里没有 h4.carry，取包里的清单
+    assert before is not None and cy.params_of(before) is None
+    assert se.focus_params(before)["focus_strip"] == strip
+    assert se.focus_params(current())["focus_strip"] == strip  # 此刻的功法里装着 h4.carry@5：同一条规则
     assert se.focus_params(BoxView(current()))["focus_strip"] == strip
 
 
