@@ -13,7 +13,7 @@ from test_backoff import CONT, World
 
 from paoding_adapter.contract import SessionRecord
 
-ARM = "2e0888a451296709961852516ee16f929b57c1ec2bbfc83f6191156e2a4885be"  # 多题并行那条臂（存档原件）
+ARM = "21f56eb2870d7f80f7a486d7b18ee2ec9536c8f0b26baacde94c6745d04b7490"  # 多题并行那条臂（存档原件）
 PAR = dataclasses.replace(CONT, gongfa=(2, ARM))
 
 

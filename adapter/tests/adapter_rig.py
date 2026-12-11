@@ -44,7 +44,7 @@ BOX_ARM = "68fa8358cffd9a507349adb5e6bad9e461631168641d07cc501791b93158c558"
 # 多题并行打开的那条臂（焚决 26 QY6；存档原件，仓库缺省不动）：在 CARRY_ARM 上把 H1 的 h1.solo@4 换成 @10（多一层
 # 钱池子任务的提示词）、H2 的 h2.sinan@4 换成 @7（多 parallel，开着）、H3 的 h3.base@6 换成 @7（主循环有 spawn，
 # 子任务去掉交付、求助、再分、接续，多 writeback）。
-PAR_ARM = "2e0888a451296709961852516ee16f929b57c1ec2bbfc83f6191156e2a4885be"
+PAR_ARM = "21f56eb2870d7f80f7a486d7b18ee2ec9536c8f0b26baacde94c6745d04b7490"
 
 
 def _on_archived(monkeypatch, tmp_path, dg: str):
