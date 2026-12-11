@@ -39,13 +39,14 @@ from paoding_executor.contract import (
     ScopeError,
     compile_spec,
 )
-from paoding_fenjue.contract import View, for_problem, params
+from paoding_fenjue.contract import View, fire, for_problem, params
 from paoding_graph.contract import MAX_BLOB, Actor, BlobPort, GraphPort, GraphReader, TokenIssuer, spawns, wall_used_ms
 
 from . import activity as act
 from . import backend as be
 from . import carry as cy
 from . import creds, tunshi
+from . import focusbox as fb
 from .autopilot import Params as AutoParams
 from .mcp import ToolEndpoint
 from .package import MEDIA_TYPE, Rendered, render, surface
@@ -106,6 +107,26 @@ def broad_first_of(gf: View, pid: str) -> dict[str, Any] | None:
     except KeyError:
         return None
     return dict(bf) if isinstance(bf, dict) and bf.get("on") is True else None
+
+
+def focus_box_of(gf: View, pid: str) -> dict[str, Any] | None:
+    """这道题开题时那一版编排（功法 H2 的 h2.sinan）里按题限时开着时的参数（焚决 25：`broad_first.serial`，
+    h2.sinan@6 起；与先广后深的 `on` 无关）；关着（缺省）、旧版本、或 H2 上不是 h2.sinan：None。"""
+    try:
+        bf = gf.params("H2", "h2.sinan", pid).get("broad_first")
+    except KeyError:
+        return None
+    return dict(bf) if isinstance(bf, dict) and bf.get("serial") is True else None
+
+
+def focus_params(gf: View) -> dict[str, Any]:
+    """认工作对象的参数（`focus_strip`，24 的那一条规则，两边共用）：功法里有 h4.carry 就取它的（开没开都取），
+    没有或那一版还没有这一项，取包里此刻的 h4.carry 清单。"""
+    try:
+        p = dict(gf.params("H4", cy.FIRE))
+    except KeyError:
+        p = {}
+    return p if "focus_strip" in p else dict(fire(cy.FIRE)["params"])
 
 
 def image_label(env: Mapping[str, Any], image: str) -> str:
@@ -435,6 +456,7 @@ class SessionRunner:
         s.secrets = creds.found(statement)  # 原话里的凭据：写进扩权申请与交付之前逐字遮盖（creds.py）
         s.carry_anchored = bool(carry.get("anchored", True)) if carry is not None else True
         s.carry_p = carry  # 开着才有；到线之后在工具端拦要用它（还要接了运行流水，见下面 carry_lines）
+        s.focus_p = focus_params(gf) if sit is not None and sit.focus_box else None  # 按题限时开着才要（焚决 25）
         host = ToolHost(
             s,
             self.graph,
@@ -1052,6 +1074,8 @@ class SessionRunner:
             spawn_tool="spawn" in tools,
             unattended=(p.get("prefs") or {}).get("unattended") is True,
         )
+        if sub is None:  # 按题限时（h2.sinan@6，焚决 25）：只给主循环
+            x.focus_box = focus_box_of(for_problem(p), pid)
         if sub is not None:  # 子任务（体质修炼 011）：钱是分给它的那一份（预留），时间是给它的时限
             x.sub_item = int(sub["item"])
             x.sub_title = str(sub.get("title") or "")
@@ -1531,8 +1555,10 @@ def _tool_rows(
     lst = {"list": out["list"]} if out.get("list") in cy.LEDGER_LISTS else {}
     # 接续随这次返回对模型说了哪一种话（软线提醒、换了工作对象、到线请它先记一笔、拦着等换窗）：读数数说了几次
     told = {"told": meta["told"]} if meta.get("told") in cy.TOLD else {}
+    # 按题限时随这次返回提醒了（焚决 25）：提醒的名字与这一趟的几个数（秒、第几次），存亡账数 nudge:focus-box
+    box = {"nudge": fb.NAME, "box": dict(meta["box"])} if meta.get("nudge") == fb.NAME else {}
     err = out.get("code") if failed else None
-    tel.emit(pid, "tool", lease=lease_id, tool=name, ok=not failed, code=err, ms=ms, **lst, **told)
+    tel.emit(pid, "tool", lease=lease_id, tool=name, ok=not failed, code=err, ms=ms, **lst, **told, **box)
     code = out.get("exit_code")
     for target in meta.get("net") or ():
         tel.emit(pid, "net", lease=lease_id, target=target, exit=code if type(code) is int else None, ms=ms)

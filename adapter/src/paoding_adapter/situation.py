@@ -100,6 +100,9 @@ class Situation:
     plan_todo: int = 0  # 计划里没开始、也没交给子任务的项数（先广后深第一遍按它均分）
     # 自动分派与轮转（h2.sinan@5 的 broad_first.auto，焚决 20 BJ1–BJ3）：开着时是那几个参数，关着 None。只给主循环
     autopilot: AutoParams | None = None
+    # 按题限时（h2.sinan@6 的 broad_first.serial，焚决 25）：开着时是 broad_first 那几个参数（pass_share、item_min_s、
+    # item_cap_s），关着（缺省）None。只给主循环；不进处境的文字，只在工具返回里到线时说一句
+    focus_box: dict[str, Any] | None = None
 
     # ---------- 渲染 ----------
 

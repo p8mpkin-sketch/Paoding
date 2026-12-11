@@ -37,6 +37,10 @@ PRE_R7 = "7d7897593352cd8433ed384789720edec03a28823743fa8c4849db7788aced75"
 CARRY_ARM = "4d23b8814dd196d86587efbdd5011b31e99b96c772e0eef3cef5510a5545d794"
 CARRY_ARM_BASE = "83d725fb8d1e3ff3bfc5d61b0703f2f0e4a46eb271cda1c6dcc1fb83fa9186de"
 
+# 按题限时也打开的那条臂（焚决 25 第 5 节；存档原件，仓库缺省不动）：在 CARRY_ARM 上只把 H2 的 h2.sinan@4 换成
+# h2.sinan@6（与 @4 只差 broad_first 多一项 serial 为真）。
+BOX_ARM = "68fa8358cffd9a507349adb5e6bad9e461631168641d07cc501791b93158c558"
+
 
 def _on_archived(monkeypatch, tmp_path, dg: str):
     from paoding_fenjue.contract import GONGFA_ENV, at, gongfa
@@ -62,6 +66,12 @@ def pre_cut(monkeypatch, tmp_path):
 def carry_arm(monkeypatch, tmp_path):
     """此刻的功法换成打开账即记忆的那条臂（存档原件）：之后开的任务记下的就是它的摘要。"""
     yield from _on_archived(monkeypatch, tmp_path, CARRY_ARM)
+
+
+@pytest.fixture
+def box_arm(monkeypatch, tmp_path):
+    """此刻的功法换成账即记忆与按题限时都打开的那条臂（存档原件）。"""
+    yield from _on_archived(monkeypatch, tmp_path, BOX_ARM)
 
 
 @pytest.fixture
