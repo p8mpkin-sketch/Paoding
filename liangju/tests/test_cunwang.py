@@ -405,7 +405,7 @@ def test_usage_counts_nudges_said_on_tool_rows() -> None:
 def test_readout_carries_the_pieces_section(tmp_path: Path) -> None:
     doc = ledger(piece("plan", **PLAN))
     r = ro.readout([], ROWS, "p1", ledger=doc)
-    assert r["readout"] == ro.VERSION == 7 and r["pieces"] == {"plan": {"tool:plan": 2}}
+    assert r["readout"] == ro.VERSION == 8 and r["pieces"] == {"plan": {"tool:plan": 2}}
     assert "## 各件用没用（存亡账，焚决 23）" in ro.markdown(r) and "plan：用上了" in ro.markdown(r)
     live = ro.readout([], ROWS, "p1")["pieces"]  # 缺省读仓库里的账：只列没汰的
     assert set(live) >= {"delivery-gate", "carry"} and "plan" not in live

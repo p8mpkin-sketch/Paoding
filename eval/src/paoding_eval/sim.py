@@ -7,7 +7,7 @@
 
 题组与数都是合成的（第 2 节的几组），不是哪一轮评测的读数，也不代表任何真实平台。
 
-一次尝试怎么算（三种编排同一个模型）：
+一次尝试怎么算（几种编排同一个模型）：
 
 - 题 i 有一个难度 need_s：一次普通的尝试要这么多秒才做得出；None 是根本做不出。
 - 第 k 次碰题 i（不论是谁碰）的运气是 exp(N(0, luck))，由 (种子, 题, k) 定：同一份题组、同一个种子，三种编排里
@@ -20,7 +20,7 @@
 不是因为题难做不出，而是环境性失败（起不来、流断、被回收）：照样烧掉给它的那一段时间与钱，什么也做不出，也不留
 可被接着用的工夫。窗口过了，尝试照常。这模的是评测里“卡题占满窗口、大量出站却 0 提交”的样子。
 
-四种编排：
+几种编排：
 
 - serial：一个会话按计划次序一道一道做，不按时换题，卡住的那道一直做到收尾线或钱花完（第四轮的做法）。
 - switch：一个会话，自己按时换题：每一轮把剩下的时间按没做出的题数均分给每道一段（夹在 5 到 60 分钟），
@@ -31,6 +31,11 @@
   （`min(ENV_COOL_BASE_S × 2^k, ENV_COOL_CAP_S)`），冷却中把它从 `autopilot` 的候选与收口闸里摘掉（传 cooldown）、
   不再往它上面烧钱；一次成功或有进展清掉冷却。坏环境里主循环就停着等（按 idle_share 花），把钱留到环境恢复。
   没有坏环境窗口的题组上，它与 auto 逐字相同（冷却从不触发）。
+
+- pool：钱池并行（焚决 26 QY6）。领头的会话读题、列出对象（plan_s）后就停，不在旁边等着花钱；并行会话各钉一道题，
+  从题的钱池里各领一份（第一遍：池子按还没轮到的题平分，至少 POOL_MIN_MILLI；之后：池子按还没做出、此刻没人在做的
+  题平分），同时至多 POOL_PAR 个。一个会话结束，没花完的回池子，领头的醒一下（POOL_WAKE_S）再派。钱池里不够一份、
+  或到了收尾线、或都做出了就停。与 auto 不同：钱不从主循环的预留里借、主循环不在旁边等着花钱、份额不按速度估。
 
 用法：uv run python -m paoding_eval.sim [--seeds 20] [--setup mixed]
 """
@@ -61,6 +66,11 @@ AUTO_LIVE = {  # h2.sinan@5 的 broad_first（测试核它与功法里的一致�
     "deep_cap_s": 3600,
     "max_tries": 6,
 }
+# 钱池并行（焚决 26 QY6）：同时至多几个并行会话、一份至少多少钱（与内核 SPAWN_MIN_USD_MILLI 同）、
+# 一个会话结束时领头的醒一下要多久
+POOL_PAR = 4
+POOL_MIN_MILLI = 50
+POOL_WAKE_S = 60.0
 # 环境冷却（BJ7）：一项的子任务连续这么多次因环境故障结束就冷却它；冷却窗口越等越长（翻倍，封顶）
 ENV_STREAK = 2
 ENV_COOL_BASE_S = 600.0
@@ -100,6 +110,8 @@ SETUPS: dict[str, Setup] = {
     "one-hard": Setup("one-hard", (600.0, 600.0, 3 * H, 600.0, 600.0, 600.0)),
     # 计划只有一项：不拆
     "single": Setup("single", (2 * H,)),
+    # 钱比墙钟先到线（焚决 26）：题组同 mixed，钱只够一个会话做到一半的墙钟
+    "tight": Setup("tight", (600.0, 1200.0, None, 2400.0, None, 4800.0), budget_milli=1000, rate_milli_h=500),
     # 六道都能做出，但中途有一段长坏环境窗口：量 auto 与 auto-breaker 在环境故障下的差别
     "env-flaky": Setup(
         "env-flaky",
@@ -351,6 +363,67 @@ def run_auto_breaker(s: Setup, seed: int) -> Result:
     return run_auto(s, seed, breaker=True)
 
 
+def run_pool(s: Setup, seed: int, par: int = POOL_PAR) -> Result:
+    """钱池并行（焚决 26 QY6）：领头的列出对象后停下；并行会话各钉一道题、从钱池各领一份，同时至多 par 个。"""
+    n = len(s.need_s)
+    w, r = Work(s, seed), Result("pool")
+    t = s.plan_s
+    pool = s.budget_milli - _cost(s, s.plan_s)  # 领头的读题、列对象那一段
+    r.session_s = s.plan_s
+    first = list(range(n))  # 第一遍还没轮到的
+    running: list[_Sub] = []
+    while True:
+        busy = {x.item for x in running}
+        while len(running) < par and t < s.window_s:
+            if first:
+                i, share = first[0], pool // len(first)
+            else:
+                open_ = [j for j in range(n) if j not in w.done and j not in busy]
+                if not open_:
+                    break
+                i, share = open_[0], pool // len(open_)
+            share = min(share, pool)
+            if share < POOL_MIN_MILLI:
+                break
+            if first:
+                first.pop(0)
+            pool -= share
+            env = s.env_down(t)
+            need = w.attempt(i)
+            stop = min(_money_s(s, share), s.window_s - t)
+            ok = not env and need is not None and need <= stop
+            running.append(_Sub(i, t, t + (need if ok and need is not None else stop), ok, share, env))
+            busy.add(i)
+            r.hands += 1
+        if not running:
+            break
+        sub = min(running, key=lambda x: x.end)
+        running.remove(sub)
+        t = sub.end
+        took = sub.end - sub.start
+        pool += max(0, sub.allot - _cost(s, took))  # 没花完的回池子
+        r.session_s += took
+        if sub.env:
+            r.wasted_s += took
+            r.env_wasted_s += took
+        else:
+            w.spent[sub.item] += took
+            if s.need_s[sub.item] is None:
+                r.wasted_s += took
+        if sub.ok:
+            w.done.add(sub.item)
+            r.solve(sub.item, t)
+        if len(w.done) == n:
+            break
+        wake = min(POOL_WAKE_S, max(0.0, s.window_s - t))  # 领头的醒一下，看要不要再派（池子付不起就不醒）
+        if pool >= _cost(s, wake):
+            pool -= _cost(s, wake)
+            r.session_s += wake
+    r.end_s = max([t, *(x.end for x in running)])
+    r.spent_milli = _cost(s, r.session_s)
+    return r
+
+
 def _state(i: int, done: set[int], stuck: set[int]) -> str:
     return "done" if i in done else "stuck" if i in stuck else "todo"
 
@@ -360,18 +433,30 @@ POLICIES: dict[str, Callable[[Setup, int], Result]] = {
     "switch": run_switch,
     "auto": run_auto,
     "auto-breaker": run_auto_breaker,
+    "pool": run_pool,
 }
 
 
-def table(s: Setup, seeds: Sequence[int]) -> dict[str, dict[str, float]]:
-    """每种编排在这些种子上的平均读数。"""
+def shuffled(s: Setup, seed: int) -> Setup:
+    """题的次序按种子打乱：编排事先不知道哪道容易（serial 按次序做，次序对它最要紧）。"""
+    order = list(s.need_s)
+    random.Random(f"order:{seed}").shuffle(order)
+    return replace(s, need_s=tuple(order))
+
+
+def table(s: Setup, seeds: Sequence[int], shuffle: bool = False) -> dict[str, dict[str, float]]:
+    """每种编排在这些种子上的平均读数。shuffle：每个种子把题的次序打乱一次（几种编排用同一个次序）。
+    second_min：做出第二道的时刻（只算做出两道以上的种子），second_n 是这样的种子有几个。"""
     out: dict[str, dict[str, float]] = {}
     for name, fn in POLICIES.items():
-        rs = [fn(s, k) for k in seeds]
+        rs = [fn(shuffled(s, k) if shuffle else s, k) for k in seeds]
         firsts = [x.first_s for x in rs if x.first_s is not None]
+        seconds = [sorted(x.solved_at.values())[1] for x in rs if x.solved >= 2]
         out[name] = {
             "solved": statistics.fmean(x.solved for x in rs),
             "first_min": statistics.fmean(firsts) / 60 if firsts else float("nan"),
+            "second_min": statistics.fmean(seconds) / 60 if seconds else float("nan"),
+            "second_n": float(len(seconds)),
             "end_min": statistics.fmean(x.end_s for x in rs) / 60,
             "wasted_share": statistics.fmean(x.wasted_s / x.session_s if x.session_s else 0.0 for x in rs),
             "env_share": statistics.fmean(x.env_wasted_s / x.session_s if x.session_s else 0.0 for x in rs),
@@ -380,29 +465,30 @@ def table(s: Setup, seeds: Sequence[int]) -> dict[str, dict[str, float]]:
     return out
 
 
-def render(s: Setup, rows: dict[str, dict[str, float]], seeds: int) -> str:
+def render(s: Setup, rows: dict[str, dict[str, float]], seeds: int, shuffle: bool = False) -> str:
     head = (
         f"题组 {s.name}：{len(s.need_s)} 道，收尾线 {s.window_s / 60:.0f} 分钟，钱 {s.budget_milli} 毫美元，"
-        f"每个会话每小时 {s.rate_milli_h} 毫美元，种子 {seeds} 个"
+        f"每个会话每小时 {s.rate_milli_h} 毫美元，种子 {seeds} 个" + ("，题序按种子打乱" if shuffle else "")
     )
-    lines = [head, "编排          解出   首解(分)  停下(分)  耗在做不出的  其中坏环境  花费(毫美元)"]
+    lines = [head, "编排          解出   首解(分)  第二道(分)  停下(分)  耗在做不出的  其中坏环境  花费(毫美元)"]
     for name, x in rows.items():
         lines.append(
-            f"{name:<12} {x['solved']:>5.2f}  {x['first_min']:>8.1f}  {x['end_min']:>8.1f}  "
+            f"{name:<12} {x['solved']:>5.2f}  {x['first_min']:>8.1f}  {x['second_min']:>10.1f}  {x['end_min']:>8.1f}  "
             f"{x['wasted_share']:>11.0%}  {x['env_share']:>9.0%}  {x['spent_milli']:>11.0f}"
         )
     return "\n".join(lines)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    a = argparse.ArgumentParser(prog="paoding_eval.sim", description="离线模拟赛：四种编排在合成题组上的对比")
+    a = argparse.ArgumentParser(prog="paoding_eval.sim", description="离线模拟赛：几种编排在合成题组上的对比")
     a.add_argument("--seeds", type=int, default=20)
     a.add_argument("--setup", choices=sorted(SETUPS), action="append", help="缺省全部")
     a.add_argument("--rate", type=int, help="每个会话每小时花多少毫美元（缺省按题组）；越大钱越紧")
+    a.add_argument("--shuffle", action="store_true", help="每个种子打乱题序（编排事先不知道哪道容易）")
     args = a.parse_args(argv)
     for name in args.setup or list(SETUPS):
         s = SETUPS[name] if args.rate is None else replace(SETUPS[name], rate_milli_h=args.rate)
-        print(render(s, table(s, range(args.seeds)), args.seeds))
+        print(render(s, table(s, range(args.seeds), args.shuffle), args.seeds, args.shuffle))
         print()
     return 0
 

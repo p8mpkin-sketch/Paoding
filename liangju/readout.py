@@ -62,11 +62,12 @@ if str(ROOT) not in sys.path:  # 量具不是安装的包：从仓库根导入
 from liangju import cunwang  # noqa: E402
 from liangju.common import read_json, read_jsonl, write_json  # noqa: E402
 
-VERSION = 7  # 2：逐会话加上下文一栏（焚决 22 TN4）；3：各件用没用（存亡账，焚决 23）；4：换窗与上下文分档（焚决 24）
+VERSION = 8  # 2：逐会话加上下文一栏（焚决 22 TN4）；3：各件用没用（存亡账，焚决 23）；4：换窗与上下文分档（焚决 24）
 # 5：换窗一栏按请求编号排（迟到的上一窗请求不再被认成命令行自压缩）、边界的时刻改成开题后第几分
 # 6：换窗一栏加“说了几次、之后记没记、拦下几次、迟到的请求”（h4.carry@4 起运行流水有这些栏）
 # 7：按题限时一栏（焚决 25 第 4 节）：出站目标按 --group-re 归一之后按先后分趟，每个对象的停留、趟数、头一次出现，
 #    提醒说了几次、说了之后多久换了对象
+# 8：CLI 要了什么一栏（焚决 26 QY1）：turn 行的思考力度、思考开关、输出上限各取值几次，按思考力度分开的输出均值
 STATE_WORD = {
     "working": "在做",
     "idle": "没有会话",
@@ -519,6 +520,29 @@ def bins(rows: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
+def asks(rows: Iterable[Mapping[str, Any]]) -> dict[str, Any] | None:
+    """CLI 每次模型请求要了什么（焚决 26 QY1）：成功的请求里思考力度、思考开关、输出上限各取值几次，
+    按思考力度分开的每次输出均值。turn 行没有 effort 这一栏的（代理还没记的版本）不算；一条都没有即 None。"""
+    out_by: dict[str, list[int]] = {}
+    thinking: Counter[str] = Counter()
+    max_out: Counter[int] = Counter()
+    for r in rows:
+        if r.get("kind") != "turn" or int(r.get("status") or 0) != 200 or "effort" not in r:
+            continue
+        out_by.setdefault(str(r["effort"]), []).append(int(r.get("out") or 0))
+        thinking[str(r.get("thinking") or "-")] += 1
+        if type(r.get("max_out")) is int:
+            max_out[int(r["max_out"])] += 1
+    if not out_by:
+        return None
+    return {
+        "requests": sum(len(v) for v in out_by.values()),
+        "effort": {e: {"requests": len(v), "out_mean": round(statistics.mean(v))} for e, v in sorted(out_by.items())},
+        "thinking": dict(sorted(thinking.items())),
+        "max_out": {str(k): n for k, n in sorted(max_out.items())},
+    }
+
+
 def targets(rows: Iterable[Mapping[str, Any]], group_re: str | None = None) -> list[dict[str, Any]]:
     """出站按目标归：命令次数、总耗时、头一次与最后一次、哪几个会话。
 
@@ -707,6 +731,7 @@ def readout(
         "milestones": milestones(events, pid),
         "boundaries": boundaries(rows, events, pid, int(split["start_ts"] or 0)),
         "bins": bins(rows),
+        "asks": asks(rows),
         "alerts": alerts(rows),
         "pieces": cunwang.usage(
             rows,
@@ -820,6 +845,18 @@ def _focus_lines(f: Mapping[str, Any] | None) -> list[str]:
     return lines
 
 
+def _ask_lines(a: Mapping[str, Any] | None) -> list[str]:
+    lines = ["", "## CLI 要了什么（焚决 26）", ""]
+    if not a:
+        return [*lines, "- 模型请求里没有这几栏（代理还没记的版本）"]
+    lines += ["| 思考力度 | 请求 | 每次输出均值 |", "|---|---|---|"]
+    lines += [f"| {e} | {v['requests']} | {v['out_mean']} |" for e, v in a["effort"].items()]
+    lines += ["", "思考开关：" + "、".join(f"{k} {n} 次" for k, n in a["thinking"].items()) + "。"]
+    if a["max_out"]:
+        lines.append("输出上限：" + "、".join(f"{k} {n} 次" for k, n in a["max_out"].items()) + "。")
+    return lines
+
+
 def markdown(r: Mapping[str, Any]) -> str:
     t = r["time"]
     lines = [f"# 跑完的读数：{r['problem']}", "", "## 时间怎么花的", "", "| 状态 | 分钟 | 占比 |", "|---|---|---|"]
@@ -888,6 +925,7 @@ def markdown(r: Mapping[str, Any]) -> str:
         ]
         lines.append("| " + " | ".join(str(x) for x in cells) + " |")
     lines += _boundary_lines(r.get("boundaries") or {}, r.get("bins") or [])
+    lines += _ask_lines(r.get("asks"))
     lines += [
         "",
         "## 结束原因",

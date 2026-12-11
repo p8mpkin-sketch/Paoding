@@ -629,3 +629,26 @@ def test_time_boxing_counts_dwell_runs_and_how_soon_a_nudge_moved_it():
     md = "\n".join(ro._focus_lines(f))
     assert "| alpha | 31.0 | 2 | 20.0 | 3.0 | 9 | 2 |" in md and "说了之后多久换到别的对象：4.0 分、没换" in md
     assert "没有出站目标可认" in "\n".join(ro._focus_lines(None))
+
+
+def test_what_the_cli_asked_for_counts_values_and_output_by_effort():
+    """焚决 26 QY1：成功的请求按思考力度分开数次数与输出均值；思考开关、输出上限各取值几次；
+    没有 effort 这一栏的请求（旧版本）与失败的请求不算；一条都没有即 None，排版照说。"""
+    rows = [
+        {"kind": "turn", "status": 200, "out": 100, "effort": "-", "thinking": "enabled", "max_out": 32000},
+        {"kind": "turn", "status": 200, "out": 300, "effort": "-", "thinking": "enabled", "max_out": 32000},
+        {"kind": "turn", "status": 200, "out": 50, "effort": "low", "thinking": "-", "max_out": 8000},
+        {"kind": "turn", "status": 200, "out": 999},  # 代理还没记的版本
+        {"kind": "turn", "status": 429, "effort": "high"},
+        {"kind": "tool", "effort": "high"},
+    ]
+    a = ro.asks(rows)
+    assert a == {
+        "requests": 3,
+        "effort": {"-": {"requests": 2, "out_mean": 200}, "low": {"requests": 1, "out_mean": 50}},
+        "thinking": {"-": 1, "enabled": 2},
+        "max_out": {"8000": 1, "32000": 2},
+    }
+    md = "\n".join(ro._ask_lines(a))
+    assert "| low | 1 | 50 |" in md and "enabled 2 次" in md and "32000 2 次" in md
+    assert ro.asks(rows[3:]) is None and "没有这几栏" in "\n".join(ro._ask_lines(None))
