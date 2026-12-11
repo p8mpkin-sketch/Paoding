@@ -54,6 +54,7 @@ from paoding_graph.contract import (
 
 from . import autopilot as ap
 from . import carry, creds, tunshi
+from . import focusbox as fb
 from . import situation as sit
 
 LOG = logging.getLogger("adapter")
@@ -135,6 +136,7 @@ class Session:
     carry_gate: threading.Event = field(default_factory=threading.Event)
     carry_unrun: list[dict[str, Any]] = field(default_factory=list)
     carry_calls0: int | None = None
+    focus_p: dict[str, Any] | None = None  # 按题限时开着时认工作对象的参数（24 的 focus_strip；焚决 25）
 
 
 class EnvPort(TaskEnvPort, Protocol):
@@ -286,6 +288,9 @@ class ToolHost:
         self.on_reserve = on_reserve
         self._told: set[str] = set()  # 主循环已经被告知做完了的子任务（体质修炼 011）
         self._refused: set[int] = set()  # 自动分派交不出去（内核拒了）的项：这次会话里不再自动交，闸也不再等它
+        # 按题限时（焚决 25）：每一趟（对象, 从哪一刻起）已经提醒过的那几刻（账上的毫秒）
+        self._box_said: dict[tuple[str, int], list[int]] = {}
+        self._note_blobs: dict[str, bytes] = {}
         if situation is not None:
             self._used = self._usage()
             self._hints = {str(h["id"]) for h in self._open_hints()}  # 开起时已有的指导在任务包里，不再送一遍
@@ -410,6 +415,11 @@ class ToolHost:
             if m is not None:
                 extra["context"] = carry.moved_words(m, cp)
                 self._meta["told"] = "moved"
+        box = self._focus_box(name)
+        if box is not None:
+            extra["time_box"] = fb.words(box, "checkpoint" in self.s.tools)
+            self._meta["nudge"] = fb.NAME
+            self._meta["box"] = {"run_s": box.run_s, "box_s": box.box_s, "quiet_s": box.quiet_s, "nth": box.nth}
         sig = sit.signature(name, args if isinstance(args, Mapping) else {})
         if sit.failed(name, out):
             n = self._fails[sig] = self._fails.get(sig, 0) + 1
@@ -443,6 +453,29 @@ class ToolHost:
         if auto:
             extra["auto"] = auto
         return {**out, **extra} if extra else out
+
+    def _focus_box(self, name: str) -> fb.Nudge | None:
+        """按题限时（h2.sinan@6 的 broad_first.serial，焚决 25 第 3.2 节）：此刻这一趟该不该提醒。全从账里算：
+        活动清单与每条命令的工作对象（24 的 ledger_rows）、留档出处的起止、进度账每一笔的新确认数。记笔记的那次
+        调用不说（它正在记）。在 _crossed 之后调：离收尾的时间已经按这一次刷新过。"""
+        x, fp = self.situation, self.s.focus_p
+        if x is None or not x.focus_box or fp is None or name == "checkpoint" or self.s.closing:
+            return None  # 收尾这一轮不劝换（该交付了）
+        box = fb.box_s(x.time_to_close_s(), x.focus_box)
+        if box is None:
+            return None
+        st = self.reader.state
+        rows = carry.ledger_rows(st, self.s.pid, str, fp)
+        notes = carry.notes_of(st["artifacts"], self.s.pid, self._note_blob)
+        run = fb.current(fb.steps_of(rows, st["artifacts"], notes))
+        if run is None:
+            return None
+        key = (run.focus, run.since)
+        said = self._box_said.get(key, [])
+        n = fb.due(run, box, said)
+        if n is not None:
+            self._box_said[key] = [*said, run.now]
+        return n
 
     def _usage(self) -> dict[str, float]:
         """用掉的比例：钱按这次会话的预留（与哮天犬的收尾线同一个分母），时间按题的墙钟上限（等人的时候不算）。"""
@@ -725,6 +758,12 @@ class ToolHost:
 
     def _blob(self, h: str) -> bytes:
         return bytes(self.blobs.get(h))
+
+    def _note_blob(self, h: str) -> bytes:
+        """进度账的一笔（按内容寻址，读过的不再读）：按题限时每次调用都要看全部笔记。"""
+        if h not in self._note_blobs:
+            self._note_blobs[h] = self._blob(h)
+        return self._note_blobs[h]
 
     def _checkpoint(self, a: Obj) -> dict[str, Any]:
         """进度账的一笔（焚决 24 第 5.1 节）：哪个事项、做到哪、新确认的事实、排除的路、约束、下一步。随时可记。
