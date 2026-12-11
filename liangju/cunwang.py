@@ -1,7 +1,7 @@
 """存亡账：焚决每一件“让它变强”的东西，凭实战读数留下，没有证据或拖后腿的汰掉（焚决 23）。
 
     python -m liangju.cunwang                         # 打印存亡账一览
-    python -m liangju.cunwang --check                 # CI：登记、名额、到期、汰要真汰、缺省对得上
+    python -m liangju.cunwang --check                 # CI：登记、名额、到期、汰要真汰、缺省对得上、记号要有据
     python -m liangju.cunwang --usage <流水.jsonl>    # 一场跑完，各件用没用（跑完的读数里也有这一节）
 
 存亡账（`cunwang.json`）在量具里：加一件被量的东西（新工具、新一版火）的那个改动，不能同时给它记证据、给它
@@ -23,8 +23,14 @@
 4. 留要有据。留下的（`stays`）至少有一场实战判赢。
 5. 汰要真汰。汰了的件，它的工具不在工具面上，开关指在关上。
 6. 缺省对得上。账上写的缺省开关与功法里的实际值一致：被量的改动偷偷把一件打开，这里就红。
-7. 散火点。试用的件要有开关（一团火的某一版、或火的某个参数），能单独关掉做对照；没有的只许是 `rules.no_switch`
-   里列的老件。
+7. 散火点。试用的件要有开关（一团火的某一版、火的某个参数、或一团火工具面上的某样工具），能单独关掉做对照；
+   没有的只许是 `rules.no_switch` 里列的老件。
+8. 凭实战留下。炼档来的火（不是本火）要在缺省功法里生效，正路是炼档裁决收下（焚决 02、03：试火计划、试火台的
+   记录、定阶）。试火台的真跑停着的时候另有一条窄路（`kept`）：这团火是账上一件留下的件的开关，这一件在现在
+   这一版上有一场开着跑的实战判赢，功法里生效的正是这一版，功法的修订记录里这一版挂着“未经试火台”的记号。
+   四样缺一样不算。这条路不加品阶、不动炼档：炼档停在原来那一步，哪天试火台补跑了照正路裁决。两头各有人守：
+   没裁决的火生效了却不够格，tests/fenjue/test_dossiers.py 红（“没裁决的火不能生效”那一条，只放出身手工的）；
+   记号挂着、账上的据后来没了（改判、汰了、换了版），这里的 `--check` 红。
 
 证据的分量：实战（真模型、真平台）＞离线模拟赛＞CI。CI 只证明没坏，不证明变强，不进账。
 """
@@ -110,16 +116,23 @@ def _param(params: Mapping[str, Any], path: str) -> Any:
     return cur
 
 
+SWITCH_KINDS = ("from", "param", "tool")
+
+
 def is_on(switch: Mapping[str, Any] | None, fires: Mapping[str, Mapping[str, Any]]) -> bool | None:
     """一件此刻开没开：按它的开关在功法里的实际值。没有开关的件 None（看不出）。
-    两种开关：某团火从第几版起有这件（`from`）；某团火的某个参数（`param`，等于 `off` 或没有这个参数即关）。"""
-    if not switch or "fire" not in switch or ("from" in switch) == ("param" in switch):
+    三种开关：某团火从第几版起有这件（`from`）；某团火的某个参数（`param`，等于 `off` 或没有这个参数即关）；
+    某团火的工具面上有某样工具（`tool`）。版本号大的不一定东西多：一版火可以建在更早的一版上（h3.base@6 是
+    在 @3 上加一样工具，@4、@5 加过的并不在里面），这种件用 `from` 会读错，要用 `tool` 或 `param`。"""
+    if not switch or "fire" not in switch or sum(k in switch for k in SWITCH_KINDS) != 1:
         return None  # 没有开关，或开关写坏了（结构那一条另报）
     f = fires.get(str(switch["fire"]))
     if f is None:
         return False
     if "from" in switch:
         return int(f["ver"]) >= int(switch["from"])
+    if "tool" in switch:
+        return str(switch["tool"]) in _names(f.get("params") or {}, TOOL_KEYS.get(str(f.get("slot")), ()))
     v = _param(f.get("params") or {}, str(switch["param"]))
     return v is not None and v != switch.get("off")
 
@@ -183,8 +196,8 @@ def _structure(doc: Mapping[str, Any]) -> list[str]:
         if not p.get("name") or not p.get("origin") or not p.get("since"):
             errs.append(f"{pid} 要写 name、origin（从哪吞来、哪一件）与 since（合并请求号）")
         sw = p.get("switch")
-        if sw is not None and ("fire" not in sw or ("from" in sw) == ("param" in sw)):
-            errs.append(f"{pid} 的开关写成 {{fire, from}} 或 {{fire, param, off}}")
+        if sw is not None and ("fire" not in sw or sum(k in sw for k in SWITCH_KINDS) != 1):
+            errs.append(f"{pid} 的开关写成 {{fire, from}}、{{fire, param, off}} 或 {{fire, tool}}")
         for s in p.get("signature") or []:
             if str(s).split(":", 1)[0] not in SIG_KINDS:
                 errs.append(f"{pid} 的读数签名 {s} 认不得（只认 {SIG_KINDS}）")
@@ -213,7 +226,9 @@ def _structure(doc: Mapping[str, Any]) -> list[str]:
 
 
 def check(doc: Mapping[str, Any], fires: Mapping[str, Mapping[str, Any]], today: str | None = None) -> list[str]:
-    """七条规则全过返回空表；否则一条一行的理由。today 是 ISO 日期（缺省今天），只用于排了对照的件。"""
+    """前七条全过返回空表；否则一条一行的理由。today 是 ISO 日期（缺省今天），只用于排了对照的件。
+
+    第 8 条要读功法的修订记录，单在 `check_kept` 里。"""
     errs = _structure(doc)
     rules = doc.get("rules") or {}
     runs = {str(r.get("id")): r for r in doc.get("runs") or []}
@@ -272,6 +287,44 @@ def check(doc: Mapping[str, Any], fires: Mapping[str, Mapping[str, Any]], today:
         # 7 散火点
         if st == "trial" and p.get("default") == "on" and not p.get("switch") and pid not in no_switch:
             errs.append(f"{pid} 没有开关：试用的件要能单独关掉做对照")
+    return errs
+
+
+# ---------------------------------------------------------------- 凭实战留下（第 8 条）
+
+KEPT_MARK = "未经试火台"  # 功法修订记录里的记号：这团火没有炼档裁决，是凭存亡账留下的
+
+
+def kept(doc: Mapping[str, Any], fid: str, root: Path = ROOT) -> str | None:
+    """一团没有炼档裁决的火，够不够格凭存亡账在缺省功法里生效（第 8 条）。够格返回 None，不够返回差在哪。"""
+    g = read_json(root / FENJUE / "gongfa.json")
+    ref = next((r for rs in g["fires"].values() for r in rs if r.rsplit("@", 1)[0] == fid), None)
+    if ref is None:
+        return f"{fid} 不在功法生效的火里"
+    runs = {str(r.get("id")): r for r in doc.get("runs") or []}
+    mine = [p for p in doc.get("pieces") or [] if (p.get("switch") or {}).get("fire") == fid]
+    stays = [p for p in mine if p.get("status") == "stays"]
+    if not stays:
+        return f"存亡账上没有一件留下的件以 {fid} 为开关"
+    won = [p for p in stays if p.get("ver") == ref and any(e.get("verdict") == "+" for e in _real(p, runs))]
+    if not won:
+        return f"功法里生效的是 {ref}：存亡账上留下的件没有在这一版上开着跑赢过一场实战"
+    if not any(r.get("fire") == ref and KEPT_MARK in str(r.get("change")) for r in g.get("revisions") or []):
+        return f"功法的修订记录里 {ref} 没有挂“{KEPT_MARK}”的记号"
+    return None
+
+
+def check_kept(doc: Mapping[str, Any], root: Path = ROOT) -> list[str]:
+    """第 8 条的另一头：功法的修订记录里挂了记号、此刻还生效的火，账上的据要还在。"""
+    g = read_json(root / FENJUE / "gongfa.json")
+    live = {r for rs in g["fires"].values() for r in rs}
+    errs: list[str] = []
+    for r in g.get("revisions") or []:
+        ref = str(r.get("fire"))
+        if ref in live and KEPT_MARK in str(r.get("change")):
+            gap = kept(doc, ref.rsplit("@", 1)[0], root)
+            if gap:
+                errs.append(f"{ref} 挂着“{KEPT_MARK}”的记号在功法里生效，账上却不够格：{gap}")
     return errs
 
 
@@ -370,7 +423,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--ledger", type=Path, default=LEDGER)
     ap.add_argument("--root", type=Path, default=ROOT)
     mode = ap.add_mutually_exclusive_group()
-    mode.add_argument("--check", action="store_true", help="CI：七条规则，不过就非零退出")
+    mode.add_argument("--check", action="store_true", help="CI：八条规则，不过就非零退出")
     mode.add_argument("--usage", type=Path, help="一场的运行流水（.jsonl）：各件用没用")
     ap.add_argument("--events", type=Path, help="与 --usage 一起：这道题存下来的事件（JSON 列表，或 {events: [...]}）")
     a = ap.parse_args(argv)
@@ -382,11 +435,11 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     fires = active(a.root)
     if a.check:
-        errs = check(doc, fires)
+        errs = [*check(doc, fires), *check_kept(doc, a.root)]
         for e in errs:
             print(f"存亡账：{e}", file=sys.stderr)
         if not errs:
-            print("存亡账：七条规则全过")
+            print("存亡账：八条规则全过")
         return 1 if errs else 0
     print("\n".join(table(doc, fires)))
     return 0

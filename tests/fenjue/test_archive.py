@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from paoding_fenjue.contract import at, fire, fire_digest, fire_ids, gongfa
+from paoding_fenjue.contract import at, check, fire, fire_at, fire_digest, fire_ids, gongfa
 
 ARCHIVE = Path(__file__).resolve().parents[2] / "fenjue" / "src" / "paoding_fenjue" / "archive"
 GONGFAS = sorted(p.stem for p in (ARCHIVE / "gongfa").glob("*.json"))
@@ -27,6 +27,15 @@ ASSETS = sorted(p.name for p in (ARCHIVE / "assets").iterdir())
 def test_the_live_gongfa_is_archived():
     dg = gongfa()["digest"]
     assert dg in GONGFAS, f"此刻的功法 {dg[:12]} 没有存档：跑 scripts/lianhua.py archive（在跑的题要能按摘要取回它）"
+
+
+def test_every_fire_live_in_the_gongfa_passes_the_static_checks():
+    """此刻功法里生效的每团火（常设留出的也算）过静态验体里只看清单就能判的几检（02 §6.1）。生效的不一定是现行
+    清单：散火之后是存档里的旧版本，凭实战留下的（存亡账第 8 条）是存档里打开的那一版；功法组件自己的那条测试
+    只看现行清单，看不到它们。凭实战留下的火没有炼档上的验体那一节，这几检就靠这里每个提交跑。"""
+    g = gongfa()
+    refs = sorted({r for rs in [*g["fires"].values(), *(g.get("holdout") or {}).values()] for r in rs})
+    assert {r: check(fire_at(r)) for r in refs} == {r: [] for r in refs}
 
 
 @pytest.mark.parametrize("dg", GONGFAS, ids=lambda d: d[:12])

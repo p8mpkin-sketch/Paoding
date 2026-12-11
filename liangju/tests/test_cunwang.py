@@ -1,4 +1,4 @@
-"""存亡账（焚决 23）：七条规则各自能红、仓库里的账对着此刻的功法全过、一场跑完各件用没用。
+"""存亡账（焚决 23）：八条规则各自能红、仓库里的账对着此刻的功法全过、一场跑完各件用没用。
 
 量具不 import 组件：功法按 JSON 读；这里的假功法照清单的形状手写（slot、ver、params）。
 """
@@ -117,7 +117,7 @@ def test_repo_ledger_reads_live_switches() -> None:
             assert on in (True, False), p["id"]
             if p["status"] == "retired" or p.get("default") == "off":
                 assert on is False, p["id"]
-    assert cw.is_on(by["carry"]["switch"], live) is False  # 在炼档里，没进功法
+    # 不钉 carry 此刻开没开：账先写成开（量具），功法随后才换（被量），这中间这条测试也得过
     assert ("plan" in cw.tool_surface(live)) is cw.is_on(by["plan"]["switch"], live)  # 开关读的就是工具面
 
 
@@ -272,6 +272,77 @@ def test_retired_switch_must_be_off() -> None:
     doc = ledger(piece("auto", status="retired", **AUTO))
     assert any("开关还开着" in e for e in cw.check(doc, fires(base_ver=3)))
     assert cw.check(doc, fires(base_ver=3, auto=False)) == []
+
+
+def test_tool_switch_reads_the_tool_surface_not_the_version() -> None:
+    """一版火可以建在更早的一版上：版本号过了 `from`，那一件加的工具却不在里面。按工具面判的开关不会读错。"""
+    rebuilt = fires(base_ver=3)
+    rebuilt["h3.base"] = {**rebuilt["h3.base"], "ver": 6}  # 第 6 版 = 第 3 版加别的东西：plan、spawn 都不在
+    by_ver = ledger(piece("plan", status="retired", default="off", **PLAN))
+    by_ver["base"]["accounted"]["h3.base"] = 6
+    assert any("plan 汰了，开关还开着" in e for e in cw.check(by_ver, rebuilt))  # 按版本号读错了
+    by_tool = copy.deepcopy(by_ver)
+    by_tool["pieces"][0]["switch"] = {"fire": "h3.base", "tool": "plan"}
+    assert cw.check(by_tool, rebuilt) == []
+    assert cw.is_on({"fire": "h3.base", "tool": "plan"}, fires(base_ver=4)) is True
+    assert cw.is_on({"fire": "h3.base", "tool": "writeback"}, fires(base_ver=5)) is True  # 子任务增减里的也算工具面
+    assert cw.is_on({"fire": "h3.base", "tool": "plan"}, {}) is False  # 火不在功法里就是关着
+    assert cw.is_on({"fire": "h3.base", "tool": "plan", "from": 4}, fires(base_ver=4)) is None  # 两种写在一起：写坏了
+    assert any("开关还开着" in e for e in cw.check(by_tool, fires(base_ver=4)))  # 汰了的，工具回来了照样红
+
+
+# ---------------------------------------------------------------- 8 凭实战留下
+
+
+def _kept_case(tmp_path: Path, ref: str = "h4.carry@5", mark: bool = True) -> Path:
+    note = cw.KEPT_MARK if mark else "没挂记号"
+    g = {
+        "fires": {"H4": ["h4.views-notes@1", ref]},
+        "revisions": [{"fire": ref, "from": "h4.carry@4", "change": f"打开接续（{note}）"}],
+    }
+    f = tmp_path / cw.FENJUE / "gongfa.json"
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(json.dumps(g, ensure_ascii=False), encoding="utf-8")
+    return tmp_path
+
+
+CARRY = {"switch": {"fire": "h4.carry", "param": "on", "off": False}, "ver": "h4.carry@5"}
+
+
+def test_kept_by_battle_needs_all_four(tmp_path: Path) -> None:
+    """炼档还没裁决的火凭存亡账生效：留下的件、这一版上的实战判赢、生效的正是这一版、修订记录里挂着记号，缺一样不算。"""
+    won = [ev("a", "+", ver="h4.carry@5")]
+    ok = ledger(piece("carry", status="stays", evidence=won, **CARRY))
+    root = _kept_case(tmp_path)
+    assert cw.kept(ok, "h4.carry", root) is None
+    assert "不在功法生效的火里" in str(cw.kept(ok, "h9.other", root))
+    trial = ledger(piece("carry", status="trial", evidence=won, **CARRY))
+    assert "没有一件留下的件" in str(cw.kept(trial, "h4.carry", root))
+    for evidence in (
+        [ev("a", "0", ver="h4.carry@5")],  # 跑了，没赢
+        [ev("a", "+", ver="h4.carry@3")],  # 赢的是上一版
+        [ev("s", "+", ver="h4.carry@5")],  # 赢的是模拟赛，不是实战
+        [{**ev("a", "+", ver="h4.carry@5"), "on": False, "vs": "b"}],  # 关着跑的对照不算它开着赢
+    ):
+        doc = ledger(piece("carry", status="stays", evidence=evidence, **CARRY))
+        assert "没有在这一版上开着跑赢过" in str(cw.kept(doc, "h4.carry", root)), evidence
+    assert "生效的是 h4.carry@4" in str(cw.kept(ok, "h4.carry", _kept_case(tmp_path / "old", ref="h4.carry@4")))
+    assert "没有挂" in str(cw.kept(ok, "h4.carry", _kept_case(tmp_path / "bare", mark=False)))
+
+
+def test_a_mark_in_the_gongfa_needs_the_ledger_to_still_back_it(tmp_path: Path) -> None:
+    """记号挂着、火还生效，账上的据后来没了（改判、汰了、换了版）就红；没挂记号的、已经不生效的不归这一条管。"""
+    won = [ev("a", "+", ver="h4.carry@5")]
+    root = _kept_case(tmp_path)
+    assert cw.check_kept(ledger(piece("carry", status="stays", evidence=won, **CARRY)), root) == []
+    lost = ledger(piece("carry", status="stays", evidence=[ev("a", "?", ver="h4.carry@5")], **CARRY))
+    (err,) = cw.check_kept(lost, root)
+    assert "h4.carry@5" in err and cw.KEPT_MARK in err and "没有在这一版上开着跑赢过" in err
+    assert cw.check_kept(lost, _kept_case(tmp_path / "bare", mark=False)) == []
+    g = json.loads((root / cw.FENJUE / "gongfa.json").read_text(encoding="utf-8"))
+    g["fires"]["H4"] = ["h4.views-notes@1"]  # 散火了：修订记录留着，火不生效
+    (root / cw.FENJUE / "gongfa.json").write_text(json.dumps(g, ensure_ascii=False), encoding="utf-8")
+    assert cw.check_kept(lost, root) == []
 
 
 # ---------------------------------------------------------------- 6 缺省对得上

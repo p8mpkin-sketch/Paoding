@@ -3,12 +3,17 @@
 本火：清单的 lineage.from 为空、也不带 lineage.dossier（焚决之前就有、F2 立名的那批）。
 其余每团火（在功法里生效的，或在常设留出里的）都要指向 docs/design/fenjue/dossiers/ 下一份炼档，
 那份档已经裁决为火莲或合炼，档里的火与清单的 id、火位一致。模板见 dossiers/TEMPLATE.md。
+
+试火台的真跑停着的时候另有一条窄路（焚决 23 第 3 节第 8 条，`liangju.cunwang.kept`）：出身手工的炼档还没裁决，
+它的火可以凭存亡账在功法里生效——账上是留下的件、在生效的这一版上有实战判赢、功法的修订记录里挂着记号。
+这条路不加品阶、不进品阶史，炼档停在原来那一步。
 """
 
 from __future__ import annotations
 
 import json
 import re
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +24,11 @@ from paoding_fenjue import shapes
 from paoding_fenjue.shapes import fire, fire_ids, gongfa
 
 ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from liangju import cunwang as cw  # noqa: E402  存亡账只读 JSON，不 import 组件
+
 DOSSIERS = ROOT / "docs" / "design" / "fenjue" / "dossiers"
 FILES = sorted(p for p in DOSSIERS.glob("[0-9][0-9][0-9]-*.json"))
 SECTIONS = ("一、识火", "二、萃意", "三、入位", "四、验体", "五、融火", "六、裁决", "七、散火记录")
@@ -125,7 +135,14 @@ def test_every_fire_in_the_gongfa_is_native_or_adopted(fid: str):
     no = lin.get("dossier")
     assert no in ds, f"{fid} 不是本火（lineage.from={lin['from']}），却没有炼档（lineage.dossier）"
     d = ds[no]
-    assert d["status"] == "adopted", f"{fid} 在功法里，它的炼档 {no} 却是 {d['status']}：没裁决的火不能生效"
+    if d["status"] != "adopted":
+        # 凭实战留下那条窄路：够格才放行，差在哪写出来。裁决不收、已散火的由下一条测试拦着，凭这条路回不来
+        ledger = json.loads(cw.LEDGER.read_text(encoding="utf-8"))
+        gap = cw.kept(ledger, fid) if d.get("origin") == "手工" else "只有出身手工的炼档走得了凭实战留下那条路"
+        assert gap is None, (
+            f"{fid} 在功法里，它的炼档 {no} 却是 {d['status']}：没裁决的火不能生效；也不够凭实战留下（{gap}）"
+        )
+        assert not any(h.get("dossier") == no for h in gongfa()["history"]), "凭实战留下不加品阶、不进品阶史"
     assert (d["fire"]["id"], d["fire"]["slot"]) == (fid, in_gongfa()[fid]), f"炼档 {no} 里的火与清单对不上"
 
 
