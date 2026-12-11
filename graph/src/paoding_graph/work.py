@@ -197,7 +197,8 @@ def budget_view(state: State, pid: str) -> BudgetView:
     for l in active_leases(state, pid):
         reserved = add(reserved, l["reserve"])
     for sp in pending_spawns(state, pid):  # 体质修炼 011：交给子任务、还没领租约的份额照样占着
-        reserved = add(reserved, {"usd_milli": sp["usd_milli"]})
+        if "usd_milli" in sp:  # 体质修炼 015：钱池的子任务没有份额，领租约时才占
+            reserved = add(reserved, {"usd_milli": sp["usd_milli"]})
     return {
         "cap": cap,
         "spent": spent,

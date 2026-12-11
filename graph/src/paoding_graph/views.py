@@ -427,7 +427,7 @@ def _spawn(state: State, pid: str, sp: Mapping[str, Any]) -> View:
         "id": sp["id"],
         "item": sp["item"],
         "brief": tag("spawn", sp["brief"]),
-        "usd_milli": sp["usd_milli"],
+        **({"usd_milli": sp["usd_milli"]} if "usd_milli" in sp else {}),
         **({"wall_s": sp["wall_s"]} if "wall_s" in sp else {}),
         "state": st,
         "seq": sp["seq"],

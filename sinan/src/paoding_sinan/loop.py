@@ -16,9 +16,9 @@ from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 from typing import Any
 
-from paoding_adapter.contract import SessionPort
+from paoding_adapter.contract import SessionPort, pool
 from paoding_fenjue.contract import for_problem, params
-from paoding_graph.contract import BlobError, BlobPort, GraphPort, GraphReader
+from paoding_graph.contract import BlobError, BlobPort, GraphPort, GraphReader, spawns
 
 # 编排（功法 H2 的清单 h2.sinan）：先做哪类事项、每类怎么预留。solve 是开放道的求解会话（docs/design/open-lane/）
 ORCH = params("H2")  # 此刻的功法；每道题派工时用它开题时那一版的 H2（FJ6，_orch）
@@ -113,6 +113,9 @@ class Sinan:
             tasks = [w for w in tasks if w["kind"] != "verify"]
         # 故障退避只挡主循环的求解会话（cz 2026-12-02）：solve 在退避时把它从候选里拿掉、照常挑别的，都不剩才等。
         # 子任务（带目标的 solve，体质修炼 011）只领一次租约，不在退避里
+        par = pool.Params.of(_orch(p))
+        if par is not None:  # 多题并行（h2.sinan@7，焚决 26 QY6）：钱池的子任务按份额与空位派，它们在做时不叫领头的
+            tasks = self._parallel(st, pid, tasks, leases, par)
         bo = self.backoff(pid) if any(_main(w) for w in tasks) else None
         if bo is not None and bo["in_s"] > 0:
             tasks = [w for w in tasks if not _main(w)]
@@ -128,6 +131,35 @@ class Sinan:
             humans = [w for w in work if w["kind"] == "human"]
             return {"stop": "needs_human", "items": humans} if humans else {"stop": "idle"}
         return {"do": min(tasks, key=lambda w: self._rank(st, w, tasks, order))}
+
+    def _parallel(self, st: dict, pid: str, tasks: list, leases: list, par: pool.Params) -> list:
+        """多题并行时哪些项此刻能派（焚决 26 QY6）：
+        - 钱池的子任务：同时在做的不到 par.max 个、钱池分得出一份（pool.share）才派；
+        - 领头的（主循环）：有子任务在做、或等着派又分得出钱时不叫，等它们回来（r5：领头的被挡下后两分钟里
+          连起十几个主循环）。
+        带份额的老式子任务（体质修炼 011）照旧。"""
+        running = sum(1 for l in leases if l["kind"] == "solve" and l.get("target"))
+        fund = self._share(st, pid, par)
+        waiting = any(x["state"] == "pending" and pool.pooled(x) for x in spawns(st, pid))
+        busy = running > 0 or (waiting and fund > 0)
+        out = []
+        for w in tasks:
+            if w["kind"] == "solve" and w.get("target"):
+                sp = next((x for x in st["problems"][pid].get("spawns") or [] if x["id"] == w["target"]), None)
+                if sp is not None and pool.pooled(sp) and (running >= par.max or fund == 0):
+                    continue
+            elif _main(w) and busy:
+                continue
+            out.append(w)
+        return out
+
+    def _share(self, st: dict, pid: str, par: pool.Params) -> int:
+        """下一个钱池子任务的份额（毫美元）；0 即此刻分不出一份。"""
+        p = st["problems"][pid]
+        active = [l for l in st["leases"].values() if l["problem_id"] == pid and l["active"]]
+        waiting = sum(1 for x in spawns(st, pid) if x["state"] == "pending" and pool.pooled(x))
+        keep = bool(_orch(p).get("keep_verify_share"))
+        return pool.share(pool.pool_of(self.reader.budget(pid), p, active, par, keep), waiting, par)
 
     def _rank(self, st: dict, w: dict, tasks: list, order: list) -> tuple:
         gain = 0.0
@@ -151,7 +183,11 @@ class Sinan:
         if w["kind"] == "solve" and w.get("target"):  # 子任务（体质修炼 011）：预留就是主循环分给它的那一份
             p = st["problems"][pid]
             sp = next(x for x in p.get("spawns") or [] if x["id"] == w["target"])
-            return {"usd_milli": int(sp["usd_milli"]), "wall_s": int(sp.get("wall_s") or p["budget"]["wall_s"])}
+            wall = int(sp.get("wall_s") or p["budget"]["wall_s"])
+            if pool.pooled(sp):  # 钱池的子任务（体质修炼 015、焚决 26 QY6）：此刻从题的钱池里分一份
+                par = pool.Params.of(_orch(p)) or pool.Params()
+                return {"usd_milli": max(1, self._share(st, pid, par)), "wall_s": wall}
+            return {"usd_milli": int(sp["usd_milli"]), "wall_s": wall}
         rule = _orch(st["problems"][pid])["reserve"][w["kind"]]
         # 开了复核的题（h2.sinan@2 的 keep_verify_share），求解会话的余额预留让出验证份额里还没花的部分：
         # 不然求解会话花到收尾线，复核就没钱可用（地图 Q34）
@@ -162,6 +198,9 @@ class Sinan:
             left = b["cap"].get("usd_milli", 0) - b["spent"]["usd_milli"] - b["reserved"]["usd_milli"]
             if _orch(st["problems"][pid]).get("keep_verify_share") and st["problems"][pid].get("review"):
                 left -= max(0, self._verify_room(st, pid))
+            par = pool.Params.of(_orch(st["problems"][pid]))
+            if par is not None:  # 多题并行：领头的只拿安排与收尾的那一份，其余留在钱池里给子任务（焚决 26 QY6）
+                left = pool.lead_reserve(int(left), par)
             return {"usd_milli": max(1, int(left)), "wall_s": int(st["problems"][pid]["budget"]["wall_s"])}
         if rule == "verify_share":
             want = dict(self.cfg.reserve[w["kind"]])

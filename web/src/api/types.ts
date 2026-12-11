@@ -378,8 +378,6 @@ export type Spawn = {
   item: number;
   /** 主循环写的交代 */
   brief: Tagged;
-  /** 从主循环的预留里分给它的钱 */
-  usd_milli: number;
   /** 等着派、在做、写回了、没写回就结束了、没派出去这一轮就过去了 */
   state: "pending" | "running" | "done" | "failed" | "dropped";
   /** 分出它的那条 spawn 事件 */
@@ -387,6 +385,8 @@ export type Spawn = {
   ts: number;
   /** 分出它的主循环租约 */
   lease: string;
+  /** 从主循环的预留里分给它的钱；没有的是钱池的子任务，领租约时从题里剩下的钱里定（体质修炼 015） */
+  usd_milli?: number;
   /** 给它的时限（秒）；没给就跟题的时限走 */
   wall_s?: number;
   /** 为它领的那条租约；还没领没有 */

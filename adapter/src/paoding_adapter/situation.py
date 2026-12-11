@@ -103,6 +103,10 @@ class Situation:
     # 按题限时（h2.sinan@6 的 broad_first.serial，焚决 25）：开着时是 broad_first 那几个参数（pass_share、item_min_s、
     # item_cap_s），关着（缺省）None。只给主循环；不进处境的文字，只在工具返回里到线时说一句
     focus_box: dict[str, Any] | None = None
+    # 多题并行（h2.sinan@7 的 parallel，焚决 26 QY6）：开着时是那几个参数（max、lead_milli、share_cap），关着 None。
+    # 只给主循环（领头的）；子任务看 sub_pooled
+    parallel: dict[str, Any] | None = None
+    sub_pooled: bool = False  # 这个子任务的钱是从题的钱池里分的（体质修炼 015），不是主循环的预留里分的
 
     # ---------- 渲染 ----------
 
@@ -114,7 +118,8 @@ class Situation:
         out = [
             "- 轮数：没有上限。",
             f"- 钱：这个任务一共 {money(self.usd_cap)}，已用 {money(self.usd_spent)}，还剩 {money(left)}。"
-            f"这次会话从里面预留了 {money(self.reserve)}，用到预留的 {soft}% 时系统会叫你收尾交付。",
+            f"这次会话从里面预留了 {money(self.reserve)}，用到预留的 {soft}% 时系统会叫你收尾交付。"
+            + ("这一份只够安排与收尾，题里的钱留在钱池里给子任务。" if self.parallel else ""),
         ]
         if self.tokens_cap is not None:
             out.append(
@@ -133,7 +138,9 @@ class Situation:
                 "- 无人值守：这个任务没有人会答复求助，要等的求助会被拒。不要停下等人；缺的东西换一条路，"
                 "实在拿不到，到收尾线时在交付里写明缺什么。"
             )
-        if self.spawn_tool and self.autopilot is not None:
+        if self.spawn_tool and self.parallel is not None:
+            out.append(f"- 多题并行：{self.parallel_line()}")
+        elif self.spawn_tool and self.autopilot is not None:
             out.append(f"- 自动分派：{self.autopilot_line()}")
         elif self.spawn_tool:
             out.append(
@@ -151,7 +158,9 @@ class Situation:
                 else "缺人给的东西先用 ask_human，人答复说给不了之后，受阻可以当场交。"
             )
             + (
-                "有子任务还没写回时，到收尾线之前哪一种都先不收：用 spawn 的 wait_s 等它们写回。"
+                "有子任务在做时哪一种都先不收（钱池还分得出钱时，等着派的也算）：用 spawn 的 wait_s 等它们写回。"
+                if self.spawn_tool and self.parallel is not None
+                else "有子任务还没写回时，到收尾线之前哪一种都先不收：用 spawn 的 wait_s 等它们写回。"
                 if self.spawn_tool
                 else ""
             )
@@ -163,13 +172,27 @@ class Situation:
         )
         return out + self._env_lines()
 
+    def parallel_line(self) -> str:
+        """多题并行（焚决 26 QY6）时对领头的说的那一句：怎么交、钱怎么分、怎么等、什么时候交付。"""
+        p = self.parallel or {}
+        return (
+            "题里互相独立的几件（例如几道子题），用 spawn 一次交出去：objects 给每一件的 name（简短、能认出是哪一件）"
+            "与 brief（一段交代：要做到什么、你已经知道什么）。系统从题的钱池里给每件分一份钱，"
+            f"同时至多开 {p.get('max', 4)} 个子任务、一件一个；你自己不去做这些件，也别碰它们的环境。"
+            "交出去以后用 spawn 带 wait_s 等，做完的会在工具返回里告诉你（写回的状态与一句话）。"
+            "没做出来、写回里说有进展的可以同名再交一次（brief 里写上前一次做到哪），系统再分一份；"
+            "确定做不出来的就别再交。钱池分不出一份时系统就不再开新的。"
+            "都回来了（或钱不够再开）就交付，把各件的结论并进答案。"
+        )
+
     def _sub_lines(self) -> list[str]:
         """子任务的处境（体质修炼 011）：钱是主循环分给它的那一份，时间是给它的时限（没给就跟任务的时限走），
-        做完写回、不交付。"""
+        做完写回、不交付。钱池的子任务（体质修炼 015）的钱是系统从题的钱池里分的。"""
         soft = round(self.soft_line * 100)
+        whose = "系统从题的钱池里分给这个子任务" if self.sub_pooled else "主循环分给这个子任务"
         out = [
             "- 轮数：没有上限。",
-            f"- 钱：主循环分给这个子任务 {money(self.reserve)}（就是这次会话的预留），"
+            f"- 钱：{whose} {money(self.reserve)}（就是这次会话的预留），"
             f"用到 {soft}% 时系统会叫你收尾写回。整个任务还剩 {money(self.usd_cap - self.usd_spent)}。",
         ]
         task_left = duration(self.wall_cap_s - self.wall_used_s)
