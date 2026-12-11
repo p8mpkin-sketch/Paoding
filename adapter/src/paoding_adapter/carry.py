@@ -1,4 +1,5 @@
-"""接续：账即记忆（焚决 24；功法 H4 的 h4.carry@2，缺省关。上一版 @1 是焚决 22 第 5 节的压缩接续带锚）。
+"""接续：账即记忆（焚决 24；功法 H4 的 h4.carry@4，缺省关。@2 是第一版账即记忆，r9 跑的是把它置开的 @3；
+@4 是 r9 之后改的一版，见设计 24 第 13 节末尾。更早的 @1 是焚决 22 第 5 节的压缩接续带锚）。
 
 记忆不在窗口里，在账里；窗口只是账的一份缓存。三样东西合起来：
 
@@ -9,16 +10,21 @@
 - **确定性接续**：换窗口时新窗口的“⑧ 接续”一节由 `project` 从上面两样加现状（后台任务、工作区目录、上一窗最后几对
   调用）拼出来。不调模型；同样的入参逐字节同样的结果；按落地预算装，装不下的留编号，show 读得回。
 
-这里只放纯函数：参数、三条线、笔记的栏目与核对、归拢、活动清单、投影、登记的接续包。什么时候换窗口在会话运行器
-（session.py）；checkpoint 与 show 的两种列法在 tools.py。体质零行：线读运行流水的 turn 行（端点代理不动），接续不换
-租约、不释放、不加事件种类；笔记与接续包走求解席位已有的 register_artifact。
+- **手上的工作对象**（@4）：每条命令连过的目标本来就在执行留档的出处里。`focus_of` 把它们归成“这一次调用时手上
+  是哪一个对象”，活动清单据此说清楚一段命令各落在哪，不靠模型给事项起的名字。
+
+这里只放纯函数：参数、三条线、笔记的栏目与核对、归拢、活动清单、工作对象、投影、登记的接续包。什么时候换窗口在
+会话运行器（session.py）；checkpoint、show 的两种列法、到线之后拦下工具调用在 tools.py。体质零行：线读运行流水的
+turn 行（端点代理不动），接续不换租约、不释放、不加事件种类；笔记与接续包走求解席位已有的 register_artifact。
 """
 
 from __future__ import annotations
 
 import json
 import os
-from collections.abc import Callable, Mapping, Sequence
+import re
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Any
 
@@ -31,10 +37,18 @@ NOTE_MEDIA = "application/vnd.paoding.carry-note+json"
 ADMISSIBLE = ("exec", "input", "knowledge")
 ADDS = ("confirmed", "ruled_out", "constraints")  # 累加的栏：一笔只写新增的
 LATEST = ("in_flight", "next", "open")  # 取最新的栏：给了就整栏覆盖（空列表即清掉），没给就保留
+# 模型常写错的栏名 → 正名（r9 里两次把在途的事写成 in_progress，整笔被退）。只认这里列的；别的多出来的栏照旧退回
+ALIASES = {"in_progress": "in_flight"}
 COLUMNS = (*ADDS, *LATEST)
 STATES = ("doing", "done", "dropped")
 STATE_WORD = {"doing": "在做", "done": "做完", "dropped": "放下"}
 KINDS = ("topic", "soft", "hard", "start")  # 换窗的来由：切题、软线后记了一笔、硬线、新起的会话接上
+SWITCHING = "window_switch"  # 到线之后、或定了要换窗之后，工具端拦下一次调用时返回里的 code（那次调用没有执行）
+NOT_RUN = "这次调用没有执行。"  # 到硬线、拦下调用请模型先记一笔时，这句放在参数 ask 那句话前面
+# 拦着等换窗的那次调用回的话；参数 held 没写时（@4 之前的清单）用它
+HELD = (
+    "系统正在换窗口，这次调用没有执行。直接结束这一轮；新窗口带着进度账与工作区接着做，还要做这一步就在那里重新调用。"
+)
 ITEM_MAX = 48  # 事项短名至多这么多字
 TEXT_MAX = 1000  # 一条至多这么多字（与交付的单条上限同一个数）
 LIST_MAX = 32  # 一栏至多这么多条
@@ -46,6 +60,12 @@ LINE_CHARS = 240  # ⑧ 里一条笔记至多这么多字（全文在进度账�
 OVERVIEW_MAX = 48  # 事项一览至多列这么多项
 LEDGER_LISTS = ("activity", "notes")  # show 的两种列法：操作清单与进度账（开着才有，焚决 24 第 5.5 节）
 LEDGER_ROWS = 60  # show list=activity 一次至多给这么多行
+UNRUN_MAX = 3  # 换窗前拦下没执行的调用，新窗口里至多列这么多次（最近的）
+FOCUS_TOP = 4  # 一段命令按工作对象分，至多点名这么多个，其余并成一项
+# 随工具返回对模型说的几种话，运行流水的 tool 行记下是哪一种（只记枚举值）：软线提醒、换了工作对象的提醒、
+# 到硬线拦下调用请它先记一笔、拦着等换窗
+TOLD = ("soft", "moved", "ask", "held")
+SPANNED = "不是同一件事的分开记：一件一个事项名，各记各的事实与下一步。"
 
 
 def params_of(gf: View) -> dict[str, Any] | None:
@@ -82,9 +102,12 @@ def lines(window: int, compact_at: int, p: Mapping[str, Any]) -> dict[str, int]:
     return {"floor": min(int(p["floor_tokens"]), soft), "soft": soft, "hard": hard}
 
 
-def on_note(size: int, state: str | None, ln: Mapping[str, int]) -> str | None:
+def on_note(size: int, state: str | None, ln: Mapping[str, int], since: int | None = None, gap: int = 0) -> str | None:
     """收到一笔笔记时要不要换窗：事项记成做完或放下、上下文不低于地板 → 切题（topic）；上下文不低于软线 →
-    soft；否则不换（窗口还小、缓存还热，换了不值）。"""
+    soft；否则不换（窗口还小、缓存还热，换了不值）。since：这个窗口是换出来的时候，它开起之后调过几次工具
+    （头一个窗口是 None）；不到 gap 次不换——刚换过的窗口再换一次什么也买不到，开局本身偏大时还会原地打转。"""
+    if since is not None and since < gap:
+        return None
     if state in ("done", "dropped") and size >= ln["floor"]:
         return "topic"
     return "soft" if size >= ln["soft"] else None
@@ -122,6 +145,10 @@ def _texts(v: Any, col: str) -> list[str]:
 def parse(args: Mapping[str, Any]) -> dict[str, Any]:
     """checkpoint 的入参 → 一笔笔记（还没核）。只留写了的栏：累加的栏空着等于没写；取最新的栏写了空列表是清掉。
     item 不写即沿用上一笔的事项（归拢时定）。除了 item 至少要写一样。"""
+    twice = sorted(a for a, c in ALIASES.items() if a in args and c in args)
+    if twice:
+        raise Bad(f"{twice[0]} 与 {ALIASES[twice[0]]} 是同一栏，只写 {ALIASES[twice[0]]}")
+    args = {ALIASES.get(k, k): v for k, v in args.items()}
     extra = set(args) - {"item", "state", *COLUMNS}
     if extra:
         raise Bad(f"checkpoint 只收 item、state 与 {list(COLUMNS)}，多了 {sorted(extra)}")
@@ -301,6 +328,7 @@ def activity(
             ex = a.get("exec") or {}
             first = next((ln for ln in str(ex.get("command") or "").splitlines() if ln.strip()), "")
             took = int(ex.get("ended_at") or 0) - int(ex.get("started_at") or 0)
+            net = sorted({str(t)[4:] for t in ex.get("touched") or [] if str(t).startswith("net:")})
             rows.append(
                 {
                     "id": aid,
@@ -311,6 +339,7 @@ def activity(
                     "s": max(0, took) // 1000,
                     **({"bg": True} if "background" in str(ex.get("tool") or "") else {}),
                     **({"cut": True} if ex.get("truncated") else {}),
+                    **({"net": net} if net else {}),  # 这条命令运行期间出口放行过的目标（地址:端口）
                 }
             )
         elif a.get("media_type") == NOTE_MEDIA:
@@ -323,7 +352,9 @@ def segments(
     rows: Sequence[Mapping[str, Any]], notes: Sequence[Mapping[str, Any]]
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """一笔笔记收束它之前的那一段：两笔笔记之间的命令归后一笔的事项。返回（收束了的各段，最后一笔之后还没记的
-    命令）。段：{item, state（那一笔记下时这个事项的状态）, note, calls, first, last}；一条命令都没有的段不列。"""
+    命令）。段：{item, state（那一笔记下时这个事项的状态）, note, calls, first, last}；一条命令都没有的段不列。
+    命令行带着工作对象时（with_focus），段里多一栏 foci：这一段的命令各落在哪个对象上、几次（事项名是模型起的，
+    这一栏是系统从出处算的，两样对不上时以这一栏为准）。"""
     item_of: dict[str, tuple[str, str]] = {}
     cur = ""
     states: dict[str, str] = {}
@@ -348,6 +379,7 @@ def segments(
                         "calls": len(run),
                         "first": run[0]["id"],
                         "last": run[-1]["id"],
+                        **({"foci": f} if (f := foci(run)) else {}),
                     }
                 )
             run = []
@@ -359,6 +391,180 @@ def row_line(i: int, r: Mapping[str, Any]) -> str:
     end = f"退出 {r['exit']}" if r.get("exit") is not None else "没退出"
     marks = ("（后台）" if r.get("bg") else "") + ("（输出截断）" if r.get("cut") else "")
     return f"{i:>4}  {r['id']:<9} {end:<7} {_kb(r['size']):>7} {r['s']:>5}s  {r['cmd']}{marks}"
+
+
+# ---------------------------------------------------------------- 手上的工作对象：从出处算，不靠事项名
+
+
+def _span(pattern: str) -> tuple[str, int, int] | None:
+    """规则的地址 → (主机小写, 低端口, 高端口)。三种形状：主机:端口、主机:低-高、主机:*。认不得的 None。"""
+    host, sep, port = pattern.rpartition(":")
+    if not sep or not host:
+        return None
+    if port == "*":
+        return host.lower(), 1, 65535
+    lo, dash, hi = port.partition("-")
+    if lo.isdigit() and (hi.isdigit() if dash else not hi):
+        return host.lower(), int(lo), int(hi) if dash else int(lo)
+    return None
+
+
+def runtime_targets(
+    scope: Iterable[Mapping[str, Any]], requests: Iterable[Mapping[str, Any]], pid: str
+) -> list[tuple[str, int, int]]:
+    """运行中申请来的目标：范围里批下来的规则（带 granted）与这道题上提过的申请（批了的、拒了的、还在等的都算）。
+    开题时就给的目标不算：那是每件事都要走的（中继之类），分不出手上是哪一件。按 (主机, 低, 高) 排好。"""
+    pats = [str(r.get("pattern")) for r in scope if r.get("resource") == "net" and r.get("granted")]
+    for q in requests:
+        if q.get("problem_id") == pid:
+            pats += [str(r.get("pattern")) for r in q.get("rules") or [] if r.get("resource") == "net"]
+            pats += [str(x) for x in q.get("patterns") or []]
+    return sorted({sp for x in pats if (sp := _span(x)) is not None})
+
+
+def _runtime(target: str, spans: Sequence[tuple[str, int, int]]) -> bool:
+    """这个目标是不是运行中申请来的：主机按通配匹配（批的时候可以放宽成 *.域名），端口落在规则的范围里。"""
+    one = _span(target)
+    return one is not None and any(fnmatchcase(one[0], h) and lo <= one[1] and one[2] <= hi for h, lo, hi in spans)
+
+
+def focus_name(target: str, p: Mapping[str, Any]) -> str:
+    """目标归一成工作对象的名字：主机名去掉参数 focus_strip 给的那一段（缺省是末尾的实例后缀，同一件事换了实例
+    还是同一个对象），端口留着（同一台主机上不同端口可以是不同的事）。"""
+    host, _, port = target.rpartition(":")
+    host = host.lower()
+    strip = str(p.get("focus_strip") or "")
+    return f"{(re.sub(strip, '', host) or host) if strip else host}:{port}"
+
+
+def focus_of(calls: Sequence[Any], signals: Iterable[tuple[int, str]], p: Mapping[str, Any]) -> list[str | None]:
+    """每一次调用时手上是哪一个工作对象。calls：按账序的调用（只用它的个数与次序）；signals：对好位的
+    （调用序号，原始目标），来源不管（这里喂的是执行留档出处里放行过的目标与扩权申请；编排那条线可以喂运行流水的
+    出站行，同一个口径）。一次调用的对象是到它为止最近一个信号归一之后的名字；没有信号的调用沿用上一次的；
+    开头还没有信号的是 None。同一次调用上有几个信号时取排在最后的。毛边：换了一件事、还没连新目标之前的几次调用
+    仍算在上一个对象头上。"""
+    at: dict[int, str] = {}
+    for i, target in signals:
+        if 0 <= i < len(calls):
+            at[i] = focus_name(target, p)
+    out: list[str | None] = []
+    cur: str | None = None
+    for i in range(len(calls)):
+        cur = at.get(i, cur)
+        out.append(cur)
+    return out
+
+
+def with_focus(
+    rows: Sequence[Mapping[str, Any]],
+    spans: Sequence[tuple[str, int, int]],
+    p: Mapping[str, Any],
+    requests: Iterable[Mapping[str, Any]] = (),
+    pid: str = "",
+) -> list[dict[str, Any]]:
+    """给活动清单的每条命令标上手上的工作对象（focus）。信号两样，都在账里：这条命令连过的、属于运行中申请来的
+    目标（spans，见 runtime_targets）；这道题上的扩权申请（落在它之后的第一条命令上，被拒的也算：申请了就说明
+    手上是它）。没有任何信号时原样返回，下游就和没有这一层一样。"""
+    execs = [r for r in rows if r["kind"] == "exec"]
+    signals: list[tuple[int, str]] = []
+    for q in sorted(requests, key=lambda q: int(q.get("seq") or 0)):
+        if q.get("problem_id") != pid:
+            continue
+        i = sum(1 for r in execs if seq(r["id"]) < int(q.get("seq") or 0))
+        signals += [(i, str(r.get("pattern"))) for r in q.get("rules") or [] if r.get("resource") == "net"]
+    for i, r in enumerate(execs):  # 连过的排在申请之后：同一条命令上两样都有时，以真连过的为准
+        signals += [(i, t) for t in r.get("net") or [] if _runtime(t, spans)]
+    signals.sort(key=lambda x: x[0])  # 稳定排序：同一次调用上的先后不变
+    if not signals:
+        return [dict(r) for r in rows]
+    named = iter(focus_of(execs, signals, p))
+    out = []
+    for r in rows:
+        f = next(named) if r["kind"] == "exec" else None
+        out.append({**r, "focus": f} if f is not None else dict(r))
+    return out
+
+
+def ledger_rows(
+    state: Mapping[str, Any], pid: str, mask: Callable[[str], str], p: Mapping[str, Any]
+) -> list[dict[str, Any]]:
+    """这道题的活动清单连同每条命令的工作对象，全从账的状态里取（留档的出处、范围里批下来的规则、扩权申请）。"""
+    reqs = list((state.get("scope_requests") or {}).values())
+    spans = runtime_targets(state["problems"][pid]["scope"], reqs, pid)
+    return with_focus(activity(state["artifacts"], pid, mask), spans, p, reqs, pid)
+
+
+def foci(run: Sequence[Mapping[str, Any]]) -> list[list[Any]]:
+    """一段命令各落在哪个工作对象上：[[对象, 次数], …]，次数多的在前，同次数按名字；没标对象的那些并成
+    [None, 次数] 排在最后。一条都没标（没有信号）时返回空表。"""
+    count: dict[str, int] = {}
+    for r in run:
+        if r.get("focus") is not None:
+            count[str(r["focus"])] = count.get(str(r["focus"]), 0) + 1
+    if not count:
+        return []
+    out: list[list[Any]] = [[k, n] for k, n in sorted(count.items(), key=lambda kv: (-kv[1], kv[0]))]
+    rest = len(run) - sum(count.values())
+    return out + ([[None, rest]] if rest else [])
+
+
+def foci_words(f: Sequence[Sequence[Any]]) -> str:
+    """foci 的一句话：“连 a:1 的 24 次、连 b:2 的 2 次、没连外面的 3 次”。点名至多 FOCUS_TOP 个，其余并成一项。"""
+    named = [(k, n) for k, n in f if k is not None]
+    parts = [f"连 {k} 的 {n} 次" for k, n in named[:FOCUS_TOP]]
+    more = sum(n for _, n in named[FOCUS_TOP:])
+    if more:
+        parts.append(f"连别的目标的 {more} 次")
+    parts += [f"没连这些目标的 {n} 次" for k, n in f if k is None]
+    return "、".join(parts)
+
+
+def unnoted(rows: Sequence[Mapping[str, Any]], notes: Sequence[Mapping[str, Any]]) -> str:
+    """最后一笔笔记之后还没记的命令落在哪：到线请模型记一笔时附在那句话后面（它记的常常只是刚做完的那一件，
+    另一件做了很久的一个字没记）。没有信号、或没有没记的命令时是空串。"""
+    _, tail = segments(rows, notes)
+    f = foci(tail)
+    return f"上一笔笔记之后的 {len(tail)} 次命令里，{foci_words(f)}。" if f else ""
+
+
+def moved(
+    rows: Sequence[Mapping[str, Any]], notes: Sequence[Mapping[str, Any]], p: Mapping[str, Any]
+) -> tuple[str, str, int] | None:
+    """刚跑完的这条命令是不是换了工作对象：最后一笔笔记之后的命令里，最后一条的对象与它前一条的不同，而前一个
+    对象上紧挨着连做了至少 focus_calls 次、一笔没记。返回（原来的对象，现在的对象，原来那个对象上没记的次数）；
+    不是即 None。只在换的那一条命令上成立（再下一条命令的前一条已经是新对象），所以同一次换手只说一次，不用
+    另记“说过没有”；来回各碰一下的不算（连做的次数不够）。focus_calls 为 0 即不用这一层。
+    r9：模型换题时多半不记，上一件的收获要等到线才补（常常补的还是另一件），切题换窗也就很少发生。"""
+    k = int(p.get("focus_calls") or 0)
+    _, tail = segments(rows, notes)
+    if k <= 0 or len(tail) < 2:
+        return None
+    a, b = tail[-2].get("focus"), tail[-1].get("focus")
+    if a is None or b is None or a == b:
+        return None
+    n = 0
+    for r in reversed(tail[:-1]):
+        if r.get("focus") != a:
+            break
+        n += 1
+    return (str(a), str(b), n) if n >= k else None
+
+
+def moved_words(m: tuple[str, str, int], p: Mapping[str, Any]) -> str:
+    """换了工作对象时随工具返回带的那句话：参数 moved 里的 {a}、{b}、{n} 换成原来的对象、现在的对象、没记的次数。"""
+    return str(p.get("moved") or "").replace("{a}", m[0]).replace("{b}", m[1]).replace("{n}", str(m[2]))
+
+
+def spanned(rows: Sequence[Mapping[str, Any]], notes: Sequence[Mapping[str, Any]], p: Mapping[str, Any]) -> str:
+    """正要记的这一笔收束的那一段（上一笔笔记之后的命令）是不是跨了不止一件事：至少两个工作对象上各做了
+    focus_calls 次以上。是就给一句话，随这一笔的返回带；不是即空串。事项名是模型起的，系统判不了这一笔该记在
+    哪个事项下，只把这一段落在哪说出来，请它分开记（r9：一个事项里接连记了几道题的事）。notes 是这一笔之前的。"""
+    k = int(p.get("focus_calls") or 0)
+    _, tail = segments(rows, notes)
+    f = foci(tail)
+    if k <= 0 or sum(1 for name, n in f if name is not None and n >= k) < 2:
+        return ""
+    return f"这一笔之前的 {len(tail)} 次命令里，{foci_words(f)}。{SPANNED}"
 
 
 # ---------------------------------------------------------------- 现状里原样取的几样
@@ -432,13 +638,32 @@ def _result_text(content: Any, drop: Sequence[str] = ()) -> str:
     return text
 
 
+def _code(content: Any) -> str | None:
+    """工具结果是一个 JSON 对象时它的 code（出错的返回才有）。"""
+    text = _result_text(content)
+    if not text.startswith("{"):
+        return None
+    try:
+        doc = json.loads(text)
+    except ValueError:
+        return None
+    return str(doc["code"]) if isinstance(doc, dict) and doc.get("code") is not None else None
+
+
 def pairs(
-    events: Sequence[Mapping[str, Any]], n: int, chars: int, skip: str = "", drop: Sequence[str] = ()
+    events: Sequence[Mapping[str, Any]],
+    n: int,
+    chars: int,
+    skip: str = "",
+    drop: Sequence[str] = (),
+    skip_code: str = "",
 ) -> list[dict[str, Any]]:
     """CLI 事件流里最近 n 对完整的工具调用与结果（按结果到达的次序）。只有调用、没等到结果的不算：不把一次调用和
     它的结果切开。入参与结果各截到 chars 字，超了留头尾各一半；全文在留档里（exec 的回显本来就有编号）。
     skip：名字以它结尾的工具不算（记笔记的那几次调用：内容已经在进度账里，不占位置）。
-    drop：结果是一个 JSON 对象时去掉这几个键（随工具返回带的、只对上一窗有意义的话，例如软线那一句）。"""
+    drop：结果是一个 JSON 对象时去掉这几个键（随工具返回带的、只对上一窗有意义的话，例如软线那一句）。
+    skip_code：结果是一个带这个 code 的 JSON 对象的不算（换窗前拦下没执行的调用：另有一栏列它们，结果只是一句
+    “没有执行”，不占原文的位置）。"""
     if n <= 0:
         return []
     uses: dict[str, dict[str, Any]] = {}
@@ -455,6 +680,8 @@ def pairs(
             elif e.get("type") == "user" and c.get("type") == "tool_result" and str(c.get("tool_use_id")) in uses:
                 u = uses.pop(str(c.get("tool_use_id")))
                 if skip and u["tool"].endswith(skip):
+                    continue
+                if skip_code and _code(c.get("content")) == skip_code:
                     continue
                 done.append(
                     {
@@ -592,6 +819,7 @@ ORDER = (
     "head",
     "items",
     "constraints",
+    "left",
     "confirmed",
     "ruled_out",
     "next",
@@ -599,6 +827,7 @@ ORDER = (
     "open",
     "unverified",
     "activity",
+    "unrun",
     "pairs",
     "jobs",
     "closed",
@@ -618,13 +847,16 @@ def project(
     workspace: Mapping[str, Any],
     recent: Sequence[Mapping[str, Any]],
     p: Mapping[str, Any],
+    unrun: Sequence[Mapping[str, Any]] = (),
 ) -> tuple[dict[str, Any], str]:
-    """新窗口的“⑧ 接续”：对账的一次确定性投影。入参只有账（笔记链、活动清单）与三样现状（后台任务、工作区目录、
-    上一窗最后几对调用）；不调模型，同样的入参逐字节同样的结果。返回（给机器看的摘要，给模型看的那一节）。
+    """新窗口的“⑧ 接续”：对账的一次确定性投影。入参只有账（笔记链、活动清单）与几样现状（后台任务、工作区目录、
+    上一窗最后几对调用、换窗前拦下没执行的调用）；不调模型，同样的入参逐字节同样的结果。返回（给机器看的摘要，
+    给模型看的那一节）。
 
     装的次序即保留的优先次序（落地预算 landing_chars 从上往下用）：事项一览（整栏，不靠后面让）；运行中才知道的
-    约束；当前事项的笔记；还没记的这一段操作的尾部；上一窗最后几对调用的原文（只在续做同一件事时带，切题不带）；
-    后台任务；收束了的各段；别的事项记下的事实；工作区目录。装不下的各留一句与读回的办法。"""
+    约束；当前事项的笔记（没有当前事项时：最后一笔里留下的下一步、在途的事、疑问）；还没记的这一段操作的尾部；
+    换窗前拦下没执行的调用；上一窗最后几对调用的原文（只在续做同一件事时带，切题不带）；后台任务；收束了的各段；
+    别的事项记下的事实；工作区目录。装不下的各留一句与读回的办法。"""
     f = fold(notes)
     closed, tail = segments(rows, notes)
     items, cur = f["items"], f["current"]
@@ -666,6 +898,17 @@ def project(
         NOTES_MORE,
     )
     it = next((x for x in items if x["item"] == cur), None) if cur is not None else None
+    left = 0
+    if cur is None and notes:
+        # 最后一笔把它的事项收束了，没有当前事项。那一笔里若还写了下一步、在途的事、疑问，是它留给之后的话：
+        # 挂在已经收束的事项上进不了“当前事项”那几栏，在这里照样带（r9：到线时记的是刚做完的那一件，下一步写在里面）
+        last = notes[-1]
+        said = [
+            f"- {word}：{_one(t, LINE_CHARS)}"
+            for key, word in (("next", "下一步"), ("in_flight", "在途的事"), ("open", "没解决的疑问"))
+            for t in last.get(key) or []
+        ]
+        left = pk.rows("left", "## 上一笔笔记留下的（它的事项已经收束，这几条是写给之后的）", said, NOTES_MORE)
     facts = 0
     if it is not None:
         name = _name(it["item"])
@@ -692,12 +935,25 @@ def project(
     execs = sum(1 for r in rows if r["kind"] == "exec")
     cut = max(0, int(p["activity_tail"]))
     listed = [row_line(execs - len(tail) + i + 1, r) for i, r in enumerate(tail)]
+    where_tail = foci(tail)
     acts = pk.rows(
         "activity",
-        f"## 最近的操作（上一笔笔记之后的 {len(tail)} 次命令：序号、编号、结束、输出大小、用时、命令首行）",
+        f"## 最近的操作（上一笔笔记之后的 {len(tail)} 次命令：序号、编号、结束、输出大小、用时、命令首行）"
+        + (f"\n（这一段里，{foci_words(where_tail)}）" if where_tail else ""),
         listed[len(listed) - min(cut, len(listed)) :],
         "（更早的 {n} 次没列：show list=activity）",
         hidden=max(0, len(listed) - cut),
+    )
+    held = [
+        f"- {x['tool']}：{_clip(json.dumps(x.get('input'), ensure_ascii=False, sort_keys=True), int(p['pair_chars']))}"
+        for x in list(unrun)[-UNRUN_MAX:]
+    ]
+    pk.rows(
+        "unrun",
+        "## 换窗前没有执行的调用（系统在换窗前拦下的；还要做就重新调用）",
+        held,
+        "（更早的 {n} 次没列）",
+        hidden=max(0, len(unrun) - UNRUN_MAX),
     )
     shown_pairs = 0
     if cont:
@@ -719,7 +975,7 @@ def project(
         "## 更早的各段（每段由一笔笔记收束）",
         [
             f"- {_name(c['item'])}（{STATE_WORD[c['state']]}）：{c['calls']} 次命令，"
-            f"{c['first']} 到 {c['last']}，笔记 {c['note']}"
+            f"{c['first']} 到 {c['last']}，笔记 {c['note']}" + (f"；{foci_words(c['foci'])}" if c.get("foci") else "")
             for c in closed
         ],
         "（更早的 {n} 段没列：show list=activity）",
@@ -753,9 +1009,12 @@ def project(
         "items": [{"item": x["item"], "state": x["state"], "notes": len(x["notes"])} for x in items],
         "notes": len(notes),
         "calls": execs,
-        "shown": {"facts": facts, "activity": acts, "pairs": shown_pairs},
+        "shown": {"facts": facts, "activity": acts, "pairs": shown_pairs, **({"left": left} if left else {})},
         "omitted": dict(sorted(pk.omitted.items())),
         "chars": len(text),
+        # 下面两样没有就不写（没有信号、没有拦下的调用时，这一份与以前逐字节相同）
+        **({"focus": where_tail} if where_tail else {}),
+        **({"unrun": len(unrun)} if unrun else {}),
     }
     return carried, text
 

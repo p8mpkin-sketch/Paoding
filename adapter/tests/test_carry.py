@@ -1,11 +1,11 @@
-"""接续：账即记忆（焚决 24；炼档 004 的 h4.carry@2，缺省关）。
+"""接续：账即记忆（焚决 24；炼档 004 的 h4.carry@4，缺省关。@4 是 r9 之后改的一版）。
 
-前半是纯函数：三条线、一笔笔记的栏目与核对、按事项归拢、活动清单（账的投影）、确定性投影与落地预算、
-工具面只在开着时多 checkpoint 与 show 的两种列法。
+前半是纯函数：三条线、一笔笔记的栏目与核对、按事项归拢、活动清单（账的投影）、手上的工作对象（从出处算）、
+确定性投影与落地预算、工具面只在开着时多 checkpoint 与 show 的两种列法。
 后半走真的代理、真的工具端点、真的图服务与假 CLI（test_continuous_session 那一套）：功法换上炼档 004 的火组
-（H3 用火组成员 h3.base@6，取自炼档原文；H4 多 h4.carry@2，取自火清单，打开），上游的用量改大让运行流水的 turn 行
-越过各条线，看会话运行器实际做的：笔记当场核、登记成链；事项收尾、软线、硬线各自怎么换窗；新窗口的内容是对账的
-投影，整体登记为接续包；新起的会话开局拿到同一份。
+（H3 用火组成员 h3.base@6，取自炼档原文；H4 多 h4.carry@4，取自火清单，打开），上游的用量改大让运行流水的 turn 行
+越过各条线，看会话运行器实际做的：笔记当场核、登记成链；事项收尾、软线、硬线各自怎么换窗（到线之后在工具端
+拦下调用，不打断在途的模型请求）；新窗口的内容是对账的投影，整体登记为接续包；新起的会话开局拿到同一份。
 
 炼档 004 预登记了七条读数的出处，名字不改：
 - test_the_projection_is_a_pure_function_of_the_ledger（确定性投影，不调模型）
@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -41,6 +42,7 @@ DOSSIER = ROOT / "docs" / "design" / "fenjue" / "dossiers" / "004-ledger-memory.
 CHECKPOINT = "mcp__paoding__checkpoint"
 SHOW = "mcp__paoding__show"
 COMPACT_ENV = "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"
+R9_ARM = "d9a226cc72d710639b0f2c2681445af53bf1db6543f404bbc150370d82ba126a"  # 上一版打开的那条臂（存档只增不改）
 
 
 def use(n: int) -> dict:
@@ -65,7 +67,7 @@ def member() -> dict:
 
 
 class CarryView:
-    """此刻的功法换上炼档 004 的火组：H3 的 h3.base 用火组成员 @6，H4 多 h4.carry@2（缺省打开；参数可改）。
+    """此刻的功法换上炼档 004 的火组：H3 的 h3.base 用火组成员 @6，H4 多 h4.carry@4（缺省打开；参数可改）。
     别的都交给此刻的功法。h3=False：H3 用此刻功法里那一版（没有 carry_tool）。"""
 
     def __init__(self, base, h3=True, **over):
@@ -93,7 +95,7 @@ P = {**fire("h4.carry")["params"], "on": True}
 def test_the_fire_is_off_in_the_current_gongfa():
     """缺省关：此刻的功法里没有 h4.carry（清单在，没装），火清单里 on 也是假。炼档里登记的清单就是包里那一份。"""
     assert cy.params_of(current()) is None
-    assert fire("h4.carry")["params"]["on"] is False and fire("h4.carry")["ver"] == 2
+    assert fire("h4.carry")["params"]["on"] is False and fire("h4.carry")["ver"] == 4
     assert cy.params_of(CarryView(current())) == P
     assert cy.params_of(CarryView(current(), on=False)) is None
     assert json.loads(DOSSIER.read_text(encoding="utf-8"))["fire"] == fire("h4.carry")
@@ -101,8 +103,9 @@ def test_the_fire_is_off_in_the_current_gongfa():
 
 def test_the_arm_that_turns_it_on_is_archived_and_differs_only_by_this_piece():
     """打开这一件的那条臂是存档里的一版功法（实战经环境变量指到它，仓库缺省不动）：与它的底版只差两处——
-    H3 的 h3.base@3 换成炼档 004 登记的火组成员 @6，H4 多 h4.carry@3；@3 与包里的 @2 只差版本号与 on。
-    测试里的替身 CarryView 给出的参数与这条臂给出的是同一份。"""
+    H3 的 h3.base@3 换成炼档 004 登记的火组成员 @6，H4 多 h4.carry@5；@5 与包里的 @4 只差版本号与 on。
+    测试里的替身 CarryView 给出的参数与这条臂给出的是同一份。上一场实战用的那条臂（@2 置开的 @3）留在存档里，
+    在跑的题按开题时记下的摘要照样取得到。"""
     arm, base = at(CARRY_ARM), at(CARRY_ARM_BASE)
     assert arm is not None and base is not None
     was, now = base.g["fires"], arm.g["fires"]
@@ -110,10 +113,17 @@ def test_the_arm_that_turns_it_on_is_archived_and_differs_only_by_this_piece():
     assert was.keys() == now.keys()
     assert {s: (was[s], now[s]) for s in was if was[s] != now[s]} == {
         "H3": (["h3.base@3", "h3.kb@1"], ["h3.base@6", "h3.kb@1"]),
-        "H4": (["h4.views-notes@1"], ["h4.views-notes@1", "h4.carry@3"]),
+        "H4": (["h4.views-notes@1"], ["h4.views-notes@1", "h4.carry@5"]),
     }
-    on, off = fire_at("h4.carry@3"), fire("h4.carry")
-    assert {**on, "ver": 2, "params": {**on["params"], "on": False}} == off and on["params"]["on"] is True
+    on, off = fire_at("h4.carry@5"), fire("h4.carry")
+    assert {**on, "ver": 4, "params": {**on["params"], "on": False}} == off and on["params"]["on"] is True
+    was_on, was_off = fire_at("h4.carry@3"), fire_at("h4.carry@2")  # 上一版：清单与那条臂都还在存档里
+    assert {**was_on, "ver": 2, "params": {**was_on["params"], "on": False}} == was_off
+    old = at(R9_ARM)
+    assert old is not None and old.g["fires"]["H4"] == ["h4.views-notes@1", "h4.carry@3"]
+    new = {"nudge_every", "focus_strip", "focus_calls", "moved", "held"}
+    assert set(off["params"]) - set(was_off["params"]) == new
+    assert {k for k in was_off["params"] if was_off["params"][k] != off["params"][k]} == {"ask"}
     (m,) = json.loads(DOSSIER.read_text(encoding="utf-8"))["group"]
     assert fire_at("h3.base@6") == m["fire"]
     assert cy.params_of(arm) == P == cy.params_of(CarryView(current()))
@@ -145,6 +155,13 @@ def test_a_note_switches_the_window_when_it_closes_an_item_or_comes_past_the_sof
     assert cy.on_note(30_000, "doing", ln) is None and cy.on_note(30_000, None, ln) is None
     assert cy.on_note(64_000, None, ln) == "soft" and cy.on_note(70_000, "doing", ln) == "soft"
     assert cy.on_note(70_000, "done", ln) == "topic"  # 两样都中：算切题（新窗口不带上一窗的原文）
+    # 换出来的窗口：开起之后没调够 min_gap_calls 次工具，哪一种笔记都不换（刚换过再换什么也买不到）
+    gap = P["min_gap_calls"]
+    assert cy.on_note(70_000, "doing", ln, since=gap - 1, gap=gap) is None
+    assert cy.on_note(70_000, "done", ln, since=0, gap=gap) is None
+    assert cy.on_note(70_000, "doing", ln, since=gap, gap=gap) == "soft"
+    assert cy.on_note(30_000, "done", ln, since=gap, gap=gap) == "topic"
+    assert cy.on_note(70_000, "doing", ln, since=None, gap=gap) == "soft"  # 头一个窗口不受这一条管
 
 
 def test_the_cli_compact_line_sits_above_the_hard_line():
@@ -179,10 +196,18 @@ def test_a_note_keeps_only_what_was_written_and_rejects_other_shapes():
     }
     assert cy.parse({"state": "dropped"}) == {"state": "dropped"}  # 只记放下也是一笔
     assert cy.parse({"constraints": ["每分钟至多交一次"]}) == {"constraints": ["每分钟至多交一次"]}
+    # 常写错的栏名认成正名（实战里把在途的事写成 in_progress，整笔被退过）；只认登记了的这一个
+    assert cy.ALIASES == {"in_progress": "in_flight"}
+    assert cy.parse({"item": "登录", "in_progress": ["后台爆破 j_1"]}) == {
+        "item": "登录",
+        "in_flight": ["后台爆破 j_1"],
+    }
     for bad in (
         {},
         {"item": "只有名字"},  # 至少写一样
         {"notes": "随手写的"},  # 栏目之外
+        {"in_progress": ["甲"], "in_flight": ["乙"]},  # 别名与正名同时写：不猜哪一个算数
+        {"todo": ["别的没登记的名字照旧退回"]},
         {"item": "", "state": "done"},
         {"item": "x" * (cy.ITEM_MAX + 1), "state": "done"},
         {"state": "finished"},
@@ -383,6 +408,185 @@ def test_the_two_listings_read_back_what_a_projection_leaves_out():
     assert len(cy.listed("activity", [], many, rng=(1, 99))["rows"]) == cy.LEDGER_ROWS  # 一次至多这么多行
 
 
+# ---------------------------------------------------------------- 纯函数：手上的工作对象（从出处算，不靠事项名）
+
+RELAY = "relay.lab.test:443"  # 开题时就给的目标：每件事都走它，分不出手上是哪一件
+
+
+def _net(cmd, *targets):
+    a = _exec("p1", cmd)
+    a["exec"]["touched"] = [f"net:{t}" for t in targets]
+    return a
+
+
+def _ask(seq, pattern, status="granted", pid="p1", **more):
+    rules = [{"resource": "net", "pattern": pattern, "actions": ["connect"], "risk": "r1"}]
+    return {"id": f"r_{seq}", "problem_id": pid, "seq": seq, "status": status, "rules": rules, **more}
+
+
+REQUESTS = [
+    _ask(2, "alpha-1a2b:8000-8100"),
+    _ask(20, "beta-0a1b:8080", status="denied"),  # 被拒的也算：申请了就说明手上是它
+    _ask(25, "gamma-7c7c:1", pid="p2"),  # 别题的
+    _ask(30, "alpha-9f8e7d:8000", patterns=["alpha-*:*"]),  # 人批的时候放宽过
+    _ask(40, "认不得的地址"),
+]
+SCOPE = [
+    {"resource": "net", "pattern": RELAY, "actions": ["connect"], "risk": "r1"},  # 开题时给的：没有 granted
+    {"resource": "net", "pattern": "alpha-1a2b:8000-8100", "granted": {"seq": 3, "by": "u", "request": "r_2"}},
+    {"resource": "fs", "pattern": "/data", "granted": {"seq": 3, "by": "u", "request": "r_2"}},  # 不是出站
+]
+FOCUS_LEDGER = {
+    "a_1": _net("curl relay", RELAY),  # 只连了开题时给的：没有信号
+    "a_4": _net("curl alpha", RELAY, "alpha-1a2b:8000"),
+    "a_5": _exec("p1", "python solve.py"),  # 没出站：沿用上一次的
+    "a_6": _note("p1"),
+    "a_21": _exec("p1", "python other.py"),  # 落在 r_20 之后的第一条命令：手上换成了它申请的那一个
+    "a_22": _net("curl relay again", RELAY),
+    "a_31": _net("curl alpha again", "alpha-9f8e7d:8000"),  # 同一件事换了实例：还是同一个对象
+    "a_32": _net("curl alpha other port", "alpha-9f8e7d:9000"),  # 放宽之后才连得上的端口：也是运行中申请来的
+}
+FOCUS_NOTES = [{"id": "a_6", "item": "甲", "next": ["接着看"]}]
+FOCI = ["alpha:8000", "alpha:8000", "beta:8080", "beta:8080", "alpha:8000", "alpha:9000"]  # a_4 起每条命令的
+
+
+def _focus_state():
+    return {
+        "artifacts": FOCUS_LEDGER,
+        "problems": {"p1": {"scope": SCOPE}},
+        "scope_requests": {r["id"]: r for r in REQUESTS},
+    }
+
+
+def test_a_target_is_named_after_what_it_is_not_which_instance_it_is():
+    assert cy.focus_name("alpha-1a2b:8000", P) == cy.focus_name("Alpha-9F8E7D:8000", P) == "alpha:8000"
+    assert cy.focus_name("alpha-1a2b:9000", P) == "alpha:9000"  # 端口留着：同一台主机上可以是不同的事
+    assert cy.focus_name(RELAY, P) == RELAY and cy.focus_name("alpha-v2:80", P) == "alpha-v2:80"
+    assert cy.focus_name("-1a2b:80", P) == "-1a2b:80"  # 去掉之后什么都不剩：不去
+    assert cy.focus_name("alpha-1a2b:8000", {**P, "focus_strip": ""}) == "alpha-1a2b:8000"  # 规则在火的参数里
+
+
+def test_the_focus_of_a_call_is_the_latest_signal_up_to_it():
+    """约定的口径（与编排那条线共用）：只吃对好位的（调用序号，原始目标），来源不管；没有信号的调用沿用上一次的。"""
+    signals = [(1, "alpha-1a2b:8000"), (3, "beta-0a1b:8080"), (4, "alpha-9f8e7d:8000"), (9, "x:1"), (-1, "y:2")]
+    assert cy.focus_of(range(6), signals, P) == [None, "alpha:8000", "alpha:8000", "beta:8080", *["alpha:8000"] * 2]
+    assert cy.focus_of(range(2), [(0, "a:1"), (0, "b:2")], P) == ["b:2", "b:2"]  # 同一次调用上几个信号：取排在最后的
+    assert cy.focus_of([], [(0, "a:1")], P) == [] and cy.focus_of(range(3), [], P) == [None] * 3
+
+
+def test_only_targets_asked_for_while_running_tell_what_is_in_hand():
+    spans = cy.runtime_targets(SCOPE, REQUESTS, "p1")
+    assert spans == [
+        ("alpha-*", 1, 65535),
+        ("alpha-1a2b", 8000, 8100),
+        ("alpha-9f8e7d", 8000, 8000),
+        ("beta-0a1b", 8080, 8080),
+    ]
+    assert cy.runtime_targets(SCOPE, [], "p1") == [("alpha-1a2b", 8000, 8100)]
+    assert cy.runtime_targets(SCOPE[:1], [], "p1") == []  # 只有开题时给的：没有一个算
+    rows = cy.activity(FOCUS_LEDGER, "p1")
+    assert rows[0]["net"] == [RELAY] and rows[1]["net"] == ["alpha-1a2b:8000", RELAY] and "net" not in rows[2]
+    got = cy.with_focus(rows, spans, P, REQUESTS, "p1")
+    assert [r.get("focus") for r in got if r["kind"] == "exec"] == [None, *FOCI]
+    assert [{k: v for k, v in r.items() if k != "focus"} for r in got] == rows  # 别的原样；笔记行不标
+    assert all("focus" not in r for r in got if r["kind"] == "note")
+    assert got == cy.ledger_rows(_focus_state(), "p1", lambda t: t, P)  # 会话运行器与工具端用的就是这一条
+    # 只有连过的、没有申请记录（例如申请早被清掉）：a_21、a_22 沿用上一个
+    only_net = cy.with_focus(rows, spans, P)
+    assert [r.get("focus") for r in only_net if r["kind"] == "exec"] == [None, *["alpha:8000"] * 5, "alpha:9000"]
+    # 没有任何信号：原样返回，下游与没有这一层一样
+    assert cy.with_focus(_rows(), [], P) == _rows()
+    assert cy.ledger_rows({"artifacts": LEDGER, "problems": {"p1": {"scope": SCOPE[:1]}}}, "p1", lambda t: t, P) == (
+        cy.activity(LEDGER, "p1")
+    )
+
+
+def test_a_stretch_of_commands_says_where_they_went():
+    rows = cy.ledger_rows(_focus_state(), "p1", lambda t: t, P)
+    closed, tail = cy.segments(rows, FOCUS_NOTES)
+    (seg,) = closed
+    assert seg == {"item": "甲", "state": "doing", "note": "a_6", "calls": 3, "first": "a_1", "last": "a_5"} | {
+        "foci": [["alpha:8000", 2], [None, 1]]
+    }
+    assert cy.foci(tail) == [["beta:8080", 2], ["alpha:8000", 1], ["alpha:9000", 1]]  # 次数多的在前，同次数按名字
+    assert cy.foci_words(seg["foci"]) == "连 alpha:8000 的 2 次、没连这些目标的 1 次"
+    assert cy.foci([r for r in _rows() if r["kind"] == "exec"]) == []  # 一条都没标
+    many = [[f"h{i}:1", 9 - i] for i in range(6)] + [[None, 2]]
+    assert cy.foci_words(many) == (
+        "连 h0:1 的 9 次、连 h1:1 的 8 次、连 h2:1 的 7 次、连 h3:1 的 6 次、连别的目标的 9 次、没连这些目标的 2 次"
+    )
+    # 请模型记一笔时附的那一句：上一笔之后还没记的命令落在哪。没有信号、或没有没记的命令：不说
+    said = "上一笔笔记之后的 4 次命令里，连 beta:8080 的 2 次、连 alpha:8000 的 1 次、连 alpha:9000 的 1 次。"
+    assert cy.unnoted(rows, FOCUS_NOTES) == said
+    assert cy.unnoted(_rows(), NOTES) == ""
+    assert cy.unnoted([*rows, {"id": "a_33", "kind": "note"}], [*FOCUS_NOTES, {"id": "a_33", "next": []}]) == ""
+    # 新窗口的开局里：还没记的这一段与收束了的各段都说落在哪；机器看的摘要里也有。没有信号时这几处都没有
+    carried, text = _project("soft", 1, FOCUS_NOTES, rows)
+    assert (
+        "## 最近的操作（上一笔笔记之后的 4 次命令：序号、编号、结束、输出大小、用时、命令首行）\n"
+        "（这一段里，连 beta:8080 的 2 次、连 alpha:8000 的 1 次、连 alpha:9000 的 1 次）\n"
+    ) in text
+    assert "- 甲（在做）：3 次命令，a_1 到 a_5，笔记 a_6；连 alpha:8000 的 2 次、没连这些目标的 1 次\n" in text
+    assert carried["focus"] == [["beta:8080", 2], ["alpha:8000", 1], ["alpha:9000", 1]]
+    plain, text = _project()
+    assert "focus" not in plain and "这一段里" not in text and "；连 " not in text
+
+
+def _at(i, focus=None):
+    return {"id": f"a_{i}", "kind": "exec", **({"focus": focus} if focus else {})}
+
+
+def _stretch(*foci, start=1):
+    """一串命令行，各带给定的工作对象；"|" 是一笔笔记（编号接着排）。返回（行，笔记）。"""
+    rows, notes = [], []
+    for i, f in enumerate(foci, start):
+        if f == "|":
+            rows.append({"id": f"a_{i}", "kind": "note"})
+            notes.append({"id": f"a_{i}", "item": "甲"})
+        else:
+            rows.append(_at(i, f))
+    return rows, notes
+
+
+def test_moving_to_another_target_with_the_last_one_unnoted_is_noticed_on_that_command_only():
+    """实战里的头号毛病：模型换题时多半不记，上一件的收获要等到线才补。系统从出处看得出手上换了对象：只在换的
+    那一条命令上成立一次，上一个对象上要紧挨着连做了 focus_calls 次以上、一笔没记；来回各碰一下的不算。"""
+    p = {**P, "focus_calls": 3}
+    a, b = "alpha:8000", "beta:8080"
+    assert cy.moved(*_stretch(a, a, a, b), p) == (a, b, 3)
+    assert cy.moved(*_stretch(None, a, a, a, a, b), p) == (a, b, 4)
+    assert cy.moved(*_stretch(a, a, b), p) is None  # 连做的次数不够
+    assert cy.moved(*_stretch(a, a, a, b, b), p) is None  # 已经不是换的那一条：同一次换手只说一次
+    assert cy.moved(*_stretch(a, a, a, a), p) is None and cy.moved(*_stretch(a), p) is None
+    assert cy.moved(*_stretch(None, None, None, b), p) is None  # 之前手上没有对象：谈不上换
+    assert cy.moved(*_stretch(b, a, a, a, b), p) == (a, b, 3)  # 只数紧挨着的那一串
+    assert cy.moved(*_stretch(a, a, a, b, a, b), p) is None  # 来回各碰一下：不算
+    # 笔记之前的不算：记过了的那一段已经有着落
+    assert cy.moved(*_stretch(a, a, a, "|", a, b), p) is None
+    assert cy.moved(*_stretch(a, a, "|", a, a, a, b), p) == (a, b, 3)
+    assert cy.moved(*_stretch(a, a, a, b), {**p, "focus_calls": 0}) is None  # 0：不用这一层
+    assert cy.moved(*_stretch(a, a, a, b), P) is None and P["focus_calls"] > 3  # 次数在火的参数里
+    said = cy.moved_words((a, b, 3), P)
+    assert said.startswith(f"手上换了工作对象：之前连的是 {a}，这次是 {b}。{a} 上的 3 次命令还没记进进度账")
+    assert "{" not in said and "checkpoint" in said
+
+
+def test_a_note_closing_a_stretch_on_two_targets_is_told_to_keep_them_apart():
+    """实战里一个事项名下接连记了几道题的事。事项名是模型起的，系统判不了这一笔该记在哪；它收束的那一段要是
+    在两个对象上各做了不少，随这一笔的返回照实说落在哪、请它分开记。"""
+    p = {**P, "focus_calls": 3}
+    a, b = "alpha:8000", "beta:8080"
+    rows, notes = _stretch(a, a, a, b, b, b, None)
+    assert cy.spanned(rows, notes, p) == (
+        f"这一笔之前的 7 次命令里，连 {a} 的 3 次、连 {b} 的 3 次、没连这些目标的 1 次。{cy.SPANNED}"
+    )
+    assert cy.spanned(*_stretch(a, a, a, b, b), p) == ""  # 另一个只碰了两下：就是刚换手，不啰嗦
+    assert cy.spanned(*_stretch(a, a, a, a, a, a), p) == "" and cy.spanned(*_stretch(None, None, None), p) == ""
+    assert cy.spanned(*_stretch(a, a, a, b, b, b, "|"), p) == ""  # 上一笔之后没有命令
+    assert cy.spanned(*_stretch(a, a, a, "|", b, b, b), p) == ""  # 两段各有一笔：没有跨
+    assert cy.spanned(rows, notes, {**p, "focus_calls": 0}) == ""
+
+
 def test_notes_are_read_back_from_the_ledger_in_ledger_order():
     blobs = {
         "h7": cy.note_bytes({"item": "登录", "next": ["读表单"]}, "l_2"),
@@ -442,11 +646,26 @@ def test_pairs_take_only_complete_call_and_result_pairs_and_clip_long_text():
     ]
     assert [x["result"] for x in cy.pairs(told, 2, 2000, drop=("context",))] == ['{"exit_code": 0}', "{坏的"]
     assert "context" in cy.pairs(told, 2, 2000)[0]["result"]
+    # 换窗前拦下没执行的调用不占原文的位置（新窗口里另有一栏列它们）；别的出错返回照带
+    held = [
+        _use("t1", "exec", {"cmd": "ls"}),
+        _res("t1", "a"),
+        _use("t2", "exec", {"cmd": "没执行的"}),
+        _res("t2", json.dumps({"ok": False, "code": cy.SWITCHING, "detail": cy.HELD}, ensure_ascii=False)),
+        _use("t3", "exec", {"cmd": "出错的"}),
+        _res("t3", '{"ok": false, "code": "schema_error", "detail": "x"}'),
+    ]
+    assert [x["input"] for x in cy.pairs(held, 3, 2000, skip_code=cy.SWITCHING)] == [
+        '{"cmd": "ls"}',
+        '{"cmd": "出错的"}',
+    ]
+    assert len(cy.pairs(held, 3, 2000)) == 3
 
 
 def test_the_cut_waits_until_the_cli_has_recorded_every_result():
-    """工具宿主返回了还不够：CLI 把结果记进对话（事件流里见到 tool_result）才算一对完整，换窗才中断。
-    另外还要等事件流静 CARRY_SETTLE_S：到线的回复刚到、调用还没写进事件流时，集合是空的，不能切。"""
+    """兜底的那一种打断（该换窗了，模型既不结束这一轮、也不经我们的工具宿主调工具，等够 CARRY_WAIT_S）：工具宿主
+    返回了还不够，CLI 把结果记进对话（事件流里见到 tool_result）才算一对完整；还要等事件流静 CARRY_SETTLE_S。
+    平常不走它：模型自己结束这一轮，或下一次调用在工具端拦下（见后面的会话剧本）。"""
     open_uses: set[str] = set()
     se._track_uses(_use("t1", "exec", {}), open_uses)
     se._track_uses(_use("t2", "show", {}), open_uses)
@@ -456,14 +675,14 @@ def test_the_cut_waits_until_the_cli_has_recorded_every_result():
     se._track_uses(_res("t2", "{}"), open_uses)
     se._track_uses({"type": "system", "subtype": "init"}, open_uses)
     assert open_uses == set()
-    assert se.CARRY_SETTLE_S >= 1.0
+    assert se.CARRY_SETTLE_S >= 1.0 and se.CARRY_WAIT_S >= 30 * se.CARRY_SETTLE_S
 
 
 def _hearing(**over):
     """会话运行器听运行流水的那一小段（_turn_row）：只要一个在途会话的接续状态，不起真的会话。"""
     from types import SimpleNamespace
 
-    s = SimpleNamespace(carry_size=0, calls=[], carry_lines=cy.lines(0, 0, P), carry_switch=None)
+    s = SimpleNamespace(carry_size=0, calls=[], carry_lines=cy.lines(0, 0, P), carry_switch=None, carry_due=False)
     c = {"s": s, "p": P, "lines": s.carry_lines, "due": None, "asking": False, "n": 0, "calls": 0, "req0": 0, **over}
     runner = object.__new__(se.SessionRunner)
     runner.live = {"l_1": {"carry": c}}
@@ -478,12 +697,13 @@ def test_turn_rows_set_the_size_and_only_a_request_past_the_hard_line_is_due():
     runner, s, c, hear = _hearing()
     hear(70_000)
     assert s.carry_size == 70_000 and c["due"] is None  # 过了软线：只记大小（下一笔笔记据此换窗）
+    assert s.carry_due is False
     runner._turn_row("p1", {"kind": "turn", "lease": "l_1", "req": 2, "status": 429})  # 挡在门口的请求没有用量
     runner._turn_row("p1", {"kind": "tool", "lease": "l_1"})
     runner._turn_row("p1", {"kind": "turn", "lease": "l_9", "req": 2, "in": 999_999})  # 别的会话的
     assert s.carry_size == 70_000 and c["due"] is None
     hear(96_000, req=3)
-    assert c["due"] == 96_000
+    assert c["due"] == 96_000 and s.carry_due is True  # 工具端据此拦下一次调用（tools._switching）
     hear(120_000, req=4)
     assert c["due"] == 96_000 and s.carry_size == 120_000  # 已经到线：等会话运行器换，不重复置
     _, s, c, hear = _hearing(asking=True)
@@ -500,7 +720,7 @@ def test_after_a_switch_stale_rows_are_ignored_and_the_gap_is_kept():
     assert s.carry_size == 0 and c["due"] is None and runner.live["l_1"]["carry"] is c
     s.calls = [None] * 12  # 换窗后调了 2 次工具
     hear(120_000, req=43)
-    assert s.carry_size == 120_000 and c["due"] is None  # 刚换过：先不换
+    assert s.carry_size == 120_000 and c["due"] is None and s.carry_due is False  # 刚换过：先不换
     s.calls = [None] * (10 + P["min_gap_calls"])
     hear(120_000, req=47)
     assert c["due"] == 120_000
@@ -508,6 +728,7 @@ def test_after_a_switch_stale_rows_are_ignored_and_the_gap_is_kept():
     s.calls, s.carry_switch = [None] * 10, "soft"
     hear(120_000, req=41)  # 新窗口自己的第一次请求就到硬线
     assert runner.live["l_1"]["carry"] is None and s.carry_lines is None and s.carry_switch is None
+    assert s.carry_due is False  # 线没了：工具端也就不拦
 
 
 def test_the_workspace_listing_is_sorted_bounded_and_does_not_walk_into_hidden_dirs(tmp_path):
@@ -627,6 +848,51 @@ def test_what_a_projection_carries_depends_on_why_the_window_changed():
     assert back not in _project("soft", 2)[1] and back not in _project("topic", 3, closing, rows)[1]
 
 
+def test_what_the_closing_note_left_for_later_is_carried_even_without_a_current_item():
+    """最后一笔把它的事项收束了（没有当前事项），那一笔里写的下一步、在途的事、疑问是留给之后的话：挂在收束了的
+    事项上进不了“当前事项”那几栏，单列一栏照样带。实战里到线时记的常是刚做完的那一件，接下来做什么就写在里面。"""
+    said = {"next": ["回头做提权", "先找 suid"], "in_flight": ["后台爆破 j_1 还在跑"], "open": ["443 为什么不通"]}
+    closing = [*NOTES, {"id": "a_11", "state": "done", "confirmed": [{"fact": "登进去了", "refs": ["a_9"]}], **said}]
+    rows = [*_rows(), {"id": "a_11", "kind": "note"}]
+    carried, text = _project("hard", 3, closing, rows)
+    assert carried["current"] is None and carried["shown"] == {"facts": 0, "activity": 0, "pairs": 0, "left": 4}
+    assert (
+        "## 上一笔笔记留下的（它的事项已经收束，这几条是写给之后的）\n"
+        "- 下一步：回头做提权\n- 下一步：先找 suid\n- 在途的事：后台爆破 j_1 还在跑\n- 没解决的疑问：443 为什么不通\n"
+    ) in text
+    at = [text.find(x) for x in ("## 运行中记下的约束", "## 上一笔笔记留下的", "## 更早的各段")]
+    assert -1 not in at and at == sorted(at)
+    # 只认最后一笔里写的：更早的笔记给这个事项留的下一步随它一起收束了（NOTES 里“读 /login 的表单”不带）
+    assert "读 /login 的表单" not in text.split("## 上一笔笔记留下的")[1].split("\n## ")[0]
+    # 最后一笔没写这几栏、或还有当前事项：没有这一栏，摘要也与以前一样
+    bare = [*NOTES, {"id": "a_11", "state": "dropped", "ruled_out": ["口令爆不出来"]}]
+    carried, text = _project("topic", 3, bare, rows)
+    assert "上一笔笔记留下的" not in text and "left" not in carried["shown"]
+    carried, text = _project()
+    assert "上一笔笔记留下的" not in text and "left" not in carried["shown"]
+
+
+def test_calls_held_back_before_the_switch_are_listed_for_the_new_window():
+    """到线之后在工具端拦下、没有执行的调用：新窗口的开局里单列一栏（最近的几次，入参原样），模型不必猜上一窗
+    最后那一步做没做。没有拦下的调用时没有这一栏，摘要与以前逐字节相同。"""
+    unrun = [{"tool": "exec", "input": {"cmd": f"echo {i}", "timeout_s": 5}} for i in range(5)]
+    carried, text = _project("hard", 2, unrun=unrun)
+    assert carried["unrun"] == 5 and carried["omitted"] == {"unrun": 5 - cy.UNRUN_MAX}
+    assert (
+        "## 换窗前没有执行的调用（系统在换窗前拦下的；还要做就重新调用）\n（更早的 2 次没列）\n"
+        '- exec：{"cmd": "echo 2", "timeout_s": 5}\n- exec：{"cmd": "echo 3", "timeout_s": 5}\n'
+        '- exec：{"cmd": "echo 4", "timeout_s": 5}\n'
+    ) in text
+    at = [text.find(x) for x in ("## 最近的操作", "## 换窗前没有执行的调用", "## 上一窗最后几次调用的原文")]
+    assert -1 not in at and at == sorted(at)
+    assert (carried, text) == _project("hard", 2, unrun=[dict(x) for x in unrun])  # 同样的入参逐字节同样的结果
+    one, text = _project("hard", 2, unrun=unrun[:1])
+    assert one["unrun"] == 1 and one["omitted"] == {} and "没列）\n- exec" not in text
+    plain, text = _project("hard", 2)
+    assert "unrun" not in plain and "没有执行的调用" not in text
+    assert (plain, text) == _project("hard", 2, unrun=[])
+
+
 def test_the_projection_stays_inside_the_landing_budget_and_says_what_it_left_out():
     facts = [{"fact": f"第 {i} 条事实：" + "证" * 60, "refs": [f"a_{100 + i}"]} for i in range(40)]
     notes = [*NOTES, {"id": "a_20", "item": "登录", "confirmed": facts}]
@@ -708,10 +974,39 @@ def test_the_checkpoint_tool_and_the_two_listings_are_only_given_when_the_fire_i
 # ---------------------------------------------------------------- 会话运行器：假 CLI 剧本
 
 
+class NetEnvs(HookEnvs):
+    """再加一样：命令里写了 `@主机:端口` 的，执行留档的出处里记下出口放行过这个目标（执行层真的记在 touched 里，
+    见 executor 的 taskenv）。没写的与原来一样。"""
+
+    def _register(self, pid, cmd, key, tool="shell"):
+        hit = re.findall(r"@([a-z0-9.-]+:[0-9]+)", cmd)
+        if not hit:
+            return super()._register(pid, cmd, key, tool)
+        data = f"$ {cmd}\nok\n".encode()
+        h = self.blobs.put(data)
+        prov = {
+            "sandbox_id": f"pd-env-{pid}",
+            "base": "basic",
+            "baseline_ref": "base@1",
+            "tool": tool,
+            "command": cmd,
+            "cwd": "/workspace",
+            "exit_code": 0,
+            "touched": [f"net:{x}" for x in hit],
+            "started_at": 1,
+            "ended_at": 2,
+            "truncated": False,
+        }
+        body = {"hash": h, "size": len(data), "media_type": "text/plain; charset=utf-8", "class": "exec", "exec": prov}
+        out = self.graph.submit("tok-exec", pid, key, [{"op": "register_artifact", "body": body}])
+        assert out["ok"], out
+        return out["results"][0]["id"], h, data.decode(), prov
+
+
 def _rigged(tmp_path, upstream, monkeypatch, view):  # noqa: F811
     """view 为真：功法用测试里的替身 CarryView（参数可改）；为假：不换，题开在哪一版功法下就用哪一版。"""
     g, r = make(tmp_path, upstream)
-    r.envs = HookEnvs(g, r.blobs)
+    r.envs = NetEnvs(g, r.blobs)
     r.cfg.task_envs = r.envs
     r.cfg.wall_clock = lambda: g.state["now"]
     tel = Telemetry(tmp_path / "telemetry")
@@ -796,6 +1091,30 @@ def _calls(g, r, rec):
     return json.loads(_blob(g, r, rec.transcript_ref))["tool_calls"]
 
 
+def _held(calls):
+    """工具端拦下、没有执行的那些调用的返回（按序）。"""
+    return [c["result"] for c in calls if c["result"].get("code") == cy.SWITCHING]
+
+
+def _turns(tmp_path):
+    """运行流水里的模型请求，按第一次换窗分成前后两段（每段是放行编号）。"""
+    rows = [json.loads(x) for x in (tmp_path / "telemetry" / "p1.jsonl").read_text().splitlines()]
+    cut = next(i for i, x in enumerate(rows) if x["kind"] == "session" and x.get("event") == "carry")
+    return [x["req"] for x in rows[:cut] if x["kind"] == "turn"], [x["req"] for x in rows[cut:] if x["kind"] == "turn"]
+
+
+def _told(tmp_path):
+    """运行流水的 tool 行里记下的、接续随工具返回对模型说了哪一种话（按序；没说的行不算）。"""
+    rows = [json.loads(x) for x in (tmp_path / "telemetry" / "p1.jsonl").read_text().splitlines()]
+    return [x["told"] for x in rows if x["kind"] == "tool" and "told" in x]
+
+
+def _execs(g):
+    """这道题上真的进了执行环境的命令（交付时系统自己跑的环境清单那一条不算）。"""
+    cmds = [a["exec"]["command"] for a in g.state["artifacts"].values() if a["class"] == "exec"]
+    return [c for c in cmds if "/etc/paoding/" not in c]
+
+
 def run(cmd):
     return {"tool": EXEC, "input": {"cmd": cmd}}
 
@@ -869,7 +1188,7 @@ def test_closing_an_item_switches_to_a_clean_window(rig, upstream, tmp_path):  #
             run("echo mid"),
             run("echo after"),  # 这一次请求的上下文 3 万：过了地板，没到软线
             note(item="第一题", state="done", confirmed=[{"fact": "第一题的答案是 42", "refs": ["$r0.artifact"]}]),
-            {"hang": 20},  # 这一笔收下了：会话运行器在这里中断，换窗口
+            # 这一笔收下了，返回里请它结束这一轮；它照做（剧本到此为止），会话运行器在两轮之间换窗口
         ]
     )
     windows(r, upstream, script, [ANSWER])
@@ -894,11 +1213,13 @@ def test_closing_an_item_switches_to_a_clean_window(rig, upstream, tmp_path):  #
     (row,) = _carry_rows(tmp_path)
     assert (row["status"], row["trigger"], row["tokens"]) == ("notes", "topic", 30_000)
     assert row["landing"] == pkg["carried"]["chars"] and row["lease"] == lease
+    assert (row["asked"], row["held"]) == (0, 0) and rec.exit_codes[0] == 0  # 没打断谁：它自己停的
     assert all(COMPACT_ENV not in e for e in r.envs_seen)  # 没登记窗口：不去动 CLI 的压缩线
 
 
 def test_a_later_note_does_not_cancel_a_switch_that_is_already_due(rig, upstream):  # noqa: F811
-    """一笔笔记要换窗，模型没停手、接着又记了一笔（开下一个事项）：窗照换，两笔都在账里，第二笔的返回也请它停手。"""
+    """一笔笔记要换窗，模型没停手、接着又记了一笔（开下一个事项）：窗照换，两笔都在账里，第二笔的返回也请它停手。
+    要换之前接着记是允许的：手上不止一件事的，一件记一笔。"""
     g, r = rig
     script = r.script(
         [
@@ -907,7 +1228,6 @@ def test_a_later_note_does_not_cancel_a_switch_that_is_already_due(rig, upstream
             run("echo after"),
             note(item="第一题", state="done"),
             note(item="第二题", next=["先读题"]),
-            {"hang": 20},
         ]
     )
     windows(r, upstream, script, [ANSWER])
@@ -918,10 +1238,69 @@ def test_a_later_note_does_not_cancel_a_switch_that_is_already_due(rig, upstream
     assert (pkg["kind"], pkg["carried"]["current"]) == ("topic", "第二题")
     said = [c["result"]["detail"] for c in _calls(g, r, rec) if c["tool"] == "checkpoint"]
     assert len(said) == 2 and all(x.startswith("记下了。不要再调用别的工具") for x in said)
+    assert all("一件记一笔" in x for x in said)
     assert "- [做完] 第一题" in pkg["user"] and "先读题" in pkg["user"]
 
 
-def test_past_the_soft_line_the_agent_is_told_once_and_its_next_note_switches(rig, upstream, tmp_path):  # noqa: F811
+def test_a_call_after_a_switching_note_is_held_back_and_the_turn_is_cut_there(rig, upstream, tmp_path):  # noqa: F811
+    """一笔笔记定了要换窗，模型没停手、又调了别的工具：那次调用在工具端拦下不执行，会话运行器就在这里打断。
+    此刻 CLI 在等工具，没有在途的模型请求——不多走一步，也没有白算钱、丢输出的请求；新窗口里说清哪一步没做。"""
+    g, r = rig
+    script = r.script(
+        [
+            run("echo seen"),
+            run("echo mid"),
+            run("echo after"),
+            note(item="第一题", state="done"),
+            run("echo more"),  # 拦下：不执行
+            run("echo never"),  # 走不到
+        ]
+    )
+    windows(r, upstream, script, [ANSWER])
+    lease = lease_solve(g)
+    rec = r.run(lease)
+    assert rec.release["outcome"] == "done", rec.release
+    (ref,) = rec.carries
+    pkg = json.loads(_blob(g, r, ref))
+    assert (pkg["mode"], pkg["kind"]) == ("notes", "topic")
+    calls = _calls(g, r, rec)
+    assert _held(calls) == [{"ok": False, "code": cy.SWITCHING, "detail": P["held"]}]
+    assert [c["args"].get("cmd") for c in calls if c["tool"] == "exec"] == ["echo seen", "echo mid", "echo after"] + [
+        "echo more"
+    ]
+    assert _execs(g) == ["echo seen", "echo mid", "echo after"]  # 拦下的那条没有进执行环境
+    assert rec.exit_codes[0] == 130  # 是会话运行器打断的（不是拦到超时自己放开）
+    # 打断的那一刻没有在途的模型请求：换窗前正好 5 次（每一步一次），新窗口从第 6 次接着编号，没有迟到的
+    before, after = _turns(tmp_path)
+    assert before == [1, 2, 3, 4, 5] and after[0] == 6
+    text = pkg["user"]
+    assert '## 换窗前没有执行的调用（系统在换窗前拦下的；还要做就重新调用）\n- exec：{"cmd": "echo more"}\n' in text
+    assert pkg["carried"]["unrun"] == 1 and "echo never" not in text
+    (row,) = _carry_rows(tmp_path)
+    assert (row["trigger"], row["asked"], row["held"]) == ("topic", 0, 1)
+    assert _told(tmp_path) == ["held"]  # 运行流水里数得出拦了一次
+    assert row["requests"] == 5  # 换窗那一刻放行过几个请求也记下：之后才回来、编号不大于它的就是迟到的（这里没有）
+    # 新窗口照常：拦的状态不带过去
+    assert _held(calls) == _held(calls[:5]) and calls[-1]["tool"] == "deliver" and calls[-1]["result"]["ok"] is True
+
+
+def test_a_model_that_neither_stops_nor_calls_our_tools_is_cut_after_a_wait(rig, upstream, monkeypatch):  # noqa: F811
+    """兜底：该换窗了，模型既不结束这一轮、也不经我们的工具宿主调工具（例如只用 CLI 自带的文件工具，拦不到）。
+    等够 CARRY_WAIT_S，照老办法找一个空当打断（工具不在途、结果都记下了、事件流静了一会儿），照样换。"""
+    monkeypatch.setattr(se, "CARRY_WAIT_S", 0.3)
+    g, r = rig
+    script = r.script(
+        [run("echo seen"), run("echo mid"), run("echo after"), note(item="第一题", state="done"), {"hang": 30}]
+    )
+    windows(r, upstream, script, [ANSWER])
+    rec = r.run(lease_solve(g))
+    assert rec.release["outcome"] == "done", rec.release
+    (ref,) = rec.carries
+    assert json.loads(_blob(g, r, ref))["kind"] == "topic" and rec.exit_codes[0] == 130
+    assert _held(_calls(g, r, rec)) == []
+
+
+def test_past_the_soft_line_the_agent_is_told_and_its_next_note_switches(rig, upstream, tmp_path):  # noqa: F811
     g, r = rig
     script = r.script(
         [
@@ -930,7 +1309,6 @@ def test_past_the_soft_line_the_agent_is_told_once_and_its_next_note_switches(ri
             run("echo after"),  # 这一次请求的上下文 7 万：过了软线，没到硬线
             run("echo again"),
             note(item="第一题", confirmed=[{"fact": "echo seen 跑过了", "refs": ["$r0.artifact"]}], next=["交付 42"]),
-            {"hang": 20},
         ]
     )
     windows(r, upstream, script, [run("echo fresh"), ANSWER])
@@ -939,7 +1317,8 @@ def test_past_the_soft_line_the_agent_is_told_once_and_its_next_note_switches(ri
     assert rec.release["outcome"] == "done", rec.release
     calls = _calls(g, r, rec)
     told = [c["result"].get("context") for c in calls]
-    assert told == [None, None, P["nudge"], None, None, None, None]  # 每个窗口只说一次；新窗口是小的，不说
+    # 过线之后说一次，没到 nudge_every 次调用不重说；新窗口是小的，不说
+    assert told == [None, None, P["nudge"], None, None, None, None] and P["nudge_every"] > 2
     (ref,) = rec.carries
     pkg = json.loads(_blob(g, r, ref))
     assert (pkg["mode"], pkg["kind"]) == ("notes", "soft") and pkg["trigger"] == {"tokens": 70_000, "line": 64_000}
@@ -950,24 +1329,67 @@ def test_past_the_soft_line_the_agent_is_told_once_and_its_next_note_switches(ri
     assert "echo seen" not in text.split("## 上一窗最后几次调用的原文")[1].split("## ")[0]
     (row,) = _carry_rows(tmp_path)
     assert (row["status"], row["trigger"], row["tokens"]) == ("notes", "soft", 70_000)
+    assert (row["asked"], row["held"]) == (0, 0) and _held(calls) == []
+    assert _told(tmp_path) == ["soft"]  # 运行流水里数得出软线那句说了一次
+
+
+def test_the_soft_line_reminder_is_said_again_when_it_is_ignored(rig, upstream):  # noqa: F811
+    """过了软线模型没记：每隔 nudge_every 次调用再说一次（实战里只说一次的那句多半没被理会）；记了就换窗。"""
+    g, r = rig
+    r.view.h4["nudge_every"] = 3
+    script = r.script(
+        [
+            run("echo seen"),
+            run("echo soft"),
+            *[run(f"echo {i}") for i in range(5)],
+            note(item="第一题", next=["交付 42"]),
+        ]
+    )
+    windows(r, upstream, script, [ANSWER])
+    rec = r.run(lease_solve(g))
+    assert rec.release["outcome"] == "done", rec.release
+    told = [c["result"].get("context") for c in _calls(g, r, rec)]
+    said = P["nudge"]
+    assert told == [None, None, said, None, None, said, None, None, None]  # 第 3、6 次调用；checkpoint 与新窗口不说
+    assert len(rec.carries) == 1
+
+
+def test_a_window_just_switched_is_not_switched_again_by_a_note(rig, upstream):  # noqa: F811
+    """换出来的窗口开起之后没调够 min_gap_calls 次工具：哪一种笔记都不换窗（刚换过再换什么也买不到）。
+    够了之后的那一笔照常换。"""
+    g, r = rig
+    script = r.script([run("echo seen"), run("echo soft"), run("echo after"), note(item="甲", next=["接着做"])])
+    nxt = [
+        run("echo 0"),
+        note(item="甲", state="done"),  # 新窗口第 2 次调用：还是 7 万（用量没收回），事项也了结了——不换
+        *[run(f"echo {i}") for i in range(1, P["min_gap_calls"])],
+        note(item="乙", next=["读题"]),  # 调够了：过软线的这一笔照常换
+    ]
+    windows(r, upstream, script, nxt, [ANSWER], usage=SOFT)
+    rec = r.run(lease_solve(g))
+    assert rec.release["outcome"] == "done", rec.release
+    said = [c["result"]["detail"] for c in _calls(g, r, rec) if c["tool"] == "checkpoint"]
+    assert [x == "记下了，接着做。" for x in said] == [False, True, False]
+    kinds = [json.loads(_blob(g, r, ref))["kind"] for ref in rec.carries]
+    assert kinds == ["soft", "soft"]
 
 
 FIRST = [
     run("echo seen"),
     run("echo grow"),
-    run("echo after"),  # 这一次请求的上下文 10 万：过了硬线
-    {"hang": 20},  # 工具不在途：会话运行器在这里中断
+    # 发下面这次调用的那个请求，上下文 10 万：过了硬线。这次调用在工具端拦下不执行，返回里请它先记一笔
+    run("echo after"),
 ]
-ASKED = [  # 硬线、最近没记过笔记：会话运行器请模型补一笔的那一轮
-    run("echo again"),
-    note(item="算 6 乘 7", confirmed=FACTS, ruled_out=["换端口重试：没有用"], next=["交付 42"]),
-    {"hang": 20},  # 这一笔收下了：中断，换窗口
-]
+NOTED = note(item="算 6 乘 7", confirmed=FACTS, ruled_out=["换端口重试：没有用"], next=["交付 42"])
+
+
+def _asking(where=""):
+    return {"ok": False, "code": cy.SWITCHING, "detail": f"{cy.NOT_RUN}{P['ask']}{where}"}
 
 
 def test_every_confirmed_fact_in_a_carry_package_has_a_checked_ref(rig, upstream, tmp_path):  # noqa: F811
     g, r = rig
-    script = r.script(FIRST, resumes=[ASKED])
+    script = r.script([*FIRST, run("echo again"), NOTED])  # 请它记一笔，它先又调了一次别的（也拦下），再记
     windows(r, upstream, script, [ANSWER])
     lease = lease_solve(g)
     rec = r.run(lease)
@@ -985,8 +1407,9 @@ def test_every_confirmed_fact_in_a_carry_package_has_a_checked_ref(rig, upstream
     assert [f["fact"] for f in item["confirmed"]] == ["echo seen 跑过了"]
     assert [(f["fact"], f["why"]) for f in item["unverified"]] == UNVERIFIED
     text = pkg["user"]
-    again = next(c["result"]["artifact"] for c in _calls(g, r, rec) if c["args"].get("cmd") == "echo again")
-    assert f"## 算 6 乘 7：已确认（留档编号系统核过）\n- echo seen 跑过了（{again}）\n" in text
+    calls = _calls(g, r, rec)
+    seen = next(c["result"]["artifact"] for c in calls if c["args"].get("cmd") == "echo seen")
+    assert f"## 算 6 乘 7：已确认（留档编号系统核过）\n- echo seen 跑过了（{seen}）\n" in text
     assert (
         "## 算 6 乘 7：没核实的说法（没有有效的留档编号，不能当事实用）\n"
         "- 听说端口是 8080（没带留档编号）\n- 编号写错了（a_nope 不存在）\n"
@@ -994,25 +1417,36 @@ def test_every_confirmed_fact_in_a_carry_package_has_a_checked_ref(rig, upstream
     confirmed = text.split("已确认（留档编号系统核过）\n")[1].split("\n## ")[0]
     assert "8080" not in confirmed and "编号写错了" not in confirmed
     assert "## 算 6 乘 7：排除了的路\n- 换端口重试：没有用\n" in text and "## 算 6 乘 7：下一步\n- 交付 42\n" in text
-    # 模型在工具返回里当场看到了哪几条没核过；硬线那一轮收下即换
-    back = next(c["result"] for c in _calls(g, r, rec) if c["tool"] == "checkpoint")
+    # 模型在工具返回里当场看到了哪几条没核过；到了硬线，这一笔收下即换
+    back = next(c["result"] for c in calls if c["tool"] == "checkpoint")
     assert [(x["fact"], x["why"]) for x in back["unverified"]] == UNVERIFIED
     assert back["detail"].startswith("记下了。不要再调用别的工具") and back["items"] == ["算 6 乘 7（在做）"]
-    # 系统从账里取的：四条命令都由那一笔收束；这个窗口最后三次调用的原文（硬线那一轮里跑的也算，checkpoint 不占）
-    assert "- 算 6 乘 7（在做）：4 次命令" in text and pkg["carried"]["calls"] == 4
+    # 到线之后的两次调用都没执行：返回就是请它先记一笔的那句话（不用中断再续一轮来说）
+    assert _held(calls) == [_asking(), _asking()] and _execs(g) == ["echo seen", "echo grow"]
+    assert P["ask"] not in prompts(r) and prompts(r) == [prompts(r)[0], text]
+    assert rec.exit_codes[0] == 0  # 没打断谁：它记完自己停的
+    # 系统从账里取的：执行了的两条命令由那一笔收束；这个窗口最后几次调用的原文（拦下的与 checkpoint 不占）
+    assert "- 算 6 乘 7（在做）：2 次命令" in text and pkg["carried"]["calls"] == 2
     tail = text.split("## 上一窗最后几次调用的原文\n")[1].split("\n## ")[0]
-    assert [x in tail for x in ("echo seen", "echo grow", "echo after", "echo again")] == [False, True, True, True]
-    assert P["nudge"] not in text  # 软线那一句是说给上一窗的：不带进新窗口
-    assert pkg["carried"]["shown"] == {"facts": 1, "activity": 0, "pairs": 3}
-    # 运行流水：一条 session event=carry，带来由与大小
+    assert [x in tail for x in ("echo seen", "echo grow", "echo after", "echo again")] == [True, True, False, False]
+    assert '- exec：{"cmd": "echo after"}\n- exec：{"cmd": "echo again"}\n' in text
+    assert P["nudge"] not in text and cy.NOT_RUN not in text  # 说给上一窗的话不带进新窗口
+    assert pkg["carried"]["shown"] == {"facts": 1, "activity": 0, "pairs": 2} and pkg["carried"]["unrun"] == 2
+    # 运行流水：一条 session event=carry，带来由与大小、请了几次、拦了几次
     (row,) = _carry_rows(tmp_path)
     assert (row["status"], row["trigger"], row["tokens"], row["lease"]) == ("notes", "hard", 100_000, lease)
     assert row["landing"] == pkg["carried"]["chars"] <= P["landing_chars"]
+    assert (row["asked"], row["held"]) == (2, 2)
 
 
-def test_a_carry_package_replays_byte_for_byte(rig, upstream):  # noqa: F811
+def test_a_carry_package_replays_byte_for_byte(rig, upstream, tmp_path):  # noqa: F811
+    """这里走另一条请它记一笔的路：到线的那次回复之后模型没调工具就停了（拦不到调用），会话运行器在当前窗口续
+    一轮请它（至多一轮）。"""
     g, r = rig
-    script = r.script(FIRST, resumes=[ASKED])
+    script = r.script(
+        [run("echo seen"), run("echo grow"), {"say": "先想一想"}],
+        resumes=[[note(item="算 6 乘 7", ruled_out=["换端口重试：没有用"], next=["交付 42"])]],
+    )
     windows(r, upstream, script, [ANSWER])
     lease = lease_solve(g)
     rec = r.run(lease)
@@ -1027,7 +1461,7 @@ def test_a_carry_package_replays_byte_for_byte(rig, upstream):  # noqa: F811
     assert pkg["system"] == system_md(r, lease)  # 新窗口的系统提示词（只换了一次，文件里就是它）
     said = prompts(r)
     assert said[-1] == pkg["user"]  # 新窗口的首条消息
-    assert said[-2] == P["ask"]  # 之前那一轮：请模型补一笔（硬线、最近没记过）
+    assert said[-2] == P["ask"] and len(said) == 3  # 之前那一轮：请模型补一笔（硬线、最近没记过、它已经停了）
     assert pkg["user"].endswith(P["resume"] + "\n")
     assert "# ⑧ 接续（第 1 次）" in pkg["user"] and "# ⑥ 焦点" in pkg["user"]
     # 新窗口是新的会话标识（不 --resume 旧的那一个），同一个租约
@@ -1047,7 +1481,12 @@ def test_a_carry_package_replays_byte_for_byte(rig, upstream):  # noqa: F811
         jobs=[],
         workspace=cy.listing(r.cfg.root / "tasks" / "p1" / "workspace"),
         recent=cy.pairs(
-            rec.events[:new_window], P["recent_pairs"], P["pair_chars"], skip="checkpoint", drop=("context",)
+            rec.events[:new_window],
+            P["recent_pairs"],
+            P["pair_chars"],
+            skip="checkpoint",
+            drop=("context",),
+            skip_code=cy.SWITCHING,
         ),
         p=P,
     )
@@ -1055,18 +1494,20 @@ def test_a_carry_package_replays_byte_for_byte(rig, upstream):  # noqa: F811
     # 会话记录按序列出接续包
     transcript = json.loads(_blob(g, r, rec.transcript_ref))
     assert transcript["carries"] == [ref]
+    (row,) = _carry_rows(tmp_path)
+    assert (row["trigger"], row["asked"], row["held"]) == ("hard", 1, 0)  # 续的那一轮算请了一次
 
 
 def test_a_recent_note_at_the_hard_line_switches_without_asking(rig, upstream, tmp_path):  # noqa: F811
-    """到硬线时最近记过笔记（ask_fresh_calls 次调用之内）：进度账是新的，不再问，直接换。"""
+    """到硬线时最近记过笔记（ask_fresh_calls 次调用之内）：进度账是新的，不再问；下一次调用拦下，就地换。"""
     g, r = rig
     script = r.script(
         [
             run("echo seen"),
             note(item="甲", confirmed=[{"fact": "echo seen 跑过了", "refs": ["$r0.artifact"]}], next=["再跑一次"]),
             run("echo grow"),
-            run("echo after"),
-            {"hang": 20},
+            run("echo after"),  # 发这次调用的请求过了硬线：拦下
+            run("echo never"),
         ]
     )
     windows(r, upstream, script, [ANSWER])
@@ -1075,10 +1516,18 @@ def test_a_recent_note_at_the_hard_line_switches_without_asking(rig, upstream, t
     (ref,) = rec.carries
     pkg = json.loads(_blob(g, r, ref))
     assert (pkg["mode"], pkg["kind"]) == ("notes", "hard")
+    calls = _calls(g, r, rec)
     assert P["ask"] not in prompts(r) and prompts(r)[-1] == pkg["user"]
+    assert _held(calls) == [{"ok": False, "code": cy.SWITCHING, "detail": P["held"]}]  # 没请它记：只说在换窗
+    assert rec.exit_codes[0] == 130 and _execs(g) == ["echo seen", "echo grow"]
+    before, after = _turns(tmp_path)
+    assert before == [1, 2, 3, 4] and after[0] == 5  # 过线的那个请求之后没有再发请求
     text = pkg["user"]
-    assert "## 最近的操作（上一笔笔记之后的 2 次命令" in text and "- 甲（在做）：1 次命令" in text
-    assert pkg["carried"]["shown"] == {"facts": 1, "activity": 2, "pairs": 3}
+    assert "## 最近的操作（上一笔笔记之后的 1 次命令" in text and "- 甲（在做）：1 次命令" in text
+    assert pkg["carried"]["shown"] == {"facts": 1, "activity": 1, "pairs": 2} and pkg["carried"]["unrun"] == 1
+    assert '- exec：{"cmd": "echo after"}\n' in text
+    (row,) = _carry_rows(tmp_path)
+    assert (row["trigger"], row["asked"], row["held"]) == ("hard", 0, 1)
 
 
 def test_the_archived_arm_turns_it_on_end_to_end(arm_rig, upstream, tmp_path):  # noqa: F811
@@ -1092,7 +1541,6 @@ def test_the_archived_arm_turns_it_on_end_to_end(arm_rig, upstream, tmp_path):  
             note(item="甲", confirmed=[{"fact": "echo seen 跑过了", "refs": ["$r0.artifact"]}], next=["再跑一次"]),
             run("echo grow"),
             run("echo after"),
-            {"hang": 20},
         ]
     )
     windows(r, upstream, script, [ANSWER])
@@ -1103,41 +1551,172 @@ def test_the_archived_arm_turns_it_on_end_to_end(arm_rig, upstream, tmp_path):  
     pkg = json.loads(_blob(g, r, ref))
     assert (pkg["carry"], pkg["mode"], pkg["kind"]) == (1, "notes", "hard")
     assert prompts(r)[-1] == pkg["user"] and "- [在做] 甲：下一步：再跑一次" in pkg["user"]
-    assert [x["trigger"] for x in _carry_rows(tmp_path)] == ["hard"]
+    assert [(x["trigger"], x["asked"], x["held"]) for x in _carry_rows(tmp_path)] == [("hard", 0, 1)]
+    assert _held(_calls(g, r, rec)) == [
+        {"ok": False, "code": cy.SWITCHING, "detail": fire("h4.carry")["params"]["held"]}
+    ]
     (n,) = _ledger_notes(g, r)
     assert n["item"] == "甲" and g.state["artifacts"][ref]["media_type"] == cy.MEDIA_TYPE
 
 
 def test_without_any_note_the_package_is_mechanical_and_the_loop_goes_on(rig, upstream, tmp_path):  # noqa: F811
-    """模型一笔都不记（问了也不记）：新窗口里只有系统从账里取的，操作清单与最近的原文照带，循环不断。"""
+    """模型一笔都不记（请了也不记）：新窗口里只有系统从账里取的，操作清单与最近的原文照带，循环不断。"""
     g, r = rig
-    script = r.script(FIRST, resumes=[[{"say": "没什么可记的。"}]])
+    script = r.script([*FIRST, {"say": "没什么可记的。"}])
+    windows(r, upstream, script, [ANSWER])
+    rec = r.run(lease_solve(g))
+    assert rec.release["outcome"] == "done", rec.release
+    (ref,) = rec.carries
+    pkg = json.loads(_blob(g, r, ref))
+    assert (pkg["mode"], pkg["kind"]) == ("mechanical", "hard")
+    assert _held(_calls(g, r, rec)) == [_asking()] and len(prompts(r)) == 2  # 工具端请过了：不再续一轮去请
+    text = pkg["user"]
+    assert "进度账里还没有笔记，下面只有系统记下的操作。" in text and "## 事项" not in text
+    assert "## 最近的操作（上一笔笔记之后的 2 次命令" in text and "echo grow" in text
+    assert pkg["carried"]["shown"] == {"facts": 0, "activity": 2, "pairs": 2}
+    (row,) = _carry_rows(tmp_path)
+    assert (row["status"], row["trigger"], row["asked"], row["held"]) == ("mechanical", "hard", 1, 1)
+
+
+def test_an_agent_that_ignores_the_ask_is_not_waited_on_forever(rig, upstream, tmp_path):  # noqa: F811
+    """请它记一笔，它不理会、接着调别的工具：说到 ask_calls 次就不再说，下一次调用拦着、就地打断，照样换。
+    到线之后它要调的那几次一次都没执行，新窗口里列出最近的几次。"""
+    g, r = rig
+    script = r.script([*FIRST, run("echo a"), run("echo b"), run("echo c"), run("echo never")])
+    windows(r, upstream, script, [ANSWER])
+    rec = r.run(lease_solve(g))
+    assert rec.release["outcome"] == "done", rec.release
+    (ref,) = rec.carries
+    pkg = json.loads(_blob(g, r, ref))
+    assert (pkg["mode"], pkg["kind"]) == ("mechanical", "hard") and pkg["carried"]["calls"] == 2
+    assert P["ask_calls"] == 3
+    held = _held(_calls(g, r, rec))
+    assert held == [_asking()] * 3 + [{"ok": False, "code": cy.SWITCHING, "detail": P["held"]}]
+    assert _execs(g) == ["echo seen", "echo grow"] and rec.exit_codes[0] == 130
+    before, after = _turns(tmp_path)
+    assert before == [1, 2, 3, 4, 5, 6] and after[0] == 7  # 到线之后每一步仍是一次请求，但没有一次是被打断的
+    text = pkg["user"]
+    assert (
+        "## 换窗前没有执行的调用（系统在换窗前拦下的；还要做就重新调用）\n（更早的 1 次没列）\n"
+        '- exec：{"cmd": "echo a"}\n- exec：{"cmd": "echo b"}\n- exec：{"cmd": "echo c"}\n'
+    ) in text
+    assert pkg["carried"]["unrun"] == 4 and pkg["carried"]["omitted"] == {"unrun": 1}
+    tail = text.split("## 上一窗最后几次调用的原文\n")[1].split("\n## ")[0]
+    assert "echo grow" in tail and not any(x in tail for x in ("echo a", "echo b", "echo c", "echo after"))
+    (row,) = _carry_rows(tmp_path)
+    assert (row["asked"], row["held"]) == (3, 4)
+
+
+def test_an_agent_asked_in_a_round_of_its_own_and_ignoring_it_is_held_too(rig, upstream, tmp_path):  # noqa: F811
+    """到线时它已经停了：续一轮请它记一笔（算说了一次）。它在这一轮里不记、接着调别的：工具端接着说，合计说到
+    ask_calls 次，再下一次调用拦着打断。"""
+    g, r = rig
+    script = r.script(
+        [run("echo seen"), run("echo grow"), {"say": "先想一想"}],
+        resumes=[[run("echo a"), run("echo b"), run("echo c"), run("echo never")]],
+    )
     windows(r, upstream, script, [ANSWER])
     rec = r.run(lease_solve(g))
     assert rec.release["outcome"] == "done", rec.release
     (ref,) = rec.carries
     pkg = json.loads(_blob(g, r, ref))
     assert (pkg["mode"], pkg["kind"]) == ("mechanical", "hard") and prompts(r)[1] == P["ask"]
-    text = pkg["user"]
-    assert "进度账里还没有笔记，下面只有系统记下的操作。" in text and "## 事项" not in text
-    assert "## 最近的操作（上一笔笔记之后的 3 次命令" in text and "echo after" in text
-    assert pkg["carried"]["shown"] == {"facts": 0, "activity": 3, "pairs": 3}
+    held = _held(_calls(g, r, rec))
+    assert held == [_asking()] * 2 + [{"ok": False, "code": cy.SWITCHING, "detail": P["held"]}]
+    assert _execs(g) == ["echo seen", "echo grow"] and rec.exit_codes[:2] == [0, 130]
     (row,) = _carry_rows(tmp_path)
-    assert (row["status"], row["trigger"]) == ("mechanical", "hard")
+    assert (row["asked"], row["held"]) == (3, 3)
 
 
-def test_an_agent_that_ignores_the_ask_is_not_waited_on_forever(rig, upstream):  # noqa: F811
-    """请它补一笔，它不理会、接着调别的工具：到 ask_calls 次就不等了，照样换；那几次调用的原文也带过去。"""
+def test_delivering_at_the_hard_line_is_not_held_back(rig, upstream, tmp_path):  # noqa: F811
+    """到了硬线它正要交付：交付不拦（交了这个会话就结束，用不着换窗）。"""
     g, r = rig
-    script = r.script(FIRST, resumes=[[run("echo a"), run("echo b"), run("echo c"), {"hang": 20}]])
+    r.script([run("echo seen"), run("echo grow"), ANSWER])
+    rec = r.run(lease_solve(g))
+    assert rec.release["outcome"] == "done", rec.release
+    assert rec.carries == [] and _held(_calls(g, r, rec)) == [] and not _carry_rows(tmp_path)
+
+
+def test_the_ask_says_where_the_unnoted_commands_went(rig, upstream, tmp_path, monkeypatch):  # noqa: F811
+    """实战里暴露的缺口：到线时模型记的是刚做完的那一件，另一件做了很久的一个字没记。请它记一笔时，系统把上一笔
+    之后的命令各连了哪个目标（执行留档的出处里本来就有）附在那句话后面，并说手上不止一件事的一件记一笔；
+    新窗口里，收束了的各段与还没记的一段也都说清落在哪。哪些目标算数（运行中申请来的）这里直接给定。"""
+    monkeypatch.setattr(
+        cy, "runtime_targets", lambda scope, requests, pid: [("alpha-*", 1, 65535), ("beta-*", 1, 65535)]
+    )
+    g, r = rig
+    where = "上一笔笔记之后的 4 次命令里，连 alpha:8000 的 3 次、连 beta:8080 的 1 次。"
+    script = r.script(
+        [
+            run("curl @beta-0c0c:8080/first"),
+            run("curl @alpha-1a2b:8000/a"),
+            run("python local.py"),  # 没出站：沿用上一次的
+            run("curl @alpha-9f8e:8000/b # grow"),  # 同一件事换了实例；这之后的请求过硬线
+            run("curl @beta-0c0c:8080/x"),  # 拦下：没执行，不算数
+            note(item="乙", state="done", next=["回头接着做甲：/a 还没看完"]),
+            note(item="甲", confirmed=[{"fact": "/a 通", "refs": ["$r1.artifact"]}], next=["看 /b"]),
+        ]
+    )
     windows(r, upstream, script, [ANSWER])
     rec = r.run(lease_solve(g))
     assert rec.release["outcome"] == "done", rec.release
+    calls = _calls(g, r, rec)
+    assert _held(calls) == [_asking(where)]
+    said = [c["result"]["detail"] for c in calls if c["tool"] == "checkpoint"]
+    assert len(said) == 2 and all("一件记一笔" in x for x in said)  # 到了硬线，第一笔收下就要换；第二笔照收
     (ref,) = rec.carries
     pkg = json.loads(_blob(g, r, ref))
-    assert (pkg["mode"], pkg["kind"]) == ("mechanical", "hard") and pkg["carried"]["calls"] == 6
-    tail = pkg["user"].split("## 上一窗最后几次调用的原文\n")[1].split("\n## ")[0]
-    assert all(x in tail for x in ("echo a", "echo b", "echo c")) and "echo after" not in tail
+    text = pkg["user"]
+    assert (pkg["mode"], pkg["kind"], pkg["carried"]["current"]) == ("notes", "hard", "甲")
+    # 四条命令都由第一笔（乙）收束，可它们大半落在 alpha 上：系统照实说，不靠事项名
+    assert "- 乙（做完）：4 次命令" in text and "；连 alpha:8000 的 3 次、连 beta:8080 的 1 次\n" in text
+    assert "## 甲：下一步\n- 看 /b\n" in text and "- [做完] 乙" in text
+    acts = cy.ledger_rows(g.state, "p1", lambda x: x, P)
+    # （交付时系统自己跑的环境清单那一条排在后面，不看）
+    assert [x.get("focus") for x in acts if x["kind"] == "exec"][:4] == ["beta:8080", *["alpha:8000"] * 3]
+    assert _told(tmp_path) == ["ask"]  # 请它先记一笔说了一次；在 alpha 上没连够 focus_calls 次，换手那句不说
+    assert all("span" not in c["result"] for c in calls)
+
+
+def test_moving_on_without_a_note_is_told_once_and_closing_the_old_one_switches(rig, upstream, tmp_path, monkeypatch):  # noqa: F811
+    """实战里的头号毛病：模型换题时多半不记、也不收束，切题换窗很少发生，上一件的收获等到线才补（常常补成了
+    另一件）。系统从执行留档的出处看得出手上换了对象：换的那一条命令的返回里说一次（不拦）；它接着把上一件记成
+    做完，过了地板线就地换一个干净窗口。它拖了几步才记的，那一笔收束的一段跨了两个对象，返回里照实说、请它
+    分开记。运行流水里记下说过（只有枚举值）。"""
+    monkeypatch.setattr(
+        cy, "runtime_targets", lambda scope, requests, pid: [("alpha-*", 1, 65535), ("beta-*", 1, 65535)]
+    )
+    g, r = rig
+    r.view.h4["focus_calls"] = 3
+    p = dict(r.view.h4)
+    script = r.script(
+        [
+            run("curl @alpha-1a2b:8000/a"),
+            run("python local.py # mid"),  # 没出站：沿用上一次的；这之后的请求过了地板线
+            run("curl @alpha-9f8e:8000/b"),  # 同一件事换了实例
+            run("curl @beta-0c0c:8080/x"),  # 换手：alpha 上连做了 3 次、一笔没记
+            run("sleep slow"),  # 转了后台：这次调用没有留档，账的末尾还是上一条——不把同一次换手再说一遍
+            run("curl @beta-0c0c:8080/y"),
+            run("curl @beta-0c0c:8080/z"),
+            note(item="甲", state="done", confirmed=[{"fact": "/a 通", "refs": ["$r0.artifact"]}]),
+        ]
+    )
+    nxt = [run("curl @beta-0c0c:8080/w"), run("curl @alpha-1a2b:8000/back"), ANSWER]
+    windows(r, upstream, script, nxt)
+    rec = r.run(lease_solve(g))
+    assert rec.release["outcome"] == "done", rec.release
+    calls = _calls(g, r, rec)
+    moved = cy.moved_words(("alpha:8000", "beta:8080", 3), p)
+    told = [c["result"].get("context") for c in calls]
+    # 只在换的那一条命令上说；新窗口里回头碰了一下 alpha 不说（beta 上那一笔之后只做了 1 次）
+    assert told == [None, None, None, moved, *[None] * 7] and len(calls) == 11
+    (noted,) = [c["result"] for c in calls if c["tool"] == "checkpoint"]
+    assert noted["span"] == (f"这一笔之前的 6 次命令里，连 alpha:8000 的 3 次、连 beta:8080 的 3 次。{cy.SPANNED}")
+    (ref,) = rec.carries
+    pkg = json.loads(_blob(g, r, ref))
+    assert (pkg["mode"], pkg["kind"]) == ("notes", "topic") and "- [做完] 甲" in pkg["user"]
+    assert moved not in pkg["user"]  # 提醒是随返回带的话，不进新窗口
+    assert _told(tmp_path) == ["moved"]
 
 
 def test_a_new_session_starts_from_the_same_projection(rig, upstream, tmp_path):  # noqa: F811
@@ -1193,17 +1772,19 @@ def test_a_new_session_starts_from_the_same_projection(rig, upstream, tmp_path):
 
 def test_a_window_that_opens_over_the_hard_line_is_not_switched_again(rig, upstream):  # noqa: F811
     """新窗口一次工具调用都还没有就又到硬线（任务包加接续一节本身就超线）：这个会话不再换窗，交给 CLI 自己压，
-    免得原地打转。笔记照记，只是不再因它换窗。"""
+    免得原地打转。笔记照记，只是不再因它换窗；工具调用也不再拦。"""
     g, r = rig
-    script = r.script(FIRST, resumes=[[note(next=["接着做"]), {"hang": 20}]])
+    script = r.script([*FIRST, note(next=["接着做"])])
     nxt = [{"say": "想一想"}, *[run(f"echo {i}") for i in range(6)], note(item="甲", state="done"), ANSWER]
     windows(r, upstream, script, nxt, usage=HARD)  # 换了窗，用量不收回
     lease = lease_solve(g)
     rec = r.run(lease)
     assert rec.release["outcome"] == "done", rec.release
     assert len(rec.carries) == 1 and _sids(rec)[-1] == be.session_uuid(lease, 1)
-    assert prompts(r).count(P["ask"]) == 1
-    last = [c["result"] for c in _calls(g, r, rec) if c["tool"] == "checkpoint"][-1]
+    calls = _calls(g, r, rec)
+    assert _held(calls) == [_asking()] and P["ask"] not in prompts(r)  # 只有头一个窗口到线那一次
+    assert _execs(g) == ["echo seen", "echo grow", *[f"echo {i}" for i in range(6)]]
+    last = [c["result"] for c in calls if c["tool"] == "checkpoint"][-1]
     assert last["ok"] is True and last["detail"] == "记下了，接着做。"
 
 
@@ -1213,9 +1794,7 @@ def test_whatever_is_left_out_keeps_a_handle_and_reads_back(rig, upstream, tmp_p
     g, r = rig
     r.view.h4["landing_chars"] = 1_500
     facts = [{"fact": f"第 {i} 条事实：" + "证" * 50, "refs": ["$r0.artifact"]} for i in range(12)]
-    script = r.script(
-        [run("echo seen"), run("echo soft"), run("echo after"), note(item="长题", confirmed=facts), {"hang": 20}]
-    )
+    script = r.script([run("echo seen"), run("echo soft"), run("echo after"), note(item="长题", confirmed=facts)])
     nxt = [
         {"tool": SHOW, "input": {"list": "notes"}},
         {"tool": SHOW, "input": {"list": "activity"}},
@@ -1261,7 +1840,7 @@ def test_a_registered_small_window_lowers_the_hard_line_and_lifts_the_cli_line(r
     """档案登记了窗口（小窗口的模型）：硬线与按窗口算的线取小；交给 CLI 的压缩线抬到硬线之上，只作兜底。"""
     g, r = rig
     r.window = 100_000
-    script = r.script([run("echo seen"), run("echo soft"), run("echo after"), {"hang": 20}], resumes=[[{"say": "…"}]])
+    script = r.script([run("echo seen"), run("echo soft"), run("echo after"), {"say": "…"}])
     windows(r, upstream, script, [ANSWER])
     rec = r.run(lease_solve(g))
     assert rec.release["outcome"] == "done", rec.release
