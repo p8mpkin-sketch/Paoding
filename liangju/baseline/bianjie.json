@@ -1,159 +1,173 @@
 {
- "awaiting": {
-  "fire": {
-   "id": "h4.carry",
-   "ver": 4
-  },
-  "why": "下一版 h4.carry@4（焚决 24 第 13 节末尾，JY8）合进来之后、按它重记初值（JY9）之前，探针认这一版：七条必须满分的照查，直接在场的占比照样不许比上面的初值低。重记时去掉这一栏。"
- },
  "fire": {
   "id": "h4.carry",
-  "ver": 2
+  "ver": 4
  },
  "params": {
   "activity_tail": 30,
   "facts_per_item": 12,
+  "focus_strip": "-[0-9a-f]{4,}$",
   "landing_chars": 32000,
   "pair_chars": 2000,
   "recent_pairs": 3
  },
- "rule": "1",
+ "rule": "2",
  "shapes": {
   "常见": {
    "all_direct": {
-    "of": 15195,
-    "ok": 9495,
-    "permille": 624
+    "of": 12978,
+    "ok": 8333,
+    "permille": 642
    },
    "classes": {
     "事实": {
-     "direct": 4809,
+     "direct": 3915,
      "lost": 0,
      "one_show": 0,
      "two_shows": 0
     },
     "约束": {
-     "direct": 938,
+     "direct": 796,
      "lost": 0,
      "one_show": 0,
      "two_shows": 0
     },
     "认知": {
-     "direct": 2323,
+     "direct": 2292,
      "lost": 0,
-     "one_show": 5700,
+     "one_show": 4645,
      "two_shows": 0
     },
     "进度": {
-     "direct": 1425,
+     "direct": 1330,
      "lost": 0,
      "one_show": 0,
      "two_shows": 0
     }
    },
    "current_direct": {
-    "of": 4062,
-    "ok": 4062,
+    "of": 3355,
+    "ok": 3355,
     "permille": 1000
    },
    "deterministic": {
-    "of": 568,
-    "ok": 568,
+    "of": 569,
+    "ok": 569,
+    "permille": 1000
+   },
+   "focus": {
+    "of": 1138,
+    "ok": 1138,
+    "permille": 1000
+   },
+   "left_direct": {
+    "of": 220,
+    "ok": 220,
     "permille": 1000
    },
    "mechanical": {
-    "of": 74,
-    "ok": 74,
+    "of": 150,
+    "ok": 150,
     "permille": 1000
    },
    "numbering": {
-    "of": 1455,
-    "ok": 1455,
+    "of": 1530,
+    "ok": 1530,
     "permille": 1000
    },
    "overview": {
-    "of": 568,
-    "ok": 568,
+    "of": 569,
+    "ok": 569,
     "permille": 1000
    },
    "reachable": {
-    "of": 15195,
-    "ok": 15195,
+    "of": 12978,
+    "ok": 12978,
     "permille": 1000
    },
    "seeds": 24,
    "within_budget": {
-    "of": 568,
-    "ok": 568,
+    "of": 569,
+    "ok": 569,
     "permille": 1000
    }
   },
   "改名": {
    "all_direct": {
-    "of": 4193,
-    "ok": 2683,
-    "permille": 639
+    "of": 5057,
+    "ok": 3046,
+    "permille": 602
    },
    "classes": {
     "事实": {
-     "direct": 1451,
+     "direct": 1527,
      "lost": 0,
      "one_show": 0,
      "two_shows": 0
     },
     "约束": {
-     "direct": 193,
+     "direct": 236,
      "lost": 0,
      "one_show": 0,
      "two_shows": 0
     },
     "认知": {
-     "direct": 532,
+     "direct": 779,
      "lost": 0,
-     "one_show": 1510,
+     "one_show": 2011,
      "two_shows": 0
     },
     "进度": {
-     "direct": 507,
+     "direct": 504,
      "lost": 0,
      "one_show": 0,
      "two_shows": 0
     }
    },
    "current_direct": {
-    "of": 883,
-    "ok": 883,
+    "of": 1091,
+    "ok": 1091,
     "permille": 1000
    },
    "deterministic": {
-    "of": 187,
-    "ok": 187,
+    "of": 189,
+    "ok": 189,
+    "permille": 1000
+   },
+   "focus": {
+    "of": 378,
+    "ok": 378,
+    "permille": 1000
+   },
+   "left_direct": {
+    "of": 79,
+    "ok": 79,
     "permille": 1000
    },
    "mechanical": {
-    "of": 21,
-    "ok": 21,
+    "of": 40,
+    "ok": 40,
     "permille": 1000
    },
    "numbering": {
-    "of": 454,
-    "ok": 454,
+    "of": 377,
+    "ok": 377,
     "permille": 1000
    },
    "overview": {
-    "of": 187,
-    "ok": 187,
+    "of": 189,
+    "ok": 189,
     "permille": 1000
    },
    "reachable": {
-    "of": 4193,
-    "ok": 4193,
+    "of": 5057,
+    "ok": 5057,
     "permille": 1000
    },
    "seeds": 8,
    "within_budget": {
-    "of": 187,
-    "ok": 187,
+    "of": 189,
+    "ok": 189,
     "permille": 1000
    }
   },
@@ -195,23 +209,33 @@
     "permille": 1000
    },
    "deterministic": {
-    "of": 156,
-    "ok": 156,
+    "of": 157,
+    "ok": 157,
+    "permille": 1000
+   },
+   "focus": {
+    "of": 314,
+    "ok": 314,
+    "permille": 1000
+   },
+   "left_direct": {
+    "of": 0,
+    "ok": 0,
     "permille": 1000
    },
    "mechanical": {
-    "of": 608,
-    "ok": 608,
+    "of": 610,
+    "ok": 610,
     "permille": 1000
    },
    "numbering": {
-    "of": 3095,
-    "ok": 3095,
+    "of": 3023,
+    "ok": 3023,
     "permille": 1000
    },
    "overview": {
-    "of": 156,
-    "ok": 156,
+    "of": 157,
+    "ok": 157,
     "permille": 1000
    },
    "reachable": {
@@ -221,40 +245,40 @@
    },
    "seeds": 8,
    "within_budget": {
-    "of": 156,
-    "ok": 156,
+    "of": 157,
+    "ok": 157,
     "permille": 1000
    }
   },
   "超大": {
    "all_direct": {
-    "of": 133429,
-    "ok": 10044,
-    "permille": 75
+    "of": 165372,
+    "ok": 11504,
+    "permille": 69
    },
    "classes": {
     "事实": {
-     "direct": 2673,
+     "direct": 2454,
      "lost": 0,
-     "one_show": 50943,
-     "two_shows": 3040
+     "one_show": 63115,
+     "two_shows": 6039
     },
     "约束": {
-     "direct": 1874,
+     "direct": 2549,
      "lost": 0,
-     "one_show": 2373,
+     "one_show": 2904,
      "two_shows": 0
     },
     "认知": {
-     "direct": 1118,
+     "direct": 1284,
      "lost": 0,
-     "one_show": 63345,
-     "two_shows": 3466
+     "one_show": 74082,
+     "two_shows": 7280
     },
     "进度": {
-     "direct": 4379,
+     "direct": 5217,
      "lost": 0,
-     "one_show": 218,
+     "one_show": 448,
      "two_shows": 0
     }
    },
@@ -268,14 +292,24 @@
     "ok": 144,
     "permille": 1000
    },
+   "focus": {
+    "of": 288,
+    "ok": 288,
+    "permille": 1000
+   },
+   "left_direct": {
+    "of": 0,
+    "ok": 0,
+    "permille": 1000
+   },
    "mechanical": {
-    "of": 4,
-    "ok": 4,
+    "of": 0,
+    "ok": 0,
     "permille": 1000
    },
    "numbering": {
-    "of": 518,
-    "ok": 518,
+    "of": 607,
+    "ok": 607,
     "permille": 1000
    },
    "overview": {
@@ -284,8 +318,8 @@
     "permille": 1000
    },
    "reachable": {
-    "of": 133429,
-    "ok": 133429,
+    "of": 165372,
+    "ok": 165372,
     "permille": 1000
    },
    "seeds": 6,
@@ -297,39 +331,39 @@
   },
   "长场": {
    "all_direct": {
-    "of": 31370,
-    "ok": 16923,
-    "permille": 539
+    "of": 31343,
+    "ok": 17595,
+    "permille": 561
    },
    "classes": {
     "事实": {
-     "direct": 11043,
+     "direct": 11074,
      "lost": 0,
-     "one_show": 456,
+     "one_show": 672,
      "two_shows": 0
     },
     "约束": {
-     "direct": 2007,
+     "direct": 2400,
      "lost": 0,
      "one_show": 0,
      "two_shows": 0
     },
     "认知": {
-     "direct": 2115,
+     "direct": 2347,
      "lost": 0,
-     "one_show": 13991,
+     "one_show": 13076,
      "two_shows": 0
     },
     "进度": {
-     "direct": 1758,
+     "direct": 1774,
      "lost": 0,
      "one_show": 0,
      "two_shows": 0
     }
    },
    "current_direct": {
-    "of": 4559,
-    "ok": 4559,
+    "of": 5237,
+    "ok": 5237,
     "permille": 1000
    },
    "deterministic": {
@@ -337,14 +371,24 @@
     "ok": 288,
     "permille": 1000
    },
+   "focus": {
+    "of": 576,
+    "ok": 576,
+    "permille": 1000
+   },
+   "left_direct": {
+    "of": 54,
+    "ok": 54,
+    "permille": 1000
+   },
    "mechanical": {
-    "of": 3,
-    "ok": 3,
+    "of": 0,
+    "ok": 0,
     "permille": 1000
    },
    "numbering": {
-    "of": 1437,
-    "ok": 1437,
+    "of": 1328,
+    "ok": 1328,
     "permille": 1000
    },
    "overview": {
@@ -353,8 +397,8 @@
     "permille": 1000
    },
    "reachable": {
-    "of": 31370,
-    "ok": 31370,
+    "of": 31343,
+    "ok": 31343,
     "permille": 1000
    },
    "seeds": 12,
@@ -366,31 +410,31 @@
   },
   "预算很小": {
    "all_direct": {
-    "of": 4905,
-    "ok": 2602,
-    "permille": 530
+    "of": 4700,
+    "ok": 2608,
+    "permille": 554
    },
    "classes": {
     "事实": {
-     "direct": 1176,
+     "direct": 1084,
      "lost": 0,
-     "one_show": 405,
+     "one_show": 426,
      "two_shows": 0
     },
     "约束": {
-     "direct": 237,
+     "direct": 296,
      "lost": 0,
      "one_show": 0,
      "two_shows": 0
     },
     "认知": {
-     "direct": 711,
+     "direct": 797,
      "lost": 0,
-     "one_show": 1898,
+     "one_show": 1666,
      "two_shows": 0
     },
     "进度": {
-     "direct": 478,
+     "direct": 431,
      "lost": 0,
      "one_show": 0,
      "two_shows": 0
@@ -402,79 +446,99 @@
     "permille": 1000
    },
    "deterministic": {
-    "of": 190,
-    "ok": 190,
+    "of": 188,
+    "ok": 188,
+    "permille": 1000
+   },
+   "focus": {
+    "of": 376,
+    "ok": 376,
+    "permille": 1000
+   },
+   "left_direct": {
+    "of": 0,
+    "ok": 0,
     "permille": 1000
    },
    "mechanical": {
-    "of": 61,
-    "ok": 61,
+    "of": 19,
+    "ok": 19,
     "permille": 1000
    },
    "numbering": {
-    "of": 485,
-    "ok": 485,
+    "of": 452,
+    "ok": 452,
     "permille": 1000
    },
    "overview": {
-    "of": 190,
-    "ok": 190,
+    "of": 188,
+    "ok": 188,
     "permille": 1000
    },
    "reachable": {
-    "of": 4905,
-    "ok": 4905,
+    "of": 4700,
+    "ok": 4700,
     "permille": 1000
    },
    "seeds": 8,
    "within_budget": {
-    "of": 190,
-    "ok": 190,
+    "of": 188,
+    "ok": 188,
     "permille": 1000
    }
   }
  },
  "total": {
   "all_direct": {
-   "of": 189092,
-   "ok": 41747,
-   "permille": 220
+   "of": 219450,
+   "ok": 43086,
+   "permille": 196
   },
   "current_direct": {
-   "of": 9504,
-   "ok": 9504,
+   "of": 9683,
+   "ok": 9683,
    "permille": 1000
   },
   "deterministic": {
-   "of": 1533,
-   "ok": 1533,
+   "of": 1535,
+   "ok": 1535,
+   "permille": 1000
+  },
+  "focus": {
+   "of": 3070,
+   "ok": 3070,
+   "permille": 1000
+  },
+  "left_direct": {
+   "of": 353,
+   "ok": 353,
    "permille": 1000
   },
   "mechanical": {
-   "of": 771,
-   "ok": 771,
+   "of": 819,
+   "ok": 819,
    "permille": 1000
   },
   "numbering": {
-   "of": 7444,
-   "ok": 7444,
+   "of": 7317,
+   "ok": 7317,
    "permille": 1000
   },
   "overview": {
-   "of": 1533,
-   "ok": 1533,
+   "of": 1535,
+   "ok": 1535,
    "permille": 1000
   },
   "reachable": {
-   "of": 189092,
-   "ok": 189092,
+   "of": 219450,
+   "ok": 219450,
    "permille": 1000
   },
   "within_budget": {
-   "of": 1533,
-   "ok": 1533,
+   "of": 1535,
+   "ok": 1535,
    "permille": 1000
   }
  },
- "why": "初值（焚决 24 第 6.1 节，JY3）：h4.carry@2 实现合入（#312）之后第一次记。必须满分的七条都满分。直接在场的占比按题型记下，只许升：事实、约束、进度三类在写得合规矩的题型里全部直接在场；认知一类（排除的路、下一步、疑问）只带当前事项的，别的事项的留句柄、一次 show 读回，这是设计（第 5.3 节），所以这个占比不是越高越好的唯一目标，它防的是无意中带得更少。以后升了或者改了参数、换了火的版本，单独提一份量具改动改这里，写明为什么。"
+ "why": "初值第 2 次记（焚决 24 第 6.1 节，JY9）：按 h4.carry@4（#321）重记，数法升到第 2 版——合成账里的命令带着出站的目标，多两条必须满分的门（没有当前事项时最后一笔留下的下一步、在途的事、疑问直接在场；命令按工作对象分段与真值一致）。必须满分的九条都满分。数法换了版，合成账也跟着换，这里的占比不与第 1 版的放在一起比；@4 对 @2 的比较是在第 1 版的账上做的（#321 合进来时这一步照过：各题型持平或略升，升在最后一笔留下的照样带）。直接在场的占比仍然只许升：事实、约束、进度三类在写得合规矩的题型里几乎全部直接在场；认知一类只带当前事项的，加上没有当前事项时最后一笔留下的，别的事项的留句柄、一次 show 读回，这是设计（第 5.3 节），所以这个占比不是越高越好的唯一目标，它防的是无意中带得更少。以后升了、改了参数或换了火的版本，单独提一份量具改动改这里，写明为什么。"
 }
