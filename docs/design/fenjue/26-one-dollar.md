@@ -77,7 +77,7 @@
   - `max_out`：请求的 `max_tokens`。
 - **readout** 多一栏：按会话数这三样各取值出现几次，再按取值分开每次请求输出的均值。
 - 这件不改行为，只是读数，不进存亡账、不占试用名额。它回答两个问题：现在用的是哪一档；r9 输出变长是不是 CLI 改了要的东西。
-- 分两份提：代理与运行流水（被量，随本篇 v0.1 一起合入：`proxy.asked`/`asked_of`，turn 行加 `effort`、`thinking`、`max_out` 三栏），readout 一栏（量具，另提）。
+- 分两份提：代理与运行流水（被量，随本篇 v0.1 一起合入：`proxy.asked`/`asked_of`，turn 行加 `effort`、`thinking`、`max_out` 三栏），readout 第 8 版“CLI 要了什么”一栏（量具，随本篇 v0.2 合入：`readout.asks`）。
 
 ### 3.2 QY2 思考力度
 
