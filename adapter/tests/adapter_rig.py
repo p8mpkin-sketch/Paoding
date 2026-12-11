@@ -41,6 +41,11 @@ CARRY_ARM_BASE = "83d725fb8d1e3ff3bfc5d61b0703f2f0e4a46eb271cda1c6dcc1fb83fa9186
 # h2.sinan@6（与 @4 只差 broad_first 多一项 serial 为真）。
 BOX_ARM = "68fa8358cffd9a507349adb5e6bad9e461631168641d07cc501791b93158c558"
 
+# 多题并行打开的那条臂（焚决 26 QY6；存档原件，仓库缺省不动）：在 CARRY_ARM 上把 H1 的 h1.solo@4 换成 @10（多一层
+# 钱池子任务的提示词）、H2 的 h2.sinan@4 换成 @7（多 parallel，开着）、H3 的 h3.base@6 换成 @7（主循环有 spawn，
+# 子任务去掉交付、求助、再分、接续，多 writeback）。
+PAR_ARM = "2e0888a451296709961852516ee16f929b57c1ec2bbfc83f6191156e2a4885be"
+
 
 def _on_archived(monkeypatch, tmp_path, dg: str):
     from paoding_fenjue.contract import GONGFA_ENV, at, gongfa
@@ -72,6 +77,12 @@ def carry_arm(monkeypatch, tmp_path):
 def box_arm(monkeypatch, tmp_path):
     """此刻的功法换成账即记忆与按题限时都打开的那条臂（存档原件）。"""
     yield from _on_archived(monkeypatch, tmp_path, BOX_ARM)
+
+
+@pytest.fixture
+def par_arm(monkeypatch, tmp_path):
+    """此刻的功法换成多题并行打开的那条臂（存档原件）。"""
+    yield from _on_archived(monkeypatch, tmp_path, PAR_ARM)
 
 
 @pytest.fixture

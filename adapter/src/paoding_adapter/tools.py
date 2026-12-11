@@ -53,7 +53,7 @@ from paoding_graph.contract import (
 )
 
 from . import autopilot as ap
-from . import carry, creds, tunshi
+from . import carry, creds, pool, tunshi
 from . import focusbox as fb
 from . import situation as sit
 
@@ -184,6 +184,20 @@ def _err(code: str, detail: str) -> dict[str, Any]:
 
 
 CARRY_PASS = ("checkpoint", "deliver", "writeback")  # 接续到线之后也照常执行的工具
+POOL_NAME_MAX = 80  # 多题并行：一件的名字至多这么多字（计划项的标题）
+WRITEBACK_NOTE_MAX = 200  # 写回的一句话至多这么多字（与内核 reducer.plan.NOTE_MAX 同一个数）
+# 写回的状态：近义词认成两个正名（r5 的写回格式错多半在这里）
+WRITEBACK_STATES = {
+    **dict.fromkeys(("done", "solved", "finished", "complete", "completed", "ok"), "done"),
+    **dict.fromkeys(("stuck", "dropped", "blocked", "failed", "fail", "give_up", "gave_up", "abandoned"), "stuck"),
+}
+
+
+def pool_brief_max() -> int:
+    """钱池的子任务的交代至多多少字（与内核 reducer.spawn.BRIEF_MAX 同一个数，取自适配层的 autopilot）。"""
+    return ap.BRIEF_MAX
+
+
 CARRY_HOLD_S = 10.0  # 接续：拦下的调用至多拦这么久（会话运行器没来打断，例如正要收尾），之后照样回那句“没有执行”
 RATE_MIN_S = 60  # 估花钱速度至少要看这么多秒的会话（autopilot 规则 5）
 # 环境冷却的排期（autopilot 规则 8，设计 21 BJ7）：与离线模拟赛 eval/.../sim.py 的 ENV_STREAK/ENV_COOL_* 对齐，
@@ -528,6 +542,8 @@ class ToolHost:
         x = self.situation
         if x is None or self.analysis is not None or self.s.closing or outcome not in ("partial", "blocked"):
             return None
+        if self._pool_over():  # 多题并行：交出去的都回来了、钱池分不出一份了，这就是收尾（焚决 26 QY6）
+            return None
         p = self.reader.state["problems"][self.s.pid]
         start = self._round_start()
         h = p.get("halted")
@@ -865,8 +881,10 @@ class ToolHost:
                 "subtask": x["id"],
                 "item": x["item"],
                 "state": x["state"],
-                "usd": sit.money(x["usd_milli"]),
+                "usd": sit.money(x["usd_milli"]) if "usd_milli" in x else "钱池",
             }
+            if pool.pooled(x):  # 多题并行（焚决 26 QY6）：件名就是计划里那一项的标题
+                row["name"] = str((plan.get(int(x["item"])) or {}).get("title") or "")
             if "spent_usd_milli" in x:
                 row["spent"] = sit.money(int(x["spent_usd_milli"]))
             it = plan.get(int(x["item"]))
@@ -884,10 +902,11 @@ class ToolHost:
         rows = [r for r in self._subtask_rows() if r["state"] in ("done", "failed") and r["subtask"] not in self._told]
         self._told.update(r["subtask"] for r in rows)
         for r in rows:
+            what = f"「{r['name']}」" if r.get("name") else f"第 {r['item']} 项"
             r["detail"] = (
-                f"第 {r['item']} 项的子任务写回了"
+                f"{what}的子任务写回了"
                 if r["state"] == "done"
-                else f"第 {r['item']} 项的子任务没写回就结束了（出错、到时或被停）：看计划里那一项，决定要不要再交一次"
+                else f"{what}的子任务没写回就结束了（出错、到时或被停）：看计划里那一项，决定要不要再交一次"
             )
         return rows
 
@@ -908,7 +927,11 @@ class ToolHost:
     def _subtasks_busy(self) -> dict[str, Any] | None:
         """交付闸的一条（体质修炼 011）：主循环有子任务还没写回（等着派或在做）、又没到收尾，交付先不收。
         到收尾（软线到了、人叫停了）就收：在做的子任务随之被叫收尾写回、宽限期后终止。"""
-        if "spawn" not in self.s.tools or self.s.closing:
+        if "spawn" not in self.s.tools:
+            return None
+        if self._pool_now() is not None:
+            return self._pool_busy()
+        if self.s.closing:
             return None
         busy = [x for x in self._spawns() if x["state"] in ("pending", "running")]
         if not busy:
@@ -924,6 +947,128 @@ class ToolHost:
             f"还没交出去：子任务 {names}还没写回。用 spawn 带 wait_s 等它们写回（做完会在工具返回里告诉你），"
             "把它们的结果并进答案再交；钱或时间到收尾线时可以直接交，在做的子任务会被叫停。",
         )
+
+    # ---------- 多题并行（焚决 26 QY6；h2.sinan@7 的 parallel，钱池的子任务见体质修炼 015） ----------
+
+    def _pool_now(self) -> tuple[int, int, int] | None:
+        """多题并行开着、这次会话是领头的（主循环）时：(这一轮在做的子任务数, 等着派的数, 此刻钱池再分一份有多少)；
+        一份为 0 即钱池分不出钱了。没开、不是领头的：None。"""
+        x = self.situation
+        if x is None or x.parallel is None or self.s.sub is not None:
+            return None
+        par = pool.Params(**{k: x.parallel[k] for k in ("max", "lead_milli", "share_cap")})
+        st = self.reader.state
+        start = self._round_start()
+        rows = [r for r in self._spawns() if int(r["seq"]) > start]
+        running = sum(1 for r in rows if r["state"] == "running")
+        waiting = sum(1 for r in rows if r["state"] == "pending")
+        p = st["problems"][self.s.pid]
+        active = [l for l in st["leases"].values() if l["problem_id"] == self.s.pid and l["active"]]
+        fund = pool.pool_of(self.reader.budget(self.s.pid), p, active, par, bool(x.parallel.get("keep_verify")))
+        return running, waiting, pool.share(fund, max(1, waiting), par)
+
+    def _pool_busy(self) -> dict[str, Any] | None:
+        """多题并行时交付闸的那一条：子任务在做（或等着派、钱池又分得出钱）就先不收，不管是哪一种交付。
+        例外：人叫停了；墙钟用到 pool.CLOSE_WALL（再等就到点了，交出已有的，在做的随交付被叫收尾）。"""
+        now = self._pool_now()
+        assert now is not None
+        running, waiting, share = now
+        if not running and not (waiting and share):
+            return None
+        p = self.reader.state["problems"][self.s.pid]
+        h = p.get("halted")
+        if h is not None and int(h["seq"]) > self._round_start():
+            return None
+        if self._usage().get("wall", 0.0) >= pool.CLOSE_WALL:
+            return None
+        return _err(
+            "not_final",
+            f"还没交出去：{running} 个子任务在做"
+            + (f"、{waiting} 个等着派" if waiting else "")
+            + "。用 spawn 带 wait_s 等它们写回（做完会在工具返回里告诉你），把结论并进答案再交。",
+        )
+
+    def _pool_over(self) -> bool:
+        """多题并行这一轮交出去过、都回来了、钱池也分不出一份了：部分完成就是最终答案（交付闸放行）。"""
+        now = self._pool_now()
+        if now is None:
+            return False
+        start = self._round_start()
+        handed = any(int(r["seq"]) > start for r in self._spawns())
+        return handed and now[0] == 0 and now[2] == 0
+
+    def _spawn_pool(self, a: Obj) -> dict[str, Any]:
+        """多题并行时的 spawn：objects 一次交几件，每件 {name, brief}。件名第一次出现时记成计划里的一项（标题即件名），
+        再交同名的就是再交那一项（深做）。钱不在这里分：司南领租约时从题的钱池里定（体质修炼 015）。"""
+        extra = set(a.keys()) - {"objects", "wait_s"}
+        objs = a.get("objects")
+        if extra or not isinstance(objs, list) or not objs:
+            raise BadBody(
+                "spawn 交件要 objects：[{name, brief}]，一次可以交几件，可选 wait_s 交完接着等；"
+                "等子任务只给 wait_s；看清单什么都不给"
+            )
+        got: list[tuple[str, str]] = []
+        for o in objs:
+            if not isinstance(o, dict) or set(o) - {"name", "brief"}:
+                raise BadBody("objects 的每一件是 {name, brief}")
+            name, brief = str(o.get("name") or "").strip(), str(o.get("brief") or "").strip()
+            if not name or len(name) > POOL_NAME_MAX or "\n" in name:
+                raise BadBody(f"name 是一行、至多 {POOL_NAME_MAX} 字，能认出是哪一件")
+            if not brief:
+                raise BadBody(f"「{name}」没写 brief：一段交代，要做到什么、已经知道什么")
+            if any(name == n for n, _ in got):
+                raise BadBody(f"「{name}」在这次里出现了两次")
+            got.append((name, brief))
+        st = self.reader.state
+        titles = {str(x["title"]): int(x["id"]) for x in st["problems"][self.s.pid].get("plan") or []}
+        new = [{"title": n, "state": "todo"} for n, _ in got if n not in titles]
+        if new:
+            out = self.graph.submit(
+                self.s.token,
+                self.s.pid,
+                f"objects:{self.s.lease_id}:{self._nonce}:{self._n}",
+                [{"op": "plan", "body": {"items": new}}],
+            )
+            r = out["results"][0]
+            if not r.get("ok"):
+                return _err(r.get("code", "schema_error"), r.get("detail", ""))
+            titles = {
+                str(x["title"]): int(x["id"]) for x in self.reader.state["problems"][self.s.pid].get("plan") or []
+            }
+        handed: list[dict[str, Any]] = []
+        refused: list[dict[str, Any]] = []
+        masked_any = False
+        for i, (name, brief) in enumerate(got):
+            body, masked = _mask_deep({"item": titles[name], "brief": brief[: pool_brief_max()]}, self.s.secrets)
+            masked_any = masked_any or bool(masked)
+            out = self.graph.submit(
+                self.s.token,
+                self.s.pid,
+                f"spawn:{self.s.lease_id}:{self._nonce}:{self._n}:{i}",
+                [{"op": "spawn", "body": body}],
+            )
+            r = out["results"][0]
+            if r.get("ok"):
+                handed.append({"name": name, "subtask": r["id"]})
+            else:
+                refused.append({"name": name, "code": r.get("code"), "detail": r.get("detail", "")})
+        res: dict[str, Any] = {
+            "ok": bool(handed),
+            "handed": handed,
+            "detail": (
+                f"交出去 {len(handed)} 件：系统从钱池里给每件分一份钱、有空位就开始做。你别去做这些件；"
+                "用 spawn 带 wait_s 等，做完的会在工具返回里告诉你。"
+            ),
+        }
+        if refused:
+            res["refused"] = refused
+        if masked_any:
+            res["masked"] = "交代里有原话里的凭据，已遮盖后再记；子任务从题目简报里看得到原话"
+        if "wait_s" in a and handed:
+            res.update({k: v for k, v in self._wait_subtasks(a.integer("wait_s")).items() if k != "ok"})
+        else:
+            res["subtasks"] = self._subtask_rows()
+        return res
 
     # ---------- 自动分派与轮转（焚决 20 BJ1–BJ3；h2.sinan@5 的 broad_first.auto） ----------
 
@@ -1101,6 +1246,8 @@ class ToolHost:
             if keys:
                 return self._wait_subtasks(a.integer("wait_s"))
             return {"ok": True, "subtasks": self._subtask_rows()}
+        if self._pool_now() is not None:  # 多题并行（焚决 26 QY6）：交件、钱从钱池出
+            return self._spawn_pool(a)
         extra = keys - {"item", "brief", "usd", "minutes"}
         if extra or not {"item", "brief", "usd"} <= keys:
             raise BadBody(
@@ -1191,10 +1338,13 @@ class ToolHost:
         extra = a.keys() - {"state", "note", "refs"}
         if extra or "state" not in a or "note" not in a:
             raise BadBody("writeback 要 state（done 或 stuck）与 note（一句话），可选 refs")
-        state = a.get("state")
-        if state not in ("done", "stuck"):
+        state = WRITEBACK_STATES.get(str(a.get("state")).strip().lower())
+        if state is None:
             raise BadBody("state 取 done（做出来了）或 stuck（做不下去）")
-        item: dict[str, Any] = {"id": sub["item"], "state": state, "note": a.text("note")}
+        # r5 的写回多半是格式错被退：近义的状态认成正名，一句话超长截到内核收的长度（截了在返回里说）
+        note = a.text("note")
+        cut = len(note) > WRITEBACK_NOTE_MAX
+        item: dict[str, Any] = {"id": sub["item"], "state": state, "note": note[:WRITEBACK_NOTE_MAX]}
         if "refs" in a:
             item["refs"] = a.get("refs")
         body, masked = _mask_deep({"items": [item]}, self.s.secrets)
@@ -1210,6 +1360,8 @@ class ToolHost:
         self.s.written = str(state)
         self.s.submitted = True
         res: dict[str, Any] = {"ok": True, "detail": "写回了。主循环会在下一次工具返回里看到；本会话可以结束了。"}
+        if cut:
+            res["cut"] = f"note 超过 {WRITEBACK_NOTE_MAX} 字，记的是前 {WRITEBACK_NOTE_MAX} 字"
         if masked:
             res["masked"] = "写回里有原话里的凭据，已遮盖"
         return res

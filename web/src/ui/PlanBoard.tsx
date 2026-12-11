@@ -150,7 +150,7 @@ function Subs({ subs, vm, onLocate }: { subs: Spawn[]; vm: ViewModel } & Pick<Pr
                 <b>{SPAWN_WORD[sp.state]}</b>
                 <span className="k-mono t2">{sp.id}</span>
                 <span className="t2">{agoWord(vm.nowTs, sp.ts)}分出</span>
-                <span data-plan-sub-money>分到 {usd(sp.usd_milli)}{sp.spent_usd_milli !== undefined ? <span className="t2">，花了 {usd(sp.spent_usd_milli)}</span> : null}</span>
+                <span data-plan-sub-money>{sp.usd_milli !== undefined ? `分到 ${usd(sp.usd_milli)}` : "从钱池领"}{sp.spent_usd_milli !== undefined ? <span className="t2">，花了 {usd(sp.spent_usd_milli)}</span> : null}</span>
                 {box && <span className="t2" data-plan-sub-box>{box}</span>}
                 {sp.outcome && sp.state === "failed" && <span className="t2" data-plan-sub-outcome>（{subEndWord(sp.outcome)}）</span>}
               </p>

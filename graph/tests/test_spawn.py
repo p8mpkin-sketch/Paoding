@@ -37,8 +37,11 @@ def planned(k: Kernel, pid: str = "p1") -> str:
     return lid
 
 
-def spawn(k: Kernel, lid: str, item: int, usd: int = 200, pid: str = "p1", **extra) -> str:
-    body = {"item": item, "brief": f"把第 {item} 道子题做出来，答案交平台前先在本地核对", "usd_milli": usd, **extra}
+def spawn(k: Kernel, lid: str, item: int, usd: int | None = 200, pid: str = "p1", **extra) -> str:
+    """usd=None：钱池的子任务（体质修炼 015），不带份额。"""
+    body = {"item": item, "brief": f"把第 {item} 道子题做出来，答案交平台前先在本地核对", **extra}
+    if usd is not None:
+        body["usd_milli"] = usd
     return k.submit(solver(lid), pid, "spawn", body)
 
 
@@ -62,6 +65,50 @@ def spawn_states(k: Kernel, pid: str = "p1") -> list[str]:
 # ---------------------------------------------------------------- 011-1 分出子任务
 
 
+def test_a_pooled_spawn_takes_nothing_from_the_main_loop_and_is_paid_from_the_task_when_leased():
+    """体质修炼 015-1、015-2：不带 usd_milli 的 spawn 不动主循环的预留、不占题的预留；领租约时预留只受 fits 管。"""
+    k = kernel()
+    lid = planned(k)
+    view = wk.budget_view(k.state, "p1")
+    before, cap = view["reserved"]["usd_milli"], view["cap"]["usd_milli"]
+    sid = spawn(k, lid, 2, None)
+    assert k.events[-1]["kind"] == "spawn" and "usd_milli" not in k.events[-1]["body"]
+    assert reserve(k, lid) == 1000  # 主循环的预留不动
+    assert wk.budget_view(k.state, "p1")["reserved"]["usd_milli"] == before  # 还没领：什么都不占
+    assert offered(k) == [sid] and spawn_states(k) == ["pending"]
+    free = cap - view["spent"]["usd_milli"] - before
+    assert lease_sub(k, sid, free + 1) == "over_budget"  # 超过题里剩下的
+    sub = lease_sub(k, sid, 400)
+    assert sub.startswith("l_") and reserve(k, sub) == 400
+    assert wk.budget_view(k.state, "p1")["reserved"]["usd_milli"] == before + 400
+    assert spawn_states(k) == ["running"] and state_of(k) == "working"
+    assert "usd_milli" not in views.status(k.state, "p1")["goal"]["spawns"][0]
+
+
+def test_a_pooled_subtask_gives_its_leftover_back_to_the_task_not_the_main_loop():
+    """体质修炼 015-3：钱池的子任务结束，没花完的随租约回到题里；在途的主循环预留不变。"""
+    k = kernel()
+    lid = planned(k)
+    sub = lease_sub(k, spawn(k, lid, 1, None), 300)
+    spend(k, sub, 120)
+    before = wk.budget_view(k.state, "p1")["reserved"]["usd_milli"]
+    assert release(k, sub, outcome="done") == "ok"
+    assert reserve(k, lid) == 1000
+    assert wk.budget_view(k.state, "p1")["reserved"]["usd_milli"] == before - 300
+    assert spawn_states(k) == ["done"]
+
+
+def test_a_pooled_spawn_is_checked_like_any_other():
+    """015 只放开份额这一样：计划项、交代、同一项没做完、同时没做完的上限照旧；给了份额照旧要够 50。"""
+    k = kernel()
+    lid = planned(k)
+    assert k.submit(solver(lid), "p1", "spawn", {"item": 1}) == "schema_error"
+    assert spawn(k, lid, 9, None) == "unknown_ref"
+    assert spawn(k, lid, 1, 49) == "schema_error"
+    assert spawn(k, lid, 1, None).startswith("sp_")
+    assert spawn(k, lid, 1, None) == "conflict_leased"  # 同一项还没做完
+
+
 def test_spawn_hands_an_item_over_and_lends_from_the_main_reserve():
     k = kernel()
     lid = planned(k)
@@ -82,7 +129,7 @@ def test_spawn_fields_are_checked_mechanically():
     k = kernel()
     lid = planned(k)
     bad = [
-        ({"item": 2, "brief": "x"}, "schema_error"),  # usd_milli 必给
+        ({"item": 2, "usd_milli": 100}, "schema_error"),  # brief 必给（usd_milli 不给是钱池的子任务，体质修炼 015）
         ({"item": 2, "usd_milli": 100}, "schema_error"),  # brief 必给
         ({"item": 2, "brief": "x", "usd_milli": 100, "why": "y"}, "schema_error"),  # 多余字段
         ({"item": 7, "brief": "x", "usd_milli": 100}, "unknown_ref"),  # 计划里没有第 7 项
@@ -335,12 +382,15 @@ def _walk(rng: random.Random, k: Kernel) -> None:
             k,
             main,
             rng.randint(1, max(1, items)),
-            rng.choice([50, 200, 700]),
+            None if rng.random() < 0.4 else rng.choice([50, 200, 700]),  # 015：一部分走钱池
             **({"wall_s": 600} if rng.random() < 0.3 else {}),
         )
     elif pick == 3:
         for sp in wk.pending_spawns(k.state, "p1")[:1]:
-            lease_sub(k, sp["id"], int(sp["usd_milli"]) - rng.choice([0, 0, 10]))
+            if "usd_milli" in sp:
+                lease_sub(k, sp["id"], int(sp["usd_milli"]) - rng.choice([0, 0, 10]))
+            else:  # 钱池的子任务：预留由司南定，内核只用 fits 把关（大的会被拒）
+                lease_sub(k, sp["id"], rng.choice([50, 400, 5_000, 60_000]))
     elif pick in (4, 5) and live:
         l = rng.choice(live)
         left = int(l["reserve"]["usd_milli"]) - wk.lease_spent(k.state, l["id"])

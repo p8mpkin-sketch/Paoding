@@ -243,7 +243,9 @@ class Problem(TypedDict):
     # 体质修炼 010（焚决 19 YH3，17 §9.2）：做完模型的计划，当前的那一份；历次更新在账里（plan 事件）
     plan: NotRequired[list[Body]]  # [{id, title, state, note, refs, seq, ts, lease}]，id 从 1 起按次序
     # 体质修炼 011（焚决 19 YH4，17 §8.5）：主循环交给子任务的计划项；子任务的状态从租约派生（work.spawn_state）
-    spawns: NotRequired[list[Body]]  # [{id: sp_<seq>, lease, item, brief, usd_milli, wall_s?, seq, ts}]
+    spawns: NotRequired[
+        list[Body]
+    ]  # [{id: sp_<seq>, lease, item, brief, usd_milli?, wall_s?, seq, ts}]；015：没有 usd_milli 的从钱池领
 
 
 class Producer(TypedDict):

@@ -144,7 +144,14 @@ def surface(
         tools += (face["grant_tool"],)
     if not fixed and kb():  # 知识选项不是“不用”、范围里有可检索的资料
         tools += tuple(gf.params("H3", "h3.kb")["tools"])
-    if not fixed and cont and face.get("carry_tool") and carry_params(gf) is not None:
+    dropped = (face.get("sub") or {}).get("drop", ()) if sub else ()  # 子任务那一层去掉的（h3.base@7 去掉接续）
+    if (
+        not fixed
+        and cont
+        and face.get("carry_tool")
+        and carry_params(gf) is not None
+        and face["carry_tool"] not in dropped
+    ):
         tools += (face["carry_tool"],)
     return shape, tools
 
@@ -153,6 +160,19 @@ def sub_brief(sub: Mapping[str, Any]) -> str:
     """子任务的那一段（体质修炼 011，17 §8.5）：主循环交给它的是哪一项、交代、分到的钱与时间、在哪个目录做。
     接在题目简报后面：原话、计划、授权范围都在上面，子任务看得到整道题，只做这一项。"""
     wall = f"，给你 {int(sub['wall_s']) // 60} 分钟" if sub.get("wall_s") else "，时间跟任务的时限走"
+    if sub.get("pooled"):  # 多题并行（焚决 26 QY6）：一件一个子任务，钱是系统从题的钱池里分的
+        return "\n".join(
+            [
+                "",
+                f"你是子任务 {sub['id']}：主循环把题里的一件交给你——{sub.get('title') or ''}",
+                f"主循环的交代：{sub['brief']}",
+                f"系统从题的钱池里分给你 {sub['usd_milli'] / 1000:.2f} 美元{wall}。"
+                f"你的工作目录是 /workspace/sub/{sub['item']}。",
+                "只做这一件。别的件此刻多半有别的子任务在做：不要去开、重启、提交别的件的环境、实例与答案。"
+                "做出来了用 writeback 标 done，写一句结论与留档编号；"
+                "做不下去标 stuck，写清做到哪、卡在哪、下一步该试什么。",
+            ]
+        )
     return "\n".join(
         [
             "",

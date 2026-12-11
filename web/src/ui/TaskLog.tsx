@@ -78,7 +78,7 @@ export function stepOf(e: Event): Omit<Step, "seq" | "ts"> | null {
     case "plan": return { k: "计划", body: <>{planEventLine(e)}</> };
     case "spawn": {
       const box = timeBoxWord(typeof b.wall_s === "number" ? b.wall_s : undefined);
-      return { k: "分派", body: <>{spawnEventLine(e)}<span className="t2"> · 分到 {usd(Number(b.usd_milli ?? 0))}{box ? ` · ${box}` : ""}</span>{b.brief ? <> · <Text t={tagged("spawn", str(b.brief))} block={false} /></> : null}</> };
+      return { k: "分派", body: <>{spawnEventLine(e)}<span className="t2"> · {typeof b.usd_milli === "number" ? `分到 ${usd(b.usd_milli)}` : "从钱池领"}{box ? ` · ${box}` : ""}</span>{b.brief ? <> · <Text t={tagged("spawn", str(b.brief))} block={false} /></> : null}</> };
     }
     case "deliver": return { k: "交付", body: <>交出结果（{b.outcome === "answered" ? "完整回答" : b.outcome === "partial" ? "部分完成" : "受阻"}），附 {((b.claims as unknown[]) ?? []).length} 条主张</>, tone: "ok" };
     case "follow_up": return { k: "追问", body: <><Text t={human(str(b.text))} block={false} />{b.budget_add_usd_milli ? <span className="t2"> · 追加 {usd(Number(b.budget_add_usd_milli))}</span> : null}{b.budget_add_tokens ? <span className="t2"> · 追加 {Number(b.budget_add_tokens).toLocaleString("en-US")} token</span> : null}</>, tone: "you" };

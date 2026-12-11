@@ -1,0 +1,88 @@
+{
+ "id": "h1.solo",
+ "ver": 10,
+ "slot": "H1",
+ "seats": [
+  "solve"
+ ],
+ "ports": [
+  "M1:deliver",
+  "M1:request_scope",
+  "M2",
+  "M3",
+  "M4",
+  "M7"
+ ],
+ "params": {
+  "forms": {
+   "solve": {
+    "tools": [
+     "exec",
+     "show",
+     "deliver"
+    ],
+    "prompt": {
+     "files": [
+      "solve.md"
+     ],
+     "insert_after": "- deliver："
+    },
+    "kb_cite": "refs",
+    "focus": [
+     "relay"
+    ],
+    "restate": "从原话出发把答案找出来，做完用 deliver 交付，附上证据、自检与没验证的部分。",
+    "relay": true,
+    "ends_on": "deliver",
+    "continuous": {
+     "prompt": {
+      "files": [
+       "solve-continuous.md"
+      ],
+      "insert_after": "- deliver："
+     },
+     "focus": [],
+     "restate": "做到做完为止：从原话出发把答案找出来，计划写在 /workspace/PLAN.md，做完用 deliver 交付，附上证据、自检与没验证的部分。",
+     "relay": false,
+     "max_turns": 0,
+     "sub": {
+      "prompt": {
+       "files": [
+        "solve-sub-pool.md"
+       ],
+       "insert_after": "- writeback："
+      },
+      "restate": "子任务：只做交给你的那一件，做到做完为止，做出来了或做不下去都用 writeback 写回（状态、一句话、留档编号）。",
+      "ends_on": "writeback"
+     }
+    }
+   }
+  }
+ },
+ "assets": [
+  {
+   "name": "adapter/prompts/solve.md",
+   "sha256": "89c272b8b15b525030a5a0a19cbdda1efafefcec621e7faeae14413eb56b2e22"
+  },
+  {
+   "name": "adapter/prompts/solve-continuous.md",
+   "sha256": "ba6cbcc1b8bd96a72157556aa35224b7ebfe74134a7d22aaf0267dcee262e250"
+  },
+  {
+   "name": "adapter/prompts/solve-sub-pool.md",
+   "sha256": "4d84fdf5200102a5f224f0b28c52d0e9dfcf3d35a99c83810e230ade3c7e7f19"
+  }
+ ],
+ "organ": {
+  "class": "感知官",
+  "enable_when": "开放道",
+  "control_arm": "接力上限为 1 的独行（不接力）",
+  "retire_signal": "接力会话的交付率与首个会话持平"
+ },
+ "lineage": {
+  "from": [
+   "h1.solo@4"
+  ]
+ },
+ "switch": "fires.H1"
+}

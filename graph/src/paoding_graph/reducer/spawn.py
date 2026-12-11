@@ -8,6 +8,11 @@
 子任务各自的上下文、各自的活动与花费；它不交付、不求助、不再分，只改它自己那一项计划（reducer.plan）。
 只有主循环能交付。内核只做机械检查：席位、计划项存在、同一项没有没做完的子任务、份额在主循环分得出的范围里、
 同时没做完的子任务不超过上限。交代写得好不好、该不该分，内核不判断。
+
+不带 usd_milli 的 spawn 从题的钱池里领（体质修炼 015，焚决 26 QY6）：分的时候不动主循环的预留，也不占题的预留；
+钱在领租约时由司南按池子定，内核照常用 fits 把关（题里占着的总数不超过上限）。子任务结束时没花完的钱随租约的
+预留一起回到题里，不回主循环。r5 里子任务判输，是因为分出去的钱扣在主循环的预留上，主循环的收尾线以那份预留作
+分母，开题不久就过线（23 第 5.1 节）：钱池这一种不碰主循环的预留。
 """
 
 from __future__ import annotations
@@ -33,8 +38,8 @@ def _v_spawn(state: State, actor: Actor, pid: str, body: Obj, cfg: Config) -> Ok
     if not wk.main_solve(lease):
         return Reject("forbidden_op", "子任务不能再分子任务：只有主循环能分")
     allowed = {"item", "brief", "usd_milli", "wall_s"}
-    if not body.keys() <= allowed or not {"item", "brief", "usd_milli"} <= body.keys():
-        return Reject("schema_error", "spawn 的字段为 item、brief、usd_milli，可选 wall_s")
+    if not body.keys() <= allowed or not {"item", "brief"} <= body.keys():
+        return Reject("schema_error", "spawn 的字段为 item、brief，可选 usd_milli（不给就从题的钱池里领）、wall_s")
     item = body.get("item")
     have = {int(x["id"]): x for x in p.get("plan") or []}
     if type(item) is not int or item not in have:
@@ -42,8 +47,9 @@ def _v_spawn(state: State, actor: Actor, pid: str, body: Obj, cfg: Config) -> Ok
     brief = body.text("brief").strip()
     if not brief or len(brief) > BRIEF_MAX:
         return Reject("schema_error", f"brief 须非空、不超过 {BRIEF_MAX} 字")
+    pooled = "usd_milli" not in body  # 体质修炼 015：不给份额的从题的钱池里领，领租约时才定多少
     usd = body.get("usd_milli")
-    if type(usd) is not int or usd < wk.SPAWN_MIN_USD_MILLI:
+    if not pooled and (type(usd) is not int or usd < wk.SPAWN_MIN_USD_MILLI):
         return Reject("schema_error", f"usd_milli 是整数，至少 {wk.SPAWN_MIN_USD_MILLI}（毫美元）")
     wall = body.get("wall_s")
     cap_wall = int(p["budget"].get("wall_s") or 0)
@@ -62,13 +68,13 @@ def _v_spawn(state: State, actor: Actor, pid: str, body: Obj, cfg: Config) -> Ok
     if len(open_now) >= wk.SPAWN_OPEN_MAX:
         return Reject("quota_exceeded", f"已有 {wk.SPAWN_OPEN_MAX} 个子任务没做完：等它们写回再分")
     room = wk.lendable(state, lease)
-    if usd > room:
+    if not pooled and cast(int, usd) > room:
         return Reject(
             "over_budget",
             f"这一份至多 {room} 毫美元：分出去之后，主循环自己没花的要留三分之一，已花的不超过新预留的 "
             f"{wk.SPAWN_SPENT_PCT}%",
         )
-    out: Body = {"lease": lease["id"], "item": item, "brief": brief, "usd_milli": usd}
+    out: Body = {"lease": lease["id"], "item": item, "brief": brief, **({} if pooled else {"usd_milli": usd})}
     if wall is not None:
         out["wall_s"] = wall
     return Ok(out)
@@ -79,6 +85,8 @@ def _a_spawn(s: State, ev: Event) -> None:
     p = s["problems"][pid]
     sp = {"id": f"sp_{ev['seq']}", **body, "seq": ev["seq"], "ts": ev["ts"]}
     s["problems"] = {**s["problems"], pid: cast(Problem, {**p, "spawns": [*(p.get("spawns") or []), sp]})}
+    if "usd_milli" not in body:  # 体质修炼 015：钱池的子任务，主循环的预留不动
+        return
     main = s["leases"][body["lease"]]
     reserve = {**main["reserve"], "usd_milli": int(main["reserve"]["usd_milli"]) - int(body["usd_milli"])}
     s["leases"] = {**s["leases"], main["id"]: cast(Lease, {**main, "reserve": reserve})}

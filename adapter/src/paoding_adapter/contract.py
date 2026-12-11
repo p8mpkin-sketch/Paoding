@@ -5,6 +5,7 @@ from typing import Any, Protocol
 from . import (
     autopilot,  # noqa: F401  自动分派与轮转的纯函数（焚决 20 BJ1–BJ3）：评测台的离线模拟赛用同一份
     carry,  # noqa: F401  接续的纯函数（焚决 24）：评测台的边界探针投影的是同一份
+    pool,  # noqa: F401  多题并行的钱池（焚决 26 QY6）：司南与工具宿主用同一份算法
 )
 from .activity import SEGMENT_MEDIA, ChainBroken, replay_segments  # noqa: F401
 from .backend import (  # noqa: F401

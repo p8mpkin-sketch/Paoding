@@ -45,7 +45,7 @@ from paoding_graph.contract import MAX_BLOB, Actor, BlobPort, GraphPort, GraphRe
 from . import activity as act
 from . import backend as be
 from . import carry as cy
-from . import creds, tunshi
+from . import creds, pool, tunshi
 from . import focusbox as fb
 from .autopilot import Params as AutoParams
 from .mcp import ToolEndpoint
@@ -117,6 +117,25 @@ def focus_box_of(gf: View, pid: str) -> dict[str, Any] | None:
     except KeyError:
         return None
     return dict(bf) if isinstance(bf, dict) and bf.get("serial") is True else None
+
+
+def parallel_of(gf: View, pid: str) -> dict[str, Any] | None:
+    """这道题开题时那一版编排（功法 H2 的 h2.sinan）里多题并行开着时的参数（焚决 26 QY6：`parallel.on`，
+    h2.sinan@7 起），带上 keep_verify（钱池要不要给复核留钱，与司南同一个判断）；关着、旧版本、或 H2 上不是
+    h2.sinan：None。"""
+    try:
+        h2 = gf.params("H2", "h2.sinan", pid)
+    except KeyError:
+        return None
+    par = pool.Params.of(h2)
+    if par is None:
+        return None
+    return {
+        "max": par.max,
+        "lead_milli": par.lead_milli,
+        "share_cap": par.share_cap,
+        "keep_verify": bool(h2.get("keep_verify_share")),
+    }
 
 
 def focus_params(gf: View) -> dict[str, Any]:
@@ -1024,7 +1043,11 @@ class SessionRunner:
         plan = {int(x["id"]): x for x in st["problems"][pid].get("plan") or []}
         title = str((plan.get(int(sp["item"])) or {}).get("title") or "")
         keep = ("id", "item", "brief", "usd_milli", "wall_s")
-        return {**{k: sp[k] for k in keep if k in sp}, "title": title}
+        out = {**{k: sp[k] for k in keep if k in sp}, "title": title}
+        if pool.pooled(sp):  # 钱池的子任务（体质修炼 015）：钱是领租约时司南从钱池里分的那一份，即这条租约的预留
+            out["usd_milli"] = int((lease.get("reserve") or {}).get("usd_milli") or 0)
+            out["pooled"] = True
+        return out
 
     def _situation(
         self,
@@ -1078,9 +1101,12 @@ class SessionRunner:
             x.focus_box = focus_box_of(for_problem(p), pid)
         if sub is not None:  # 子任务（体质修炼 011）：钱是分给它的那一份（预留），时间是给它的时限
             x.sub_item = int(sub["item"])
+            x.sub_pooled = bool(sub.get("pooled"))
             x.sub_title = str(sub.get("title") or "")
             x.sub_wall_s = int(sub["wall_s"]) if sub.get("wall_s") else None
             x.sub_used_s = max(0.0, (now - int(lease.get("issued_ts") or now)) / 1000)
+        elif "spawn" in tools and parallel_of(for_problem(p), pid) is not None:  # 多题并行（h2.sinan@7，焚决 26 QY6）
+            x.parallel = parallel_of(for_problem(p), pid)
         elif "spawn" in tools:  # 先广后深（h2.sinan@4，19 YH5）：开着才给主循环说第一遍怎么分
             x.broad_first = broad_first_of(for_problem(p), pid)
             x.autopilot = AutoParams.of(x.broad_first)  # 自动分派与轮转（h2.sinan@5，焚决 20 BJ1–BJ3）

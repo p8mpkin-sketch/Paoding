@@ -660,7 +660,6 @@ define(
             "id": doc(STR, "子任务编号 sp_<seq>"),
             "item": doc(INT, "交给它的计划项"),
             "brief": doc(ref("Tagged"), "主循环写的交代"),
-            "usd_milli": doc(INT, "从主循环的预留里分给它的钱"),
             "state": doc(
                 lit("pending", "running", "done", "failed", "dropped"),
                 "等着派、在做、写回了、没写回就结束了、没派出去这一轮就过去了",
@@ -670,6 +669,9 @@ define(
             "lease": doc(STR, "分出它的主循环租约"),
         },
         {
+            "usd_milli": doc(
+                INT, "从主循环的预留里分给它的钱；没有的是钱池的子任务，领租约时从题里剩下的钱里定（体质修炼 015）"
+            ),
             "wall_s": doc(INT, "给它的时限（秒）；没给就跟题的时限走"),
             "sub_lease": doc(STR, "为它领的那条租约；还没领没有"),
             "spent_usd_milli": doc(INT, "那条租约记下的花费"),
