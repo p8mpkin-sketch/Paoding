@@ -4,6 +4,9 @@
 后者多于不换题的串行。钱很紧时（同一份钱只够一个会话跑到收尾线的一半）自动分派不一定胜过单个会话：这是已知的
 短处，写在设计 20 第 5 节，这里核按速度给足比按份额摊薄好，并且在第一道就卡住的题组上仍胜过串行。
 
+钱池并行（焚决 26 QY6）：钱比墙钟先到线（tight）、题序事先不知道（按种子打乱）时，pool 解出的不少于按时换题的
+单个会话、多于串行，而头一道、第二道做出来与整场停下都早得多；领头的不在旁边等着花钱，钱不超。
+
 环境冷却（BJ7）：没有坏环境窗口的题组上 auto-breaker 与 auto 逐字相同（纯扩展）；带一段长坏环境窗口（env-flaky）
 时，冷却让它不再往坏环境里反复烧钱——坏环境耗时更少、花费不多于 auto，解出的不少于 auto。
 """
@@ -132,6 +135,49 @@ def test_under_environmental_failures_the_breaker_wastes_less_and_solves_at_leas
 def test_the_command_prints_one_table_per_setup(capsys):
     assert sim.main(["--seeds", "2", "--setup", "mixed", "--setup", "single", "--rate", "800"]) == 0
     out = capsys.readouterr().out
-    assert out.count("题组 ") == 2 and "每个会话每小时 800 毫美元" in out
+    assert out.count("题组 ") == 2 and "每个会话每小时 800 毫美元" in out and "打乱" not in out
+    assert sim.main(["--seeds", "2", "--setup", "tight", "--shuffle"]) == 0
+    assert "题序按种子打乱" in capsys.readouterr().out
     for p in sim.POLICIES:
         assert f"\n{p} " in out
+
+
+def test_tight_money_runs_out_before_the_window():
+    """tight 题组是“钱先到线”：一个会话不换题，钱在墙钟一半处就花完。"""
+    s = sim.SETUPS["tight"]
+    assert all(sim.run_serial(s, k).end_s <= s.window_s / 2 + 1 for k in SEEDS)
+
+
+def test_shuffled_keeps_the_items_and_is_the_same_for_every_policy():
+    s = sim.SETUPS["mixed"]
+    a, b = sim.shuffled(s, 4), sim.shuffled(s, 4)
+    assert a == b and sorted(map(str, a.need_s)) == sorted(map(str, s.need_s))
+    assert any(sim.shuffled(s, k).need_s != s.need_s for k in SEEDS)
+
+
+def test_with_tight_money_and_unknown_order_the_pool_solves_as_many_as_switching_and_much_sooner():
+    """焚决 26 QY6：钱先到线、题序不知道时，钱池并行解出的不少于按时换题、多于串行；头一道、第二道与停下都早得多
+    （不到一半）。按种子聚合断言。"""
+    s = sim.SETUPS["tight"]
+    runs = {p: [sim.POLICIES[p](sim.shuffled(s, k), k) for k in SEEDS] for p in ("serial", "switch", "pool")}
+    solved = {p: sum(x.solved for x in rs) for p, rs in runs.items()}
+    assert solved["pool"] >= solved["switch"] > solved["serial"]
+
+    def at(rs, n):
+        v = [sorted(x.solved_at.values())[n - 1] for x in rs if x.solved >= n]
+        return statistics.fmean(v)
+
+    for n in (1, 2):
+        assert at(runs["pool"], n) < at(runs["switch"], n) / 2
+    assert statistics.fmean(x.end_s for x in runs["pool"]) < statistics.fmean(x.end_s for x in runs["switch"]) / 2
+
+
+def test_the_pool_returns_unspent_money_and_never_runs_more_than_its_threads():
+    """一份没花完的回池子：容易的题组上全做出、花得比串行少；同时在跑的不超过 par（par=1 时停下的时刻不早于
+    par=4，钱一样多）。"""
+    easy = sim.SETUPS["easy"]
+    for k in SEEDS:
+        p, one = sim.run_pool(easy, k), sim.run_pool(easy, k, par=1)
+        assert p.solved == one.solved == 6
+        assert p.end_s < one.end_s
+        assert p.spent_milli <= easy.budget_milli
