@@ -80,6 +80,8 @@ def test_the_lead_hands_objects_to_pooled_subtasks_and_waits_for_them_before_del
     sps = spawns(g.state, "p1")
     assert [x["title"] for x in g.state["problems"]["p1"]["plan"]] == ["甲", "乙"]
     assert [sp["item"] for sp in sps] == [1, 2] and all("usd_milli" not in sp for sp in sps)
+    keys = [str(e["idem_key"]) for e in g.events("p1") if e["kind"] == "spawn"]
+    assert len(keys) == 2 and all(k.startswith("pool:") for k in keys)  # 存亡账签名 event:spawn:pool 数的就是这两件
     assert handed["ok"] and [h["name"] for h in handed["handed"]] == ["甲", "乙"]
     assert handed["subtasks"][0] == {
         "subtask": sps[0]["id"],

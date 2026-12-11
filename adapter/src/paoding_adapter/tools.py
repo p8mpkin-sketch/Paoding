@@ -1044,7 +1044,7 @@ class ToolHost:
             out = self.graph.submit(
                 self.s.token,
                 self.s.pid,
-                f"spawn:{self.s.lease_id}:{self._nonce}:{self._n}:{i}",
+                f"pool:{self.s.lease_id}:{self._nonce}:{self._n}:{i}",  # 存亡账签名 event:spawn:pool
                 [{"op": "spawn", "body": body}],
             )
             r = out["results"][0]
