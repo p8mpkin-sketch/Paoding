@@ -79,14 +79,22 @@ def test_cuts_fall_after_notes_after_commands_and_at_the_end():
 
 
 def test_the_repo_passes_every_gate_and_the_baseline_is_current():
-    """CI 那一步。初值与此刻逐项相同：直接在场的占比升了也要把初值跟着抬（单独一份量具改动）。"""
+    """CI 那一步。初值与此刻逐项相同：直接在场的占比升了也要把初值跟着抬（单独一份量具改动）。
+    例外只有一种：火已经升到初值里预告的下一版、初值还没按它重记的那一小段（见 `awaited`）。"""
     lines: list[str] = []
     assert bj.main(["--check", str(BASELINE)], lines.append) == 0, lines
-    assert lines == ["边界探针：记下的状态换窗后都在或读得回，直接在场的占比不比初值低"]
     base = json.loads(BASELINE.read_text(encoding="utf-8"))
     now = bj.readout()
     assert base["rule"] == bj.RULE and base["why"] and "〔" not in base["why"]
-    assert {k: v for k, v in now.items() if k != "failures"} == {k: v for k, v in base.items() if k != "why"}
+    if bj.awaited(now, base):
+        f = now["fire"]
+        assert lines == [f"{bj.PASSED}；火已是初值里预告的 {f['id']}@{f['ver']}，初值等重记"]
+        assert now["params"] == base["params"] and base["awaiting"]["why"]
+    else:
+        assert lines == [bj.PASSED]
+        assert {k: v for k, v in now.items() if k != "failures"} == {
+            k: v for k, v in base.items() if k not in ("why", "awaiting")
+        }
     assert now["failures"] == [] and set(now["shapes"]) == set(BY_NAME)
     strict = [s.name for s in bj.SHAPES if s.strict and s.items[1]]
     assert all(now["shapes"][n]["current_direct"]["of"] > 500 for n in strict)  # 这一条不是空过的
@@ -192,6 +200,48 @@ def test_the_gate_holds_the_share_shown_directly_and_voids_a_stale_baseline():
         assert any(x.startswith(f"{key} 与初值不同") for x in bj.gate(now, stale))
     missing = {**now, "shapes": {}}
     assert any("不在初值里" in x for x in bj.gate(now, missing))
+
+
+def test_a_baseline_can_announce_the_next_version_of_the_fire(tmp_path):
+    """火的版本在被量的一侧、初值在量具的一侧，不许同一个改动里动。升版之前初值先预告下一版：被量的改动合进来
+    之后探针照过，七条必须满分的照查、占比照样不许降，只有“火与初值不同”不算错；预告的不是这一版照旧红；
+    数法、参数变了照旧红；按新版重写初值时预告自动去掉。"""
+    now = bj.readout(shapes=QUICK)
+    nxt = {"id": carry.FIRE, "ver": now["fire"]["ver"]}
+    old = {**json.loads(_dump(now)), "fire": {"id": carry.FIRE, "ver": now["fire"]["ver"] - 1}}
+    assert any(x.startswith("fire 与初值不同") for x in bj.gate(now, old)) and not bj.awaited(now, old)
+    told = {**old, "awaiting": {"fire": nxt, "why": "下一版"}}
+    assert bj.awaited(now, told) and bj.gate(now, told) == []
+    other = {**old, "awaiting": {"fire": {"id": carry.FIRE, "ver": now["fire"]["ver"] + 1}}}
+    assert not bj.awaited(now, other) and any(x.startswith("fire 与初值不同") for x in bj.gate(now, other))
+    # 预告只放过火的版本：占比降了、数法或参数不同、必须满分的没满分，照旧红
+    higher = json.loads(_dump(told))
+    higher["shapes"]["常见"]["all_direct"]["permille"] += 1
+    assert [x.split("：")[0] for x in bj.gate(now, higher)][:1] == ["常见"]
+    assert any(x.startswith("params 与初值不同") for x in bj.gate(now, {**told, "params": {}}))
+    assert any(x.startswith("rule 与初值不同") for x in bj.gate(now, {**told, "rule": "0"}))
+    broken = json.loads(_dump(now))
+    broken["total"]["reachable"]["ok"] -= 1
+    assert any(x.startswith("reachable：") for x in bj.gate(broken, told))
+    # 火还是初值那一版：预告不起作用（照常逐项比）
+    same = {**json.loads(_dump(now)), "awaiting": {"fire": {"id": carry.FIRE, "ver": now["fire"]["ver"] + 1}}}
+    assert not bj.awaited(now, same) and bj.gate(now, same) == []
+    # 命令行：过了说一句等重记；重写初值不带预告
+    f = tmp_path / "b.json"
+    f.write_text(json.dumps({**told, "why": "旧的理由"}, ensure_ascii=False), encoding="utf-8")
+    lines: list[str] = []
+    real, bj.SHAPES = bj.SHAPES, QUICK
+    defaults = bj.readout.__defaults__
+    bj.readout.__defaults__ = (None, QUICK)
+    try:
+        assert bj.main(["--check", str(f)], lines.append) == 0
+        assert lines == [f"{bj.PASSED}；火已是初值里预告的 {carry.FIRE}@{nxt['ver']}，初值等重记"]
+        assert bj.main(["--write", str(f)], lines.append) == 0
+    finally:
+        bj.SHAPES = real
+        bj.readout.__defaults__ = defaults
+    doc = json.loads(f.read_text(encoding="utf-8"))
+    assert "awaiting" not in doc and doc["fire"] == nxt and doc["why"] == "旧的理由"
 
 
 def test_the_params_come_from_the_fire_and_can_be_overridden():

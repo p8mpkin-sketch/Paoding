@@ -111,18 +111,30 @@ class Session:
     gate_refusals: dict[str, int] = field(default_factory=dict)
     # 接续（焚决 24，h4.carry 开着时会话运行器置上）。carry_anchored 即火的同名参数（核不核留档编号）；
     # carry_lines 是三条线（没接运行流水即 None：笔记照记，不因笔记换窗）；carry_size 是最近一次模型请求的上下文
-    # 大小（token）；carry_nudge 是到软线时随工具返回带的那句话，carry_nudged 是这个窗口说过了没有；
-    # carry_asking 是硬线那一轮（会话运行器请模型补一笔）。
+    # 大小（token）；carry_nudge 是到软线时随工具返回带的那句话（什么时候说过见下面的 carry_nudged_at）；
+    # carry_asking 是到了硬线、正在请模型补一笔（会话运行器发的那一轮，或工具端拦下调用时带的那句）。
     # checkpoint 记下一笔之后置两样：note_at 是这一笔是第几次工具调用（硬线时看最近记没记过）；carry_switch 是
-    # 这一笔要不要换窗、哪一种（topic | soft | hard），会话运行器在安全的中断点换，换完清掉
+    # 这一笔要不要换窗、哪一种（topic | soft | hard），会话运行器在安全的中断点换，换完清掉。
+    # @4 起到线之后在工具端拦（设计 24 第 5.4 节）：carry_p 是火的参数；carry_due 是这个窗口到了硬线（会话运行器据
+    # 运行流水置上）；carry_asked 是拦下调用、请模型先记一笔已经说了几次；carry_held 是有一次调用正被拦着等换窗
+    # （会话运行器看到就打断这一轮），carry_gate 在这一轮 CLI 结束时放开它；carry_unrun 是这个窗口里拦下没执行的调用
+    # （新窗口的开局里列出来）；carry_calls0 是这个窗口开起时会话已经调过几次工具（头一个窗口是 None）；
+    # carry_nudged_at 是软线那一句上一次是第几次调用时说的
     carry_anchored: bool = True
     carry_lines: dict[str, int] | None = None
     carry_size: int = 0
     carry_nudge: str = ""
-    carry_nudged: bool = False
+    carry_nudged_at: int | None = None
     carry_asking: bool = False
     carry_switch: str | None = None
     note_at: int | None = None
+    carry_p: dict[str, Any] | None = None
+    carry_due: bool = False
+    carry_asked: int = 0
+    carry_held: bool = False
+    carry_gate: threading.Event = field(default_factory=threading.Event)
+    carry_unrun: list[dict[str, Any]] = field(default_factory=list)
+    carry_calls0: int | None = None
 
 
 class EnvPort(TaskEnvPort, Protocol):
@@ -169,6 +181,8 @@ def _err(code: str, detail: str) -> dict[str, Any]:
     return {"ok": False, "code": code, "detail": detail}
 
 
+CARRY_PASS = ("checkpoint", "deliver", "writeback")  # 接续到线之后也照常执行的工具
+CARRY_HOLD_S = 10.0  # 接续：拦下的调用至多拦这么久（会话运行器没来打断，例如正要收尾），之后照样回那句“没有执行”
 RATE_MIN_S = 60  # 估花钱速度至少要看这么多秒的会话（autopilot 规则 5）
 # 环境冷却的排期（autopilot 规则 8，设计 21 BJ7）：与离线模拟赛 eval/.../sim.py 的 ENV_STREAK/ENV_COOL_* 对齐，
 # 两边一致模拟赛的读数才作得了数。一项的子任务接连这么多次因环境故障结束就冷却它，窗口越等越长、封顶 CAP。
@@ -283,6 +297,17 @@ class ToolHost:
         self._n += 1
         t0 = time.monotonic()
         self._meta = {}  # 这次调用的旁注（运行流水用，不进返回）
+        stop = self._switching(name, args)
+        if stop is not None:  # 接续：到线了、或定了要换窗——这次调用不执行，别的随返回带的东西也不取（留给新窗口）
+            out, hold = stop
+            self.s.calls.append({"n": self._n, "tool": name, "args": args, "result": out})
+            if self.on_call is not None:
+                self.on_call(name, out, 0, self._meta)
+            if hold:  # 拦着不回：会话运行器看到就打断这一轮。此刻 CLI 在等工具，没有在途的模型请求
+                self.s.carry_held = True
+                self.s.carry_gate.wait(CARRY_HOLD_S)
+                self.s.carry_held = False
+            return out
         with self._busy_lock:
             self.busy += 1
         try:
@@ -307,6 +332,41 @@ class ToolHost:
             self.on_call(name, out, int((time.monotonic() - t0) * 1000), self._meta)
         return out
 
+    # ---------- 接续：到线之后在工具端拦（焚决 24 第 5.4 节，h4.carry@4） ----------
+
+    def _mask(self, t: str) -> str:
+        return creds.mask(t, self.s.secrets)[0] if self.s.secrets else t
+
+    def _switching(self, name: str, args: Any) -> tuple[dict[str, Any], bool] | None:
+        """这次调用要不要拦下不执行。返回（给模型的话，要不要拦着等会话运行器打断）；不拦是 None。
+
+        两种时候拦：一笔笔记已经定了要换窗（checkpoint 的返回请它结束这一轮，它没停手）；这个窗口到了硬线。
+        到了硬线而最近没记过笔记：头几次（ask_calls）不拦着等，只是不执行，把“先记一笔”那句话连同还没记的命令
+        落在哪当作这次调用的返回，模型接着记就行，省掉中断再续接的那一圈；它不理会，再拦着等打断。
+        checkpoint 从不拦；交付与写回也不拦（它们结束这个会话，用不着换窗）。以前是等一个“工具不在途、事件流
+        静下来”的空当才打断：模型连着调工具就没有空当，到线之后还要多走几步；打断时模型的请求常常在途，照样
+        计费、输出丢掉（r9）。拦在这里两样都没有。"""
+        s = self.s
+        p = s.carry_p
+        if p is None or s.carry_lines is None or s.closing or name in CARRY_PASS or name not in s.tools:
+            return None
+        if s.carry_switch is None and not s.carry_due:
+            return None
+        s.carry_unrun.append({"tool": name, "input": args})
+        if s.carry_switch is None:
+            fresh = s.note_at is not None and self._n - 1 - s.note_at <= int(p["ask_fresh_calls"])
+            if not fresh and "checkpoint" in s.tools and s.carry_asked < int(p["ask_calls"]):
+                s.carry_asked += 1
+                s.carry_asking = True
+                self._meta["told"] = "ask"
+                where = carry.unnoted(
+                    carry.ledger_rows(self.reader.state, s.pid, self._mask, p),
+                    carry.notes_of(self.reader.state["artifacts"], s.pid, self._blob),
+                )
+                return _err(carry.SWITCHING, f"{carry.NOT_RUN}{p['ask']}{where}"), False
+        self._meta["told"] = "held"
+        return _err(carry.SWITCHING, str(p.get("held") or carry.HELD)), True
+
     # ---------- 做完模型：随工具返回带的几样（17 §5.3、§4.3、§9.4） ----------
 
     def _situated(self, name: str, args: Any, out: dict[str, Any]) -> dict[str, Any]:
@@ -319,11 +379,37 @@ class ToolHost:
         lines = self._crossed()
         if lines:
             extra["crossed"] = lines
-        # 接续开着：上下文到软线时说一次（每个窗口一次），请模型记一笔好换窗（焚决 24 第 5.4 节）
+        # 接续开着：上下文到了软线，请模型记一笔好换窗（焚决 24 第 5.4 节）。先说一次；它没记，每隔 nudge_every 次
+        # 调用再说一次（r9：只说一次的那句多半没被理会）。带上还没记的命令落在哪
         ln = self.s.carry_lines
-        if ln and not self.s.carry_nudged and name != "checkpoint" and self.s.carry_size >= ln["soft"]:
-            self.s.carry_nudged = True
-            extra["context"] = self.s.carry_nudge
+        if ln and name != "checkpoint" and self.s.carry_size >= ln["soft"]:
+            every = int((self.s.carry_p or {}).get("nudge_every") or 0)
+            at = self.s.carry_nudged_at
+            if at is None or (every > 0 and self._n - at >= every):
+                self.s.carry_nudged_at = self._n
+                where = carry.unnoted(
+                    carry.ledger_rows(self.reader.state, self.s.pid, self._mask, self.s.carry_p or {}),
+                    carry.notes_of(self.reader.state["artifacts"], self.s.pid, self._blob),
+                )
+                extra["context"] = f"{self.s.carry_nudge}{where}"
+                self._meta["told"] = "soft"
+        # 接续开着：刚跑完的这条命令换了工作对象，而上一个对象上连做了好几次、一笔没记——请它把上一件记一笔
+        # （记成做完或放下的，过了地板线就地换一个干净窗口：串行的一题一窗）。软线那句这一次已经说了就不重复：
+        # 它带着同一段命令落在哪。只在换的那一条命令上说，不拦。这次调用自己没留档的（转了后台、没跑成）不看：
+        # 账的末尾还是上一条命令，看了就把同一次换手再说一遍
+        cp = self.s.carry_p
+        made = out.get("artifact")
+        if cp and cp.get("moved") and made and "context" not in extra and "checkpoint" in self.s.tools:
+            rows = carry.ledger_rows(self.reader.state, self.s.pid, str, cp)
+            last = next((r for r in reversed(rows) if r["kind"] == "exec"), None)
+            m = (
+                carry.moved(rows, carry.notes_of(self.reader.state["artifacts"], self.s.pid, self._blob), cp)
+                if name == "exec" and last is not None and last["id"] == made
+                else None
+            )
+            if m is not None:
+                extra["context"] = carry.moved_words(m, cp)
+                self._meta["told"] = "moved"
         sig = sit.signature(name, args if isinstance(args, Mapping) else {})
         if sit.failed(name, out):
             n = self._fails[sig] = self._fails.get(sig, 0) + 1
@@ -645,8 +731,9 @@ class ToolHost:
         已确认的事实每条要带留档编号，这里当场核（存在、属于本题、类别可采信），核不过的不丢、记成未核实，并在
         这次返回里就告诉模型是哪条、为什么。核过的这一笔以会话令牌登记为 authored 类留档，parents 指上一笔，
         成链：之后它是账的一部分，换窗、会话重起都从账里拼现状。凭据先遮掉。
-        返回里回显现有的事项名（免得同一件事前后两个名字）。这一笔要不要换窗由三条线定（carry.on_note），
-        硬线那一轮收下即换；要换时请模型结束这一轮，会话运行器在安全的中断点换。"""
+        返回里回显现有的事项名（免得同一件事前后两个名字）。这一笔要不要换窗由三条线定（carry.on_note；刚换过窗、
+        还没调够 min_gap_calls 次工具的不换），到了硬线之后收下即换；要换时请模型结束这一轮，它不停手，下一次
+        别的工具调用在工具端拦下（_switching）。要换之前可以接着记：手上不止一件事的，一件一笔。"""
         try:
             got = carry.parse(a.raw)
         except carry.Bad as e:
@@ -655,6 +742,8 @@ class ToolHost:
         arts = self.reader.state["artifacts"]
         note = carry.check(got, lambda r: carry.ref_why(arts, self.s.pid, r), self.s.carry_anchored)
         before = carry.notes_of(arts, self.s.pid, self._blob)
+        cp = self.s.carry_p or {}
+        span = carry.spanned(carry.ledger_rows(self.reader.state, self.s.pid, str, cp), before, cp)
         data = carry.note_bytes(note, self.s.lease_id)
         body: dict[str, Any] = {
             "hash": self.blobs.put(data),
@@ -677,9 +766,13 @@ class ToolHost:
         folded = carry.fold([*before, {**note, "id": aid}])
         self.s.note_at = self._n
         ln = self.s.carry_lines
-        switch = (
-            "hard" if self.s.carry_asking else carry.on_note(self.s.carry_size, note.get("state"), ln) if ln else None
-        )
+        switch: str | None = None
+        if ln and (self.s.carry_asking or self.s.carry_due):
+            switch = "hard"
+        elif ln:
+            since = None if self.s.carry_calls0 is None else self._n - 1 - self.s.carry_calls0
+            gap = int((self.s.carry_p or {}).get("min_gap_calls") or 0)
+            switch = carry.on_note(self.s.carry_size, note.get("state"), ln, since, gap)
         # 上一笔已经要换窗、还没换成（模型没停手，接着又记了一笔）：这一笔不把它取消掉
         switch = self.s.carry_switch = switch or self.s.carry_switch
         res: dict[str, Any] = {
@@ -687,9 +780,12 @@ class ToolHost:
             "noted": aid,
             "items": carry.names(folded),
             "detail": "记下了。不要再调用别的工具，直接结束这一轮：系统换一个新窗口，带着进度账与工作区接着做。"
+            "（手上还有别的事没记，先接着用 checkpoint 一件记一笔。）"
             if switch
             else "记下了，接着做。",
         }
+        if span:  # 这一笔收束的那一段跨了不止一件事：照实说落在哪，请它分开记
+            res["span"] = span
         if note.get("unverified"):
             res["unverified"] = [{"fact": x["fact"], "why": x["why"]} for x in note["unverified"]]
         if masked:
@@ -700,13 +796,14 @@ class ToolHost:
         """show 的两种列法（焚决 24 第 5.5 节，h4.carry 开着才有）：从账里取笔记链与活动清单，交给纯函数
         carry.listed。读回的东西照常进窗口。"""
         arts, pid = self.reader.state["artifacts"], self.s.pid
+        p = self.s.carry_p or {}
         rng = a.array("range", None)
         if rng and (len(rng) != 2 or not all(isinstance(x, int) and not isinstance(x, bool) for x in rng)):
             raise BadBody("range 须为两个整数 [起, 止]（序号）")
         return carry.listed(
             lst,
             carry.notes_of(arts, pid, self._blob),
-            carry.activity(arts, pid, lambda t: creds.mask(t, self.s.secrets)[0] if self.s.secrets else t),
+            carry.ledger_rows(self.reader.state, pid, self._mask, p),
             item=a.opt_string("item"),
             rng=(int(rng[0]), int(rng[1])) if rng else None,
         )

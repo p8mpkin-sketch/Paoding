@@ -31,9 +31,10 @@ PRE_R7 = "7d7897593352cd8433ed384789720edec03a28823743fa8c4849db7788aced75"
 
 
 # 账即记忆那一件打开的那条臂（焚决 24 第 7 节；存档原件，仓库缺省不动）：在 CARRY_ARM_BASE 那一版功法上，H3 的
-# h3.base@3 换成炼档 004 的火组成员 h3.base@6（工具面多 checkpoint），H4 多 h4.carry@3（与 @2 只差参数 on 为真）。
+# h3.base@3 换成炼档 004 的火组成员 h3.base@6（工具面多 checkpoint），H4 多 h4.carry@5（与 @4 只差参数 on 为真）。
 # 实战里经环境变量指到的就是存档里这一份；要在别的功法上开这一件，得照样另推一份、另存档。
-CARRY_ARM = "d9a226cc72d710639b0f2c2681445af53bf1db6543f404bbc150370d82ba126a"
+# 上一版的那条臂（h4.carry@3 = @2 置开，d9a226cc…）留在存档里不动。
+CARRY_ARM = "4d23b8814dd196d86587efbdd5011b31e99b96c772e0eef3cef5510a5545d794"
 CARRY_ARM_BASE = "83d725fb8d1e3ff3bfc5d61b0703f2f0e4a46eb271cda1c6dcc1fb83fa9186de"
 
 

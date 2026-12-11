@@ -39,8 +39,9 @@ from typing import Any
 LOG = logging.getLogger("adapter")
 
 FIELDS: Mapping[str, frozenset[str]] = {
-    # list：show 用的是接续的哪一种列法（activity | notes；别的调用没有这个键）
-    "tool": frozenset({"lease", "tool", "ok", "code", "ms", "list"}),
+    # list：show 用的是接续的哪一种列法（activity | notes；别的调用没有这个键）；told：接续随这次返回对模型说了
+    # 哪一种话（soft | moved | ask | held，只有枚举值；没说即没有这个键）
+    "tool": frozenset({"lease", "tool", "ok", "code", "ms", "list", "told"}),
     "session": frozenset(
         {
             "lease",
@@ -67,6 +68,9 @@ FIELDS: Mapping[str, frozenset[str]] = {
             "trigger",
             "tokens",
             "landing",
+            # @4：到硬线请模型补一笔说了几次；换窗前在工具端拦下没执行的调用几次
+            "asked",
+            "held",
         }
     ),
     "sched": frozenset({"event", "why", "role", "target", "lease", "in_flight", "retry", "wait_s"}),

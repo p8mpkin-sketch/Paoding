@@ -143,7 +143,9 @@ def stderr_file(cwd: Path) -> IO[bytes]:
 
 TTL_S = 120
 STALL_GRACE_S = 10  # 停滞中断之后这么久还不退就终止
-CARRY_SETTLE_S = 1.0  # 接续的中断点：工具不在途、结果都记下了，事件流还要静这么久（焚决 22 第 5.7 节）
+CARRY_SETTLE_S = 1.0  # 接续兜底的中断点：工具不在途、结果都记下了，事件流还要静这么久（焚决 22 第 5.7 节）
+CARRY_WAIT_S = 60.0  # 该换窗了却既没等到这一轮结束、也没拦到工具调用：等这么久才走兜底的中断点
+CARRY_CUT_GRACE_S = 5.0  # 工具端拦着一次调用、已经打断了 CLI：这么久还不退就终止它（新窗口不续旧会话，终止无妨）
 # CLI 流式吐思考时每一小段发一条的进度事件（type=system）：一条两百来字节，有用的只有估计的 token 数。长会话里它能占
 # 会话记录的绝大部分，一场几个小时、思考多的会话因此超过 Blob 上限、登记不进去。读线程照样拿它刷新“最后有输出”的时刻
 # （停滞判断与接续的静默窗口不变），但不收进 events；会话记录里只留每种的条数（progress 一栏）
@@ -432,6 +434,7 @@ class SessionRunner:
         s.tool_order = tool_order(gf)
         s.secrets = creds.found(statement)  # 原话里的凭据：写进扩权申请与交付之前逐字遮盖（creds.py）
         s.carry_anchored = bool(carry.get("anchored", True)) if carry is not None else True
+        s.carry_p = carry  # 开着才有；到线之后在工具端拦要用它（还要接了运行流水，见下面 carry_lines）
         host = ToolHost(
             s,
             self.graph,
@@ -1135,13 +1138,14 @@ class SessionRunner:
                 # 新窗口一次工具调用都还没有就又到硬线：任务包加“⑧ 接续”本身就超线，再换也一样。这个会话不再
                 # 换窗（笔记照记），交给 CLI 自己压，免得原地打转
                 LOG.warning("会话 %s 换窗后一次工具调用都没有就又到线：不再换窗，交给 CLI 自己压", row.get("lease"))
-                s.carry_lines, s.carry_switch = None, None
+                s.carry_lines, s.carry_switch, s.carry_due = None, None, False
                 if lv is not None:
                     lv["carry"] = None
                 return
             if since < int(c["p"]["min_gap_calls"]):
                 return  # 刚换过窗：隔几次工具调用再说，免得来回换
-        c["due"] = n  # 会话运行器在工具不在途时中断这一轮，回头在 _carry 里换窗
+        c["due"] = n  # 到硬线了：下一次工具调用在工具端拦下（tools._switching）；没有工具调用就等这一轮结束
+        s.carry_due = True
 
     def _project(
         self,
@@ -1152,19 +1156,22 @@ class SessionRunner:
         ws: Path,
         recent: list[dict[str, Any]],
         p: Mapping[str, Any],
+        unrun: Sequence[Mapping[str, Any]] = (),
     ) -> tuple[dict[str, Any], str]:
-        """此刻的账投影成“⑧ 接续”一节（cy.project）：笔记链与活动清单从账里取，后台任务、工作区目录取现状。"""
+        """此刻的账投影成“⑧ 接续”一节（cy.project）：笔记链与活动清单（连同每条命令的工作对象）从账里取，后台任务、
+        工作区目录取现状；unrun 是上一窗在换窗前拦下没执行的调用。"""
         arts = self.reader.state["artifacts"]
         envs = self.cfg.task_envs
         return cy.project(
             kind=kind,
             n=n,
             notes=cy.notes_of(arts, pid, lambda h: bytes(self.blobs.get(h))),
-            rows=cy.activity(arts, pid, lambda t: creds.mask(t, s.secrets)[0] if s.secrets else t),
+            rows=cy.ledger_rows(self.reader.state, pid, lambda t: creds.mask(t, s.secrets)[0] if s.secrets else t, p),
             jobs=envs.jobs(pid) if envs is not None else [],
             workspace=cy.listing(ws),
             recent=recent,
             p=p,
+            unrun=unrun,
         )
 
     def _carry(
@@ -1180,22 +1187,29 @@ class SessionRunner:
         """换一个新窗口接着做。新窗口的内容是对账的一次投影（不调模型）：按此刻的账渲染任务包，后面接“⑧ 接续”
         一节与续接词，整体登记为接续包（parents 指上一份），起一个新的 CLI 会话（同一个租约、新的会话标识）。
         来由三种：一笔笔记把事项记成了做完或放下（topic）、软线之后记了一笔（soft）、到了硬线（hard）。
-        硬线而最近没记过笔记：先在当前窗口请模型补一笔（至多一轮）；补不出来照样换，新窗口里只有系统从账里
-        取的东西。（新窗口一开就又到硬线的，_turn_row 已经让这个会话不再换窗，走不到这里。）"""
+        硬线而最近没记过笔记：请模型补一笔，补不出来照样换，新窗口里只有系统从账里取的东西。请的办法两种：
+        到线之后它还在调工具，工具端拦下那次调用、把这句话当返回（tools._switching，不用中断再续接）；它到线那一次
+        回复之后没调工具就停了，在当前窗口续一轮请它（至多一轮）。工具端已经请过的不再续这一轮。
+        （新窗口一开就又到硬线的，_turn_row 已经让这个会话不再换窗，走不到这里。）"""
         lv = self.live[plan.lease_id]
         p = c["p"]
         tokens = int(c["due"] or s.carry_size)
         fresh = s.note_at is not None and len(s.calls) - s.note_at <= int(p["ask_fresh_calls"])
-        if s.carry_switch is None and not fresh and c["tool"] and c["tool"] in s.tools:
+        asked = s.carry_asked  # 工具端已经请过几次
+        if s.carry_switch is None and not fresh and not asked and c["tool"] and c["tool"] in s.tools:
             c["asking"], c["cut"], c["ask_at"] = True, False, len(s.calls)
-            s.carry_asking = True
+            s.carry_asking, s.carry_asked = True, 1  # 续的这一轮算说了一次：工具端接着说，合计不过 ask_calls 次
+            s.carry_gate.clear()
             plan.resume, plan.user_prompt = True, str(p["ask"])
             status = self._round(plan, rec, pid, token)
-            c["asking"] = s.carry_asking = False
+            c["asking"] = False
+            asked = s.carry_asked
             if status is not None or lv["killed"] or s.delivered or s.written or s.asked_wait:
                 c["due"], c["cut"], s.carry_switch = None, False, None  # 交付了、被停了或出错了：不接续，照常收场
+                s.carry_asking = s.carry_due = False
                 return status
         kind, s.carry_switch = s.carry_switch or "hard", None
+        unrun = list(s.carry_unrun)
         n = c["n"] + 1
         # 这个窗口里最后几对调用的原文（硬线那一轮里模型接着做的也算）；记笔记的调用不占位置：内容已经在进度账里；
         # 软线那一句（工具返回里的 context）只对上一窗有意义，不带
@@ -1205,8 +1219,9 @@ class SessionRunner:
             int(p["pair_chars"]),
             skip=c["tool"] or "",
             drop=("context",),
+            skip_code=cy.SWITCHING,
         )
-        carried, text = self._project(kind, n, pid, s, plan.workspace, recent, p)
+        carried, text = self._project(kind, n, pid, s, plan.workspace, recent, p, unrun)
         view = self.reader.budget(pid)  # 处境取此刻的数（与续接时同一组）
         sit.usd_spent = int(view["spent"].get("usd_milli", 0))
         sit.lease_spent = lease_spent(self.reader.state, plan.lease_id)
@@ -1244,7 +1259,10 @@ class SessionRunner:
             at=len(rec.events),
             req0=task.requests if task is not None else 0,
         )
-        s.carry_size, s.carry_nudged = 0, False  # 新窗口从头量；软线那一句每个窗口说一次
+        s.carry_size, s.carry_nudged_at = 0, None  # 新窗口从头量；软线那一句从头说
+        s.carry_due = s.carry_asking = s.carry_held = False
+        s.carry_asked, s.carry_unrun, s.carry_calls0 = 0, [], len(s.calls)
+        s.carry_gate.clear()
         (self.cfg.telemetry or NO_TELEMETRY).emit(
             pid,
             "session",
@@ -1256,6 +1274,11 @@ class SessionRunner:
             trigger=kind,
             tokens=tokens,
             landing=int(carried["chars"]),
+            asked=asked,  # 到硬线请模型补一笔说了几次（续的那一轮算一次，其余是工具端拦下调用时说的）
+            held=len(unrun),  # 换窗前拦下没执行的调用几次
+            # 到这一刻这个租约已经放行过几个请求：这一行之后才记账、编号又不大于它的 turn 行，是上一窗还在途的
+            # 请求迟到了（上游照样跑完、照样计费，输出丢了）。读数据此数迟到的请求
+            requests=int(c["req0"]),
         )
         LOG.info("会话 %s 第 %d 次接续（%s，%s，%d token，线 %d）", plan.lease_id, n, kind, mode, tokens, line)
         return self._round(plan, rec, pid, token)
@@ -1324,6 +1347,8 @@ class SessionRunner:
         rec.rounds += 1
         argv, env = self.cfg.binding.command(plan)
         lv = self.live.get(plan.lease_id, {})
+        if lv.get("carry") is not None:
+            lv["carry"]["s"].carry_gate.clear()  # 上一轮收场时放开过：这一轮要拦调用，得重新关上
         try:
             proc = self.launcher(argv, {**env, **lv.get("env", self.cfg.extra_env)}, plan.workspace)
         except OSError as e:  # 命令不存在、没有执行权限等：记下来，按失败释放租约，不让租约悬到过期
@@ -1340,6 +1365,7 @@ class SessionRunner:
         turns = [0]
         open_uses: set[str] = set()  # CLI 发出了、还没在事件流里见到结果的工具调用（接续只在它为空时中断）
         wanted: list[float | None] = [None]  # 这一轮里头一次看到要接续的时刻
+        cut_at: list[float | None] = [None]  # 工具端拦着调用、打断 CLI 的时刻（过了宽限还不退就终止）
         # 提示词说有的工具，CLI 起来时报的清单里都该有（backend.FILE_TOOLS 的来历）。驱动程序的会话不报文件工具，不核
         expected = (
             {*be.FILE_TOOLS, *(f"mcp__{be.MCP_NAME}__{t}" for t in plan.proxy_tools)} if plan.program is None else set()
@@ -1393,9 +1419,9 @@ class SessionRunner:
             now = self.clock()
             c = lv.get("carry")
             if c is not None and not c["cut"] and not lv.get("closing"):
-                # 接续（焚决 24）：到硬线了，或一笔笔记要换窗。等工具不在途时中断（不切开调用与结果）；还要等事件流
-                # 静下来：到线的那次回复刚到、CLI 还没把它要的工具调用写进事件流的那一刻，看着也是“不在途”。
-                # 硬线请模型补一笔的那一轮：那一笔收下了才断；模型不理会、接着调了 ask_calls 次别的工具，也不再等
+                # 接续（焚决 24）：到硬线了，或一笔笔记要换窗。@4 起换在两个干净的地方：模型自己结束这一轮（下面
+                # 不管，回头 _carry_on 换）；它没停手、又调了工具，工具端把那次调用拦着不回（tools._switching），这里
+                # 看到就打断——此刻 CLI 在等工具，没有在途的模型请求，不多走一步，也不白算一次钱。
                 cs: Session = c["s"]
                 if c["asking"]:
                     want = cs.carry_switch is not None or len(cs.calls) - c["ask_at"] >= int(c["p"]["ask_calls"])
@@ -1404,14 +1430,23 @@ class SessionRunner:
                 if want and wanted[0] is None:
                     wanted[0] = now
                 host_now = lv.get("host")
-                if (
+                if cs.carry_held:
+                    c["cut"], cut_at[0] = True, now
+                    _signal(proc, signal.SIGINT)
+                elif (
+                    # 兜底：拦不到的情形（它只用 CLI 自带的文件工具，不经我们的工具宿主）。等够 CARRY_WAIT_S 还没换成，
+                    # 照老办法找一个空当打断：工具不在途、每个调用都见到了结果、事件流静了 CARRY_SETTLE_S
                     want
+                    and now - (wanted[0] or now) >= CARRY_WAIT_S
                     and not open_uses
                     and (host_now is None or not host_now.busy)
-                    and now - max(last[0], wanted[0] or now) >= CARRY_SETTLE_S
+                    and now - last[0] >= CARRY_SETTLE_S
                 ):
                     c["cut"] = True
                     _signal(proc, signal.SIGINT)
+            if c is not None and cut_at[0] is not None and now - cut_at[0] > CARRY_CUT_GRACE_S:
+                cut_at[0] = None  # 拦着调用打断了它，它不退：终止（只做一次），回头照样换窗
+                _terminate(proc)
             if lv.get("unbounded"):  # 做完模型（17 §4.4）：工具在途时不计时；模型一侧真的没有输出才中断，回头续接
                 host = lv.get("host")
                 if host is not None and host.busy:
@@ -1443,6 +1478,9 @@ class SessionRunner:
             time.sleep(0.05)
         t.join(timeout=5)
         rec.exit_codes.append(proc.wait())
+        gate = lv.get("carry")
+        if gate is not None:
+            gate["s"].carry_gate.set()  # 这一轮 CLI 退了：工具端拦着的那次调用可以回了（回给谁都无妨）
         if status or rec.exit_codes[-1] != 0:
             tail = _tail(plan.workspace.parent / CLI_STDERR)
             LOG.warning(
@@ -1491,9 +1529,10 @@ def _tool_rows(
     failed = out.get("ok") is False
     # show 的两种列法（接续开着才有，焚决 24 第 5.5 节）记下是哪一种：读数数“找回用没用上”
     lst = {"list": out["list"]} if out.get("list") in cy.LEDGER_LISTS else {}
-    tel.emit(
-        pid, "tool", lease=lease_id, tool=name, ok=not failed, code=out.get("code") if failed else None, ms=ms, **lst
-    )
+    # 接续随这次返回对模型说了哪一种话（软线提醒、换了工作对象、到线请它先记一笔、拦着等换窗）：读数数说了几次
+    told = {"told": meta["told"]} if meta.get("told") in cy.TOLD else {}
+    err = out.get("code") if failed else None
+    tel.emit(pid, "tool", lease=lease_id, tool=name, ok=not failed, code=err, ms=ms, **lst, **told)
     code = out.get("exit_code")
     for target in meta.get("net") or ():
         tel.emit(pid, "net", lease=lease_id, target=target, exit=code if type(code) is int else None, ms=ms)

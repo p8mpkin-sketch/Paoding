@@ -89,12 +89,17 @@ class ToolEndpoint:
 
             def _send(self, code: int, obj: dict[str, Any] | list[dict[str, Any]] | None) -> None:
                 data = b"" if obj is None else json.dumps(obj, ensure_ascii=False).encode()
-                self.send_response(code)
-                if obj is not None:
-                    self.send_header("content-type", "application/json")
-                self.send_header("content-length", str(len(data)))
-                self.end_headers()
-                self.wfile.write(data)
+                try:
+                    self.send_response(code)
+                    if obj is not None:
+                        self.send_header("content-type", "application/json")
+                    self.send_header("content-length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                except OSError:
+                    # 客户端已经走了（CLI 在等这次调用时被中断：换窗时工具端拦着的那一次就是这样收场的）。调用的结果
+                    # 工具宿主已经记下，回不回都无妨；不让它变成一屏的异常栈
+                    self.close_connection = True
 
             def do_POST(self) -> None:
                 parts = self.path.split("/")
