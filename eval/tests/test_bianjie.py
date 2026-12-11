@@ -49,6 +49,34 @@ def test_a_ledger_goes_down_the_same_road_as_a_real_note():
     assert [a for a, _ in led.events] == [f"a_{i + 1}" for i in range(len(led.events))]
 
 
+def test_the_ledger_says_where_each_command_went_and_keeps_that_truth_apart():
+    """第 2 版数法：命令带着出站的目标（与执行层记在出处里的同一形状）。每个事项一个工作对象，实例后缀不时换；
+    谁都连的那个目标是开题时给的、没有 granted。真值（这条命令时手上是哪个对象）造账时另记，不经被量的代码；
+    被量的代码从出处算出来的与它逐条相同（门的第 9 条按段数的就是这个）。"""
+    led = bj.build(BY_NAME["长场"], 1)
+    execs = [(aid, a) for aid, a in led.events if a["class"] == "exec"]
+    assert list(led.hand) == [aid for aid, _ in execs]
+    objects = {h for h in led.hand.values() if h is not None}
+    assert len(objects) >= 3 and all(h.startswith("svc") and h.rsplit(":", 1)[1].isdigit() for h in objects)
+    touched = [t[4:] for _, a in execs for t in a["exec"]["touched"]]
+    assert bj.RELAY in touched and all(t == bj.RELAY or t.startswith("svc") for t in touched)
+    hosts = {t.rsplit(":", 1)[0] for t in touched if t != bj.RELAY}
+    assert len(hosts) > len(objects)  # 同一个对象换过实例
+    quiet = [aid for aid, a in execs if all(t[4:] == bj.RELAY for t in a["exec"]["touched"])]
+    assert any(led.hand[aid] is not None for aid in quiet)  # 没连自己的目标的命令：沿用上一条的
+    assert [r for r in led.scope if "granted" not in r] == [
+        {"resource": "net", "pattern": bj.RELAY, "actions": ["connect"]}
+    ]
+    assert len([r for r in led.scope if "granted" in r]) == len(objects)
+    _, rows = bj._view(led, led.events, P)
+    assert {r["id"]: r.get("focus") for r in rows if r["kind"] == "exec"} == led.hand
+    assert bj._foci(led, [aid for aid, _ in execs[:0]]) == []
+    some = bj._foci(led, [aid for aid, _ in execs])
+    assert [n for _, n in some if _ is not None] == sorted((n for k, n in some if k is not None), reverse=True)
+    bare = [bj.build(BY_NAME["没有笔记"], i) for i in range(BY_NAME["没有笔记"].seeds)]
+    assert sum(1 for x in bare if set(x.hand.values()) - {None}) > len(bare) // 2  # 没有笔记的账多半也有对象
+
+
 def test_the_truth_is_kept_apart_from_the_code_under_measure():
     """真值是造账时另记的：被整栏覆盖的单元算作废（归拢之后确实不在了），其余的归拢之后都在；状态取最后写的。"""
     led = bj.build(BY_NAME["长场"], 2)
@@ -98,6 +126,8 @@ def test_the_repo_passes_every_gate_and_the_baseline_is_current():
     assert now["failures"] == [] and set(now["shapes"]) == set(BY_NAME)
     strict = [s.name for s in bj.SHAPES if s.strict and s.items[1]]
     assert all(now["shapes"][n]["current_direct"]["of"] > 500 for n in strict)  # 这一条不是空过的
+    assert all(now["shapes"][n]["left_direct"]["of"] > 40 for n in strict)  # 第 2 版加的两条也不是空过的
+    assert all(sh["focus"]["of"] > 200 for sh in now["shapes"].values())
     assert now["shapes"]["超大"]["classes"]["事实"]["two_shows"] > 0  # 事项多过一览上限的，读回要两次
     assert all(d["lost"] == 0 for sh in now["shapes"].values() for d in sh["classes"].values())
 
@@ -130,6 +160,8 @@ def _drop_section(text: str, head: str) -> str:
         ("within_budget", lambda t: t + "x" * 40_000),
         ("mechanical", lambda t: _drop_section(t, "## 最近的操作")),
         ("mechanical", lambda t: _drop_section(t, "## 上一窗最后几次调用的原文")),
+        ("left_direct", lambda t: _drop_section(t, "## 上一笔笔记留下的")),
+        ("focus", lambda t: t.replace("（这一段里，", "（")),
     ],
 )
 def test_a_broken_projection_trips_its_gate(monkeypatch, gate, change):
@@ -150,6 +182,19 @@ def test_a_projection_that_depends_on_anything_but_the_ledger_trips_the_gate(mon
 
     _wrap_project(monkeypatch, stamp)
     assert "deterministic" in _failing(bj.readout(shapes=QUICK))
+
+
+def test_commands_put_on_the_wrong_object_trip_the_gate(monkeypatch):
+    """对象认错的三种：按实例起名（同一件事换了实例成了两个对象）、把开题时给的目标也当信号、段里的次数不对。"""
+    assert "focus" in _failing(bj.readout({**P, "focus_strip": ""}, shapes=QUICK))
+    assert _failing(bj.readout(shapes=QUICK)) == set()
+    real = carry.runtime_targets
+    monkeypatch.setattr(carry, "runtime_targets", lambda scope, reqs, pid: [("relay.probe.test", 443, 443)])
+    assert "focus" in _failing(bj.readout(shapes=QUICK))
+    monkeypatch.setattr(carry, "runtime_targets", real)
+    foci = carry.foci
+    monkeypatch.setattr(carry, "foci", lambda run: [[k, n + 1] for k, n in foci(run)])
+    assert "focus" in _failing(bj.readout(shapes=QUICK))
 
 
 def test_a_state_that_cannot_be_read_back_is_counted_as_lost(monkeypatch):
@@ -179,7 +224,8 @@ def test_numbers_that_do_not_match_the_listing_trip_the_gate(monkeypatch):
 
 
 def test_a_small_budget_keeps_everything_readable_and_shows_less():
-    small = dataclasses.replace(BY_NAME["常见"], seeds=3, landing=2500, strict=False)
+    # 3000 字：比“预算很小”那个题型还小。再小（2500）操作清单的尾部 30 行就不一定装得全，那是另一条门管的事
+    small = dataclasses.replace(BY_NAME["常见"], seeds=3, landing=3000, strict=False)
     a, b = bj.readout(shapes=(QUICK[0],)), bj.readout(shapes=(small,))
     assert _failing(b) == set()
     assert b["total"]["all_direct"]["permille"] < a["total"]["all_direct"]["permille"]
@@ -204,7 +250,7 @@ def test_the_gate_holds_the_share_shown_directly_and_voids_a_stale_baseline():
 
 def test_a_baseline_can_announce_the_next_version_of_the_fire(tmp_path):
     """火的版本在被量的一侧、初值在量具的一侧，不许同一个改动里动。升版之前初值先预告下一版：被量的改动合进来
-    之后探针照过，七条必须满分的照查、占比照样不许降，只有“火与初值不同”不算错；预告的不是这一版照旧红；
+    之后探针照过，必须满分的各条照查、占比照样不许降，只有“火与初值不同”不算错；预告的不是这一版照旧红；
     数法、参数变了照旧红；按新版重写初值时预告自动去掉。"""
     now = bj.readout(shapes=QUICK)
     nxt = {"id": carry.FIRE, "ver": now["fire"]["ver"]}
@@ -248,6 +294,7 @@ def test_the_params_come_from_the_fire_and_can_be_overridden():
     r = bj.readout(shapes=QUICK)
     f = fire(carry.FIRE)
     assert r["fire"] == {"id": f["id"], "ver": f["ver"]} and r["params"]["landing_chars"] == P["landing_chars"]
+    assert r["params"] == {k: P[k] for k in bj.PARAMS} and "focus_strip" in bj.PARAMS
     roomy = bj.readout({**P, "landing_chars": 48_000, "activity_tail": 10}, shapes=QUICK)
     assert roomy["params"]["landing_chars"] == 48_000 and _failing(roomy) == set()
     # 预算小到当前事项都装不下：写得合规矩的题型上“当前在场”那一条如实变红（读得回仍然满分）
@@ -275,6 +322,7 @@ def test_the_command_line_writes_and_prints(tmp_path, monkeypatch):
     lines.clear()
     assert bj.main(["--check", str(out)], lines.append) == 1 and "直接在场的占比降了" in lines[0]
     lines.clear()
-    assert bj.main([], lines.append) == 0 and "边界探针 第 1 版数法" in lines[0] and "常见" in lines[0]
+    assert bj.main([], lines.append) == 0 and f"边界探针 第 {bj.RULE} 版数法" in lines[0] and "常见" in lines[0]
+    assert "留下的在" in lines[0] and "对象一致" in lines[0]
     lines.clear()
     assert bj.main(["--json"], lines.append) == 0 and json.loads(lines[0])["rule"] == bj.RULE

@@ -375,7 +375,7 @@ def test_a_side_request_and_the_last_request_are_not_boundaries():
     assert ro._drops(ts) == []
     assert ro._drops([(1, 19_000), (2, 3_000), (3, 4_000)]) == []  # 没到 DROP_MIN
     assert ro._drops([(1, 60_000), (2, 20_000), (3, 22_000)]) == [
-        {"ts": 2, "before": 60_000, "after": 20_000, "since": 0}
+        {"ts": 2, "before": 60_000, "after": 20_000, "since": 0, "at": 1}
     ]
     assert ro._drops([(1, 60_000), (2, 31_000), (3, 33_000)]) == []  # 没降过半
     # 没有换窗、没有命令的一场：一栏照出，都是零
@@ -390,6 +390,87 @@ def test_a_carry_row_without_a_trigger_still_counts_and_says_so():
     b = ro.boundaries(rs, [], "p1")
     assert b["switches"] == {"topic": 0, "soft": 0, "hard": 0, "?": 1} and b["cli_compactions"] == 0
     assert b["edges"][0]["before"] == 90_000  # 流水没带换前的大小：取换窗之前最后一次请求的
+
+
+def _tool(minute: float, tool: str = "exec", lease: str = "l_1", **f) -> dict:
+    return {"n": 0, "ts": int(minute * MIN), "kind": "tool", "lease": lease, "tool": tool, "ok": True, **f}
+
+
+def test_what_the_agent_was_told_and_whether_it_then_noted_is_counted():
+    """h4.carry@4 起运行流水记下系统随工具返回说了哪一种话（只有枚举值）、换窗那一刻放行过几个请求。读数据此数：
+    四种话各说了几次，请它记一笔的那三种说了之后 5 次工具调用之内记没记；到线请它先记一共说了几次；拦下没执行的
+    调用几次；换窗时上一窗迟到的请求几次、花了多少。"""
+    held = {"ok": False, "code": ro.NOT_RUN}
+    rs = [
+        _turn(1, 1, 30_000),
+        _tool(2, told="moved"),  # 换了工作对象：之后第 2 次调用记了一笔
+        _tool(3),
+        _tool(4, "checkpoint"),
+        _tool(5, told="moved"),  # 没理会：之后 5 次调用里只有一笔被退回的
+        _tool(6),
+        _tool(7, "checkpoint", ok=False, code="schema_error"),
+        _tool(8),
+        _tool(9),
+        _tool(10),
+        _tool(11, "checkpoint"),  # 第 6 次才记：不算
+        _turn(2, 12, 70_000),
+        _tool(13, told="soft"),
+        _tool(14, "checkpoint", lease="l_2"),  # 别的租约记的不算
+        _tool(14.5, "checkpoint"),
+        _turn(3, 15, 100_000),
+        _tool(16, told="ask", **held),  # 到线：这次调用拦下没执行，请它先记一笔
+        _tool(17, "checkpoint"),
+        _tool(18, told="held", **held),  # 拦着等换窗
+        _carry(19, "hard", tokens=100_000, landing=5000, asked=2, held=2, requests=5),
+        _turn(6, 19.5, 9_000),
+        _turn(5, 19.8, 101_000, usd_milli=7),  # 上一窗发出的（编号不大于换窗时的放行数），换窗之后才回来
+        _turn(4, 19.9, 99_000, usd_milli=5),  # 又一个
+        _turn(7, 21, 12_000),
+        _turn(8, 22, 14_000),
+        _turn(9, 23, 15_000),
+    ]
+    b = ro.boundaries(rs, [], "p1")
+    assert b["told"] == {
+        "soft": {"said": 1, "noted": 1},
+        "moved": {"said": 2, "noted": 1},
+        "ask": {"said": 1, "noted": 1},
+        "held": {"said": 1, "noted": None},
+    }
+    assert (b["asked"], b["not_run"], b["late"]) == (2, 2, {"requests": 2, "usd_milli": 12})
+    # 上一窗迟到了两个请求：记了放行数就不会把这一次认成命令行自己压缩的，换后的大小也取得准
+    assert b["switches"] == {"topic": 0, "soft": 0, "hard": 1} and b["cli_compactions"] == 0
+    (edge,) = b["edges"]
+    assert (edge["kind"], edge["before"], edge["after"]) == ("hard", 100_000, 9_000)
+    md = ro.markdown(ro.readout([], rs, "p1"))
+    assert (
+        "系统随工具返回说的话（之后 5 次工具调用之内记没记下一笔）：过软线的提醒说了 1 次、其中 1 次之后记了一笔；"
+        "换了工作对象的提醒说了 2 次、其中 1 次之后记了一笔；到线拦下调用请它先记一笔说了 1 次、其中 1 次之后记了一笔。"
+        "到线请它先记一笔一共说了 2 次（连同续的那一轮）；拦下没执行的调用 2 次，其中拦着等换窗 1 次。"
+        "换窗时上一窗迟到的请求：2 次，共 12 毫美元。"
+    ) in md
+    # 换窗的记录没带放行数（h4.carry@4 之前的流水）：迟到的请求没有数，不是 0；别的照数
+    old = [{k: v for k, v in r.items() if k != "requests"} for r in rs]
+    b = ro.boundaries(old, [], "p1")
+    assert b["late"] is None and b["told"]["moved"] == {"said": 2, "noted": 1}
+    assert b["cli_compactions"] == 1  # 没记放行数的老流水：迟到两个请求的这一次照旧分不出来，多算一次
+    assert "换窗时上一窗迟到的请求：没有数（流水里没记放行数）。" in ro.markdown(ro.readout([], old, "p1"))
+    # 一样都没有（接续关着，或更早的流水）：这一段不出
+    events, plain = a_long_run()
+    b = ro.boundaries(plain, events, "p1")
+    assert b["late"] is None and b["asked"] == 0 and b["not_run"] == 0
+    assert all(v["said"] == 0 for v in b["told"].values())
+    assert "系统随工具返回说的话" not in ro.markdown(ro.readout(events, plain, "p1"))
+    # 迟到的一行只数一次；换过两次窗的，各按各自那一刻的放行数
+    twice = [
+        _carry(1, "soft", requests=3),
+        _turn(3, 1.1, 50_000, usd_milli=2),
+        _turn(3, 1.2, 50_000, usd_milli=2),
+        _turn(4, 2, 8_000),
+        _carry(3, "topic", requests=6),
+        _turn(6, 3.1, 40_000, usd_milli=1),
+        _turn(7, 4, 9_000),
+    ]
+    assert ro._late(twice) == {"requests": 2, "usd_milli": 3}
 
 
 def test_requests_are_binned_by_context_size():
