@@ -27,6 +27,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import re
 import secrets
 import threading
 import time
@@ -74,6 +75,31 @@ MANIFEST_CMD = (
     "echo '[系统包]'; dpkg-query -W -f '${Package}=${Version}\\n' 2>/dev/null | sort; true"
 )
 SPAWN_POLL_S = 2.0  # spawn 的 wait_s 多久看一次账（子任务结束是事件，读端在本进程里）
+
+# 空等（根因报告毛病 1）：一条只有 sleep（可以夹 date、true）的命令什么也不做，只是让墙钟走。r8 里含 sleep 的命令
+# 62 条共 92 分钟：等后台任务时 sleep 240 一次次地睡（任务早跑完了也照睡满），没事可做时睡着等收尾。工具端认出这种
+# 命令不交给执行环境：有后台任务在跑就等到有一个跑完（或睡够），领头的有子任务在做就等子任务；什么都没在跑就不睡，
+# 当场回一句。
+_NAP_PART = r"(?:sleep\s+\d+(?:\.\d+)?[smh]?|date(?:\s+[^;&|`$()<>]*)?|true|:)"
+_NAP = re.compile(rf"^\s*{_NAP_PART}(?:\s*(?:;|&&)\s*{_NAP_PART})*\s*;?\s*$")
+_NAP_UNIT = {"": 1, "s": 1, "m": 60, "h": 3600}
+NAP_POLL_S = 2.0  # 空等改成等后台任务时多久看一次
+NAP_MIN_S = 30  # 短于这个的 sleep 照常执行（等服务起来、隔开请求这类短停）
+NAP_IDLE = (
+    "这条命令只是 sleep，现在没有在跑的后台任务，也没有在做的子任务：睡下去什么也不会变，没有执行。"
+    "接着做计划里没做完的项；都做完或都卡住了，就照实交付（子任务用 writeback 标 stuck），不用等系统叫你收尾。"
+)
+
+
+def nap_seconds(cmd: str) -> float | None:
+    """命令只是 sleep（可以夹 date、true、:，用 ; 或 && 连）时，一共睡几秒；否则 None。"""
+    if not _NAP.match(cmd):
+        return None
+    naps = re.findall(r"sleep\s+(\d+(?:\.\d+)?)([smh]?)", cmd)
+    total = sum(float(n) * _NAP_UNIT[u] for n, u in naps)
+    return total if naps and total >= NAP_MIN_S else None
+
+
 SHOW_RANGE_TASK = 64 * 1024  # 任务级环境上的会话：回显 32 KB，按区间读放宽到 64 KB（17 §6.5）
 LATER_OPS = {"escalate_intent": "M1", "add_support": "完整版", "add_contradiction": "完整版"}
 FINAL_OUTCOMES = ("found", "nothing", "failed", "unsolved")
@@ -341,6 +367,7 @@ class ToolHost:
         # 按题限时（焚决 25）：每一趟（对象, 从哪一刻起）已经提醒过的那几刻（账上的毫秒）
         self._box_said: dict[tuple[str, int], list[int]] = {}
         self._note_blobs: dict[str, bytes] = {}
+        self._napped_idle = False  # 什么都没在跑时它想 sleep 过（_nap）：没事可做了
         if situation is not None:
             self._used = self._usage()
             self._hints = {str(h["id"]) for h in self._open_hints()}  # 开起时已有的指导在任务包里，不再送一遍
@@ -607,6 +634,8 @@ class ToolHost:
             return None
         if self._pool_over():  # 多题并行：交出去的都回来了、钱池分不出一份了，这就是收尾（焚决 26 QY6）
             return None
+        if self._nothing_left():  # 没有可做的事了：照实交付是正当的停，不睡着等收尾（根因报告毛病 1）
+            return None
         p = self.reader.state["problems"][self.s.pid]
         start = self._round_start()
         h = p.get("halted")
@@ -628,8 +657,21 @@ class ToolHost:
             f"还没交出去：{'，'.join(left) or '钱和时间都还没到收尾线'}。{word}只在钱或时间用到 "
             f"{round(x.soft_line * 100)}%、系统叫你收尾之后才收（在那之前它不是最终答案）。没做完的接着做；"
             "计划里卡住的先换一种做法，或者先做别的项；缺的东西只有人能给，用 ask_human（它不结束任务，问了接着做"
-            "能做的部分），人答复说给不了之后，受阻可以当场交。全部做完了就交 answered。",
+            "能做的部分），人答复说给不了之后，受阻可以当场交。全部做完了就交 answered。计划里每一项都做完或标了"
+            "卡住、也没有在跑的后台任务和子任务时，部分完成与受阻当场收。",
         )
+
+    def _nothing_left(self) -> bool:
+        """没有可做的事了：执行环境里没有在跑的后台任务，也没有在做或等着派的子任务，并且下面两样有一样——这道题的
+        计划有项、每一项都是 done 或 stuck；或者它在什么都没在跑的时候还想 sleep（_nap 回过 idle_sleep：没有计划工具
+        的会话只有这一个信号）。此刻还不让交部分完成，模型只能睡着等收尾线（r8 最后 17 分钟就是这样过的）。"""
+        rows = self.reader.state["problems"][self.s.pid].get("plan") or []
+        settled = bool(rows) and all(x["state"] in ("done", "stuck") for x in rows)
+        if not (settled or self._napped_idle):
+            return False
+        if any(x["state"] in ("pending", "running") for x in self._spawns()):
+            return False
+        return self.envs is None or not any(j.get("state") == "running" for j in self.envs.jobs(self.s.pid))
 
     def _open_hints(self) -> list[Mapping[str, Any]]:
         hints: Mapping[str, Mapping[str, Any]] = self.reader.state["hints"]
@@ -683,6 +725,9 @@ class ToolHost:
         background = a.get("background", False)
         if type(background) is not bool:
             raise BadBody("background 取 true 或 false")
+        nap = None if background else nap_seconds(cmd)
+        if nap is not None:
+            return self._nap(nap)
         news = self._access_news()  # 先对齐：刚批下来的地址这条命令就能用
         r = self.envs.exec(
             self.s.pid,
@@ -711,6 +756,42 @@ class ToolHost:
         if news:
             out["access"] = news
         return out
+
+    def _nap(self, secs: float) -> dict[str, Any]:
+        """只是 sleep 的命令（nap_seconds）：不交给执行环境。领头的有子任务在做 → 等子任务（与 spawn 的等同一个办法）；
+        有后台任务在跑 → 等到其中一个不在跑了，至多睡够；都没有 → 不睡，回 NAP_IDLE。等的时候工具在途，不算停滞。"""
+        assert self.envs is not None
+        wait = int(min(max(secs, 1), WAIT_MAX_S))
+        self._meta["nap"] = round(secs)
+        if self.pooled and any(x["state"] in ("pending", "running") for x in self._spawns()):
+            self._meta["nap_on"] = "subtasks"
+            out = self._wait_subtasks(min(wait, POOL_WAIT_MAX))
+            return {**out, "nap": "这条命令只是 sleep，没有执行；改成了等子任务（spawn 的 wait_s 也是这样等）"}
+        running = {str(j["job"]) for j in self.envs.jobs(self.s.pid) if j.get("state") == "running"}
+        if not running:
+            self._meta["nap_on"] = "nothing"
+            self._napped_idle = True  # 它自己说了没事可做（什么都没在跑还要睡）：交付闸据此放行部分完成与受阻
+            return _err("idle_sleep", NAP_IDLE)
+        self._meta["nap_on"] = "jobs"
+        clock = time.monotonic
+        t0 = clock()
+        until = t0 + wait
+        rows = self.envs.jobs(self.s.pid)
+        while clock() < until:
+            if any(str(j["job"]) in running and j.get("state") != "running" for j in rows):
+                break
+            time.sleep(min(NAP_POLL_S, max(0.0, until - clock())))
+            rows = self.envs.jobs(self.s.pid)
+        ended = [str(j["job"]) for j in rows if str(j["job"]) in running and j.get("state") != "running"]
+        slept = round(clock() - t0)
+        detail = (
+            f"这条命令只是 sleep，没有执行；改成了等后台任务：{'、'.join(ended)} 已经不在跑了（等了 {slept} 秒），"
+            "用 jobs 看结果。"
+            if ended
+            else f"这条命令只是 sleep，没有执行；改成了等后台任务：等了 {slept} 秒，还都在跑。"
+            "以后等后台任务直接用 jobs 的 wait，跑完就回，不用睡满。"
+        )
+        return {"ok": True, "jobs": rows, "detail": detail}
 
     # ---------- jobs、env（任务级环境） ----------
 
