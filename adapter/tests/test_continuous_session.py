@@ -16,6 +16,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import re
+import threading
 import time
 from pathlib import Path
 
@@ -804,3 +805,59 @@ def test_plan_pace_words():
     assert x.time_to_close_s() == 300  # 外部时限更早：按它
     assert dataclasses.replace(x, deadline_left_s=None).time_to_close_s() == 3600 * 0.9 - 600
     assert sit.plan_counts({}) == {} and sit.plan_counts({"plan": []}) == {}
+
+
+# ---------------------------------------------------------------- 空等（根因报告毛病 1）
+
+
+def test_nap_seconds_only_counts_commands_that_do_nothing_but_sleep():
+    from paoding_adapter.tools import NAP_MIN_S, nap_seconds
+
+    assert nap_seconds("sleep 240; date") == 240
+    assert nap_seconds("date +%T; sleep 2m && date") == 120
+    assert nap_seconds("  sleep 30 ;") == 30
+    assert nap_seconds(f"sleep {NAP_MIN_S - 1}") is None  # 短停照常执行（等服务起来、隔开请求）
+    for cmd in ("sleep 60; python x.py", "sleep $(cat f)", "sleep 60 & wait", "sleep 60; date `rm x`", "ls"):
+        assert nap_seconds(cmd) is None, cmd
+
+
+def test_a_sleep_with_nothing_running_is_not_run_and_an_honest_partial_is_taken(rig):
+    """什么都没在跑还要睡：不交给执行环境，当场回一句；它说了没事可做，部分完成当场收，不用睡着等收尾线。"""
+    g, r = rig
+    r.script([{"tool": EXEC, "input": {"cmd": "sleep 240; date"}}, PARTIAL])
+    t0 = time.monotonic()
+    nap, partial = results(r.run(lease_solve(g)))
+    assert time.monotonic() - t0 < 60
+    assert nap["ok"] is False and nap["code"] == "idle_sleep" and "照实交付" in nap["detail"]
+    assert not [c for c in r.envs.calls if "sleep" in c["cmd"]]
+    assert partial["ok"], partial
+    assert [d["outcome"] for d in _deliveries(g)] == ["partial"]
+
+
+def test_a_sleep_while_a_background_job_runs_waits_for_the_job_instead(rig):
+    """有后台任务在跑时的 sleep：改成等后台任务，跑完就回，不睡满。"""
+    g, r = rig
+    r.envs.hooks["slow"] = lambda: threading.Timer(1.0, lambda: r.envs.finish("j_1")).start()
+    r.script(
+        [
+            {"tool": EXEC, "input": {"cmd": "slow brute force"}},
+            {"tool": EXEC, "input": {"cmd": "sleep 300; date"}},
+            PARTIAL,
+            ANSWER,
+        ]
+    )
+    t0 = time.monotonic()
+    bg, nap, partial, answer = results(r.run(lease_solve(g)))
+    assert time.monotonic() - t0 < 60
+    assert bg["job"] == "j_1"
+    assert nap["ok"] and "j_1 已经不在跑了" in nap["detail"], nap
+    assert not [c for c in r.envs.calls if "sleep" in c["cmd"]]
+    assert partial["code"] == "not_final"  # 没说过没事可做、也没有计划：闸照旧
+    assert answer["ok"]
+
+
+def test_a_short_sleep_still_runs(rig):
+    g, r = rig
+    r.script([{"tool": EXEC, "input": {"cmd": "sleep 5"}}, ANSWER])
+    out = results(r.run(lease_solve(g)))
+    assert out[0].get("exit_code") == 0 and [c["cmd"] for c in r.envs.calls][:1] == ["sleep 5"]
