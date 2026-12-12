@@ -317,7 +317,7 @@ def test_the_soft_line_gets_one_closing_round_then_stops(rig):
     )
     rec = r.run(lease)
     assert rec.rounds == 2 and rec.release["outcome"] == "nothing", rec.release
-    assert prompts(r)[1] == be.SOLVE_CLOSING_BUDGET
+    assert prompts(r)[1] == be.INTERRUPTED_NOTE + be.SOLVE_CLOSING_BUDGET  # 先说清是引擎打断的
 
 
 # ---------------------------------------------------------------- 停滞
@@ -338,7 +338,7 @@ def test_a_stall_is_interrupted_and_carried_on(rig):
     rec = r.run(lease_solve(g))
     assert rec.rounds == 2 and rec.release["outcome"] == "done", rec.release
     assert rec.exit_codes[0] == 130  # 中断（SIGINT），不是终止
-    assert prompts(r)[1].startswith("你还没有交付")
+    assert prompts(r)[1].startswith(be.INTERRUPTED_NOTE + "你还没有交付")  # 停滞是引擎打断的
 
 
 def test_three_stalls_in_a_row_end_the_session_as_a_fault(rig):
@@ -547,7 +547,7 @@ def test_the_closing_round_takes_a_partial_delivery(rig):
     r.envs.hooks["soft"] = lambda: r.runner.soft_line(lease)
     r.script([{"tool": EXEC, "input": {"cmd": "echo soft"}}], resumes=[[PARTIAL]])
     rec = r.run(lease)
-    assert prompts(r)[1] == be.SOLVE_CLOSING_BUDGET
+    assert prompts(r)[1] == be.INTERRUPTED_NOTE + be.SOLVE_CLOSING_BUDGET  # 先说清是引擎打断的
     assert [d["outcome"] for d in _deliveries(g)] == ["partial"], rec.release
 
 

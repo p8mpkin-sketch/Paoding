@@ -730,6 +730,10 @@ def _code(content: Any) -> str | None:
     return str(doc["code"]) if isinstance(doc, dict) and doc.get("code") is not None else None
 
 
+# CLI 被 SIGINT 打断时，把正在等的那次工具调用的结果换成的固定话术（开头；CLI 2.1.346 上核过）
+CLI_INTERRUPTED = "The user doesn't want to proceed with this tool use"
+
+
 def pairs(
     events: Sequence[Mapping[str, Any]],
     n: int,
@@ -743,7 +747,8 @@ def pairs(
     skip：名字以它结尾的工具不算（记笔记的那几次调用：内容已经在进度账里，不占位置）。
     drop：结果是一个 JSON 对象时去掉这几个键（随工具返回带的、只对上一窗有意义的话，例如软线那一句）。
     skip_code：结果是一个带这个 code 的 JSON 对象的不算（换窗前拦下没执行的调用：另有一栏列它们，结果只是一句
-    “没有执行”，不占原文的位置）。"""
+    “没有执行”，不占原文的位置）。CLI 被打断时换上的固定话术（CLI_INTERRUPTED 开头的错误结果）也不算：那不是工具
+    的结果，带进新窗口模型会以为有人拒绝了它（根因报告毛病 3）。"""
     if n <= 0:
         return []
     uses: dict[str, dict[str, Any]] = {}
@@ -763,6 +768,8 @@ def pairs(
                     continue
                 if skip_code and _code(c.get("content")) == skip_code:
                     continue
+                if c.get("is_error") and _result_text(c.get("content")).startswith(CLI_INTERRUPTED):
+                    continue  # 引擎打断时 CLI 换上的固定话术：不是结果（拦下的那次调用另在“没有执行”一栏）
                 done.append(
                     {
                         "tool": u["tool"],

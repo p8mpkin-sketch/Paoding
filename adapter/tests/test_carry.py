@@ -669,6 +669,26 @@ def test_pairs_take_only_complete_call_and_result_pairs_and_clip_long_text():
         '{"cmd": "出错的"}',
     ]
     assert len(cy.pairs(held, 3, 2000)) == 3
+    # 引擎打断时 CLI 换上的固定话术不是结果，不带进新窗口（根因报告毛病 3）；别的出错返回照带
+    cut = [
+        _use("t1", "exec", {"cmd": "ls"}),
+        _res("t1", "a"),
+        _use("t2", "exec", {"cmd": "被打断的"}),
+        {
+            "type": "user",
+            "message": {
+                "content": [
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": "t2",
+                        "is_error": True,
+                        "content": cy.CLI_INTERRUPTED + ". The tool use was rejected. STOP and wait.",
+                    }
+                ]
+            },
+        },
+    ]
+    assert [x["input"] for x in cy.pairs(cut, 3, 2000)] == ['{"cmd": "ls"}']
 
 
 def test_the_cut_waits_until_the_cli_has_recorded_every_result():
