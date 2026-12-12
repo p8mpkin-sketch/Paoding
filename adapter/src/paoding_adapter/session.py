@@ -25,7 +25,7 @@ import subprocess
 import threading
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import IO, Any
 
@@ -339,6 +339,7 @@ class SessionRunner:
         if lv is None or lv["closing"]:
             return
         lv["closing"] = True
+        lv["interrupted"] = True  # 续接时先说清是引擎打断的（be.INTERRUPTED_NOTE）
         _signal(lv.get("proc"), signal.SIGINT)
 
     def kill(self, lease_id: str, reason: str) -> None:
@@ -1419,8 +1420,13 @@ class SessionRunner:
     def _round(self, plan: be.LaunchPlan, rec: SessionRecord, pid: str, token: str) -> str | None:
         """跑一轮 CLI 到退出。返回 None 表示正常结束，否则是异常出口的状态名。"""
         rec.rounds += 1
-        argv, env = self.cfg.binding.command(plan)
         lv = self.live.get(plan.lease_id, {})
+        # 上一轮是引擎打断的、这一轮续接旧会话：续接词前面先说清楚，免得模型把 CLI 换上的拒绝话术当成人说的
+        # （根因报告毛病 3）。换了新窗口的不用说：新会话里没有那几句
+        told = plan.resume and bool(lv.pop("interrupted", False))
+        argv, env = self.cfg.binding.command(
+            replace(plan, user_prompt=be.INTERRUPTED_NOTE + plan.user_prompt) if told else plan
+        )
         if lv.get("carry") is not None:
             lv["carry"]["s"].carry_gate.clear()  # 上一轮收场时放开过：这一轮要拦调用，得重新关上
         try:
@@ -1506,6 +1512,7 @@ class SessionRunner:
                 host_now = lv.get("host")
                 if cs.carry_held:
                     c["cut"], cut_at[0] = True, now
+                    lv["interrupted"] = True
                     _signal(proc, signal.SIGINT)
                 elif (
                     # 兜底：拦不到的情形（它只用 CLI 自带的文件工具，不经我们的工具宿主）。等够 CARRY_WAIT_S 还没换成，
@@ -1517,19 +1524,23 @@ class SessionRunner:
                     and now - last[0] >= CARRY_SETTLE_S
                 ):
                     c["cut"] = True
+                    lv["interrupted"] = True
                     _signal(proc, signal.SIGINT)
             if c is not None and cut_at[0] is not None and now - cut_at[0] > CARRY_CUT_GRACE_S:
                 cut_at[0] = None  # 拦着调用打断了它，它不退：终止（只做一次），回头照样换窗
+                lv["interrupted"] = True
                 _terminate(proc)
             if lv.get("unbounded"):  # 做完模型（17 §4.4）：工具在途时不计时；模型一侧真的没有输出才中断，回头续接
                 host = lv.get("host")
                 if host is not None and host.busy:
                     last[0] = now
                 elif lv.get("stalled") is not None and now - lv["stalled"] > STALL_GRACE_S:
+                    lv["interrupted"] = True
                     _terminate(proc)  # 中断了不退：终止，回头照样续接
                     break
                 elif now - last[0] > self.cfg.stall_s and lv.get("stalled") is None:
                     lv["stalled"] = now
+                    lv["interrupted"] = True
                     LOG.warning(
                         "会话 %s 第 %d 轮 %.0f 秒没有任何输出：中断，续接", plan.lease_id, rec.rounds, now - last[0]
                     )

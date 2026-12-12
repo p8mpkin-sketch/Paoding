@@ -209,7 +209,7 @@ def test_the_closing_round_takes_the_delivery_even_with_a_subtask_still_pending(
         resumes=[[ANSWER]],
     )
     rec = r.run(lease)
-    assert prompts(r)[1] == be.SOLVE_CLOSING_BUDGET
+    assert prompts(r)[1] == be.INTERRUPTED_NOTE + be.SOLVE_CLOSING_BUDGET  # 先说清是引擎打断的
     assert results(rec)[-1]["ok"] and rec.release["outcome"] == "done"
     assert spawns(g.state, "p1")[0]["state"] == "dropped"  # 交付了：没领到租约的子任务这一轮就过去了
 
@@ -311,7 +311,7 @@ def test_a_subtask_that_stops_without_writing_back_is_carried_on_then_released_a
     r.envs.hooks["soft"] = lv_soft
     r.script([{"tool": EXEC, "input": {"cmd": "echo soft"}}], resumes=[[{"tool": EXEC, "input": {"cmd": "echo x"}}]])
     rec = r.run(sub)
-    assert prompts(r)[1] == be.SUB_CLOSING  # 子任务的收尾词：用 writeback 写回
+    assert prompts(r)[1] == be.INTERRUPTED_NOTE + be.SUB_CLOSING  # 引擎打断的说明 + 子任务的收尾词（writeback）
     assert rec.release["outcome"] == "nothing"
     assert spawns(g.state, "p1")[0]["state"] == "failed"
 

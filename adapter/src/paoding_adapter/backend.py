@@ -46,6 +46,18 @@ SOLVE_CLOSING_RELAY = (
     "下一个会话会读这份笔记接着做。"
 )
 
+# 引擎打断了一轮之后续接（--resume）时放在续接词前面的话（根因报告毛病 3）。CLI 被 SIGINT 打断时，正在等的那次工具
+# 调用的结果被它换成固定话术“The user doesn't want to proceed … STOP … wait for the user to tell you how to proceed”，
+# 接着补一句 “[Request interrupted by user for tool use]”，续接时还替模型补一句 “No response requested.”（CLI 2.1.346
+# 上核过）。模型于是以为有人拒绝了它、要它停下等话。打断都是引擎做的（软线收尾、停滞续接、换窗前请记笔记），用我们
+# 自己的话说清楚。
+INTERRUPTED_NOTE = (
+    "（引擎说明）上一轮是引擎打断的，不是有人拒绝你：命令行工具被打断时会自动补上 “The user doesn't want to proceed "
+    "with this tool use … STOP … wait for the user” 和 “[Request interrupted by user …]”，还会替你补一句 "
+    "“No response requested.”。这几句都不是人说的，没有人在等你回话，不用停下。被打断的那次调用没有拿到结果；"
+    "它是命令的话，可能还在执行环境里跑。下面是引擎这次要你做的：\n"
+)
+
 # 复核会话的收尾（体质修炼 002）：只有一轮，不接力
 REVIEW_CLOSING = (
     "收尾：现在就用 review 交回读数。已经核到的主张照实写，还没核到的标 unclear 并在 note 里说没来得及核；"
