@@ -106,7 +106,7 @@
 
 - `<实例>` 是每个启动器自己的一段随机标记。租约 id 由各实例自己的事件序号派生，同一台机器上两个实例的租约会同号；名字带上实例标记后，任意多个实例可以同时运行，谁也拆不到别人的容器与网络。Unix 套接字目录本来就是每个启动器各建一个临时目录。标签（属主、租约、角色）不变，孤儿清扫照旧按属主回收。
 - 中继到 Adapter 的通路（`backend.transport`，缺省按平台）：`unix`（Linux）经只读挂载的 Unix 套接字；`tcp`（macOS）——Docker Desktop 的容器在虚拟机里，挂进去的 Unix 套接字连不通——中继另接默认网桥，带 `--add-host host.docker.internal:host-gateway`，经它连宿主本机回环上的两个端点，与评测台 baseline 同法。模型容器只在内部网络上，两种通路下都到不了宿主。中继起来后先从中继里对两个上游各走一个 HTTP 来回，不通就在开会话前报错（说明要换通路），不留到会话里变成“Connection reset by peer”。
-- 容器内环境变量：`ANTHROPIC_BASE_URL=http://pd-endpoints:8081`、`ANTHROPIC_API_KEY=任务令牌`、`MCP_TOOL_TIMEOUT`（CLI 等一次工具调用的上限，`(WAIT_MAX_S + 120) × 1000` 毫秒：`exec` 与 `jobs wait` 至多等 600 秒才回，变更表 006 的 16.8）。`--mcp-config` 里的地址是 `http://pd-endpoints:8082/mcp/<会话路径>`。真实密钥只在端点代理进程里。
+- 容器内环境变量：`ANTHROPIC_BASE_URL=http://pd-endpoints:8081`、`ANTHROPIC_API_KEY=任务令牌`、`MCP_TOOL_TIMEOUT`（CLI 等一次工具调用的上限，`(WAIT_MAX_S + 120) × 1000` 毫秒：`exec` 与 `jobs wait` 至多等 600 秒才回，变更表 006 的 16.8）、`CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT`（工具端静默多久 CLI 就放弃，取同一个值；不设是 300 秒，等满 300 秒的 `exec` 会被掐掉）。`--mcp-config` 里的地址是 `http://pd-endpoints:8082/mcp/<会话路径>`。真实密钥只在端点代理进程里。
 - 模型容器不在执行容器的网络上：连不到授权范围内的目标；执行容器不在模型网络上：连不到中继，也就连不到模型端点（3.6.4 的 4）。端点代理与工具端点仍只监听本机回环。
 - 软线与终止送进容器：`docker kill --signal INT` 与 `docker stop`，不是只给宿主上的 docker 客户端发信号。收尾轮在同一张网络上另起一个容器，HOME 与工作区沿用。
 - 容器与网络带执行层的属主标签（`paoding.sandbox`、`paoding.owner`、`paoding.lease`，`paoding.role` 取 `model` / `endpoints`），进程异常退出后由哮天犬的孤儿清扫回收。

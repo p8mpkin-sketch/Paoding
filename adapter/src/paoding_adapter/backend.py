@@ -110,8 +110,13 @@ class LaunchPlan:
     window: int = 0  # 压缩接续换过几次窗口（焚决 22 第 5 节）：决定会话标识
 
 
-# CLI 等一次工具调用的上限（毫秒，环境变量 MCP_TOOL_TIMEOUT）。exec 与 jobs wait 至多 WAIT_MAX_S 秒才回，
-# 再留两分钟给留档与网络；CLI 先放弃的话，这一轮断掉、命令还在环境里跑，下一个会话不知道它（执行模型重做 1e 接线）
+# CLI 等一次工具调用的上限（毫秒）。exec 与 jobs wait 至多 WAIT_MAX_S 秒才回，再留两分钟给留档与网络；CLI 先放弃的
+# 话，这一轮断掉、命令还在环境里跑，下一个会话不知道它（执行模型重做 1e 接线）。CLI 有两道线，都要设：
+# - MCP_TOOL_TIMEOUT：一次调用的总时长；
+# - CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT：工具端多久一个字节、一条进度都没回就放弃。不设是 300 秒（低于 30 秒的按 30 秒），
+#   我们的 exec 等待期间不回进度，于是等满 300 秒的调用被 CLI 掐掉，报 “sent no response or progress for 300s”
+#   （根因报告毛病 2；r8、r9、r10 各 5、2、2 次）。CLI 2.1.346 上核过：只设前一个，静默 320 秒的调用 300 秒被掐；
+#   两个都设 720000，320 秒的调用等完。
 TOOL_TIMEOUT_MS = (WAIT_MAX_S + 120) * 1000
 
 
@@ -161,6 +166,7 @@ class CliBinding:
             "PATH": ":".join([*self.path_prefix, "/usr/local/bin:/usr/bin:/bin"]),
             "LANG": "C.UTF-8",
             "MCP_TOOL_TIMEOUT": str(TOOL_TIMEOUT_MS),
+            "CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT": str(TOOL_TIMEOUT_MS),
             **context_env(model, plan.context_window, plan.compact_at),
         }
         return argv, env  # 9 计量对照与 10 终止由运行器处理

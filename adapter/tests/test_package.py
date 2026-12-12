@@ -193,6 +193,7 @@ def test_binding_ten_items(tmp_path):
         "PATH": "/usr/local/bin:/usr/bin:/bin",
         "LANG": "C.UTF-8",
         "MCP_TOOL_TIMEOUT": "720000",  # 等一次工具调用至多 600 秒，再留两分钟
+        "CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT": "720000",  # 工具端静默的上限同上；不设 CLI 300 秒就放弃
     }
 
 
