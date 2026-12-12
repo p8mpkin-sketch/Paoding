@@ -70,7 +70,7 @@ def test_the_lead_hands_old_style_leniently_and_waits_at_most_four_minutes(rig):
     )
     assert delivered["ok"], delivered
     text = system_md(r, lease)
-    assert "开头就用 spawn 一次全交出去" in text
+    assert "开头就用 spawn 一次全交出去" in text and "多于 4 件也一次全交" in text
     assert "头一轮每件只分一小份钱（至多 0.12 美元）" in text and "系统再分一大份（至多 0.30 美元）" in text
     assert "一次至多 4 分钟" in text
 

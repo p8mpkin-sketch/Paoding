@@ -100,7 +100,8 @@ def test_the_lead_hands_objects_to_pooled_subtasks_and_waits_for_them_before_del
     assert [x["state"] for x in listing["subtasks"]] == ["done", "done"]
     assert delivered["ok"] and rec.release["outcome"] == "done"
     text = system_md(r, lease)
-    assert "- 多题并行：题里互相独立的几件" in text and "同时至多开 4 个子任务" in text
+    assert "- 多题并行：题里互相独立的几件" in text and "同时开至多 4 个子任务" in text
+    assert "多于 4 件也一次全交" in text  # 别把并行上限读成一次交几件（r11、r12 都只交了 4 件）
     assert "这一份只够安排与收尾" in text
     assert SPAWN in init_tools(rec)
 
