@@ -41,8 +41,10 @@ LOG = logging.getLogger("adapter")
 FIELDS: Mapping[str, frozenset[str]] = {
     # list：show 用的是接续的哪一种列法（activity | notes；别的调用没有这个键）；told：接续随这次返回对模型说了
     # 哪一种话（soft | moved | ask | held，只有枚举值；没说即没有这个键）
-    # nudge：按题限时随这次返回提醒了（焚决 25，值是提醒的名字）；box：那一趟的计数（run_s、box_s、quiet_s、nth）
-    "tool": frozenset({"lease", "tool", "ok", "code", "ms", "list", "told", "nudge", "box"}),
+    # nudge：随这次返回提醒了（值是提醒的名字：按题限时 focus-box、钱池叫先写回 pool-wrap）；box：按题限时那一趟的
+    # 计数（run_s、box_s、quiet_s、nth）；nap：纯 sleep 没执行、改成等（秒数），nap_on：等的是什么（subtasks | jobs |
+    # nothing）；rehand：这次调用前系统把被截断的件同名再交了几件
+    "tool": frozenset({"lease", "tool", "ok", "code", "ms", "list", "told", "nudge", "box", "nap", "nap_on", "rehand"}),
     "session": frozenset(
         {
             "lease",

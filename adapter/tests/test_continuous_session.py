@@ -861,3 +861,23 @@ def test_a_short_sleep_still_runs(rig):
     r.script([{"tool": EXEC, "input": {"cmd": "sleep 5"}}, ANSWER])
     out = results(r.run(lease_solve(g)))
     assert out[0].get("exit_code") == 0 and [c["cmd"] for c in r.envs.calls][:1] == ["sleep 5"]
+
+
+def test_the_tool_line_keeps_the_nap_the_pool_wrap_and_the_rehand_side_notes(tmp_path):
+    """工具端的几样旁注进运行流水：纯 sleep 改成等（秒数与等的是什么）、钱池叫先写回（nudge pool-wrap，存亡账数
+    nudge:pool-wrap）、系统同名再交了几件被截断的件。r12 读数里“wrap_up 0 次”是因为这几样从没写进 tool 行。"""
+    from paoding_adapter.session import _tool_rows
+    from paoding_adapter.telemetry import Telemetry
+    from paoding_adapter.tools import POOL_WRAP
+
+    tel = Telemetry(tmp_path / "telemetry")
+    ok = {"ok": True}
+    _tool_rows(tel, "p1", "l1", "exec", ok, 5, {"nap": 240, "nap_on": "subtasks"})
+    _tool_rows(tel, "p1", "l1", "exec", ok, 5, {"nudge": POOL_WRAP})
+    _tool_rows(tel, "p1", "l1", "plan", ok, 5, {"rehand": 2})
+    _tool_rows(tel, "p1", "l1", "exec", ok, 5, {})
+    nap, wrap, rehand, plain = tel.read("p1")["items"]
+    assert (nap["nap"], nap["nap_on"]) == (240, "subtasks")
+    assert wrap["nudge"] == POOL_WRAP and "box" not in wrap
+    assert rehand["rehand"] == 2
+    assert not {"nap", "nap_on", "nudge", "rehand"} & set(plain)

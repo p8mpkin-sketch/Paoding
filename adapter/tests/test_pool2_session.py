@@ -140,3 +140,54 @@ def test_a_pooled_subtask_without_checkpoint_is_not_told_to_take_a_note_past_the
 
 
 WRITEBACK_STUCK = {"tool": WRITEBACK, "input": {"state": "stuck", "note": "做到第二步"}}
+
+
+def _cut(g, sp: str, key: str, *, spent: int, reserve: int = 120) -> None:
+    """一个钱池的子任务头一轮把那一份花到 spent、没写回就结束（司南领租约、代理记花费、哮天犬终止后释放）。"""
+    sub = lease_sub(g, sp, usd_milli=reserve, key=key)
+    g.tokens.issue({"kind": "adapter", "id": "ad1"}, "tok-ad")
+    cost = {"task_id": sub, "source": "proxy", "usd_milli": spent, "price_table": "t"}
+    assert g.submit("tok-ad", "p1", f"cost-{key}", [{"op": "cost", "body": cost}])["ok"]
+    tok = f"tok-{sub}"
+    g.tokens.issue({"kind": "adapter", "id": "ad1", "session": sub, "role": "solve"}, tok)
+    rel = {"lease": sub, "outcome": "nothing"}
+    assert g.submit(tok, "p1", f"rel-{key}", [{"op": "release", "body": rel}])["ok"]
+
+
+def test_a_first_round_subtask_cut_off_by_its_share_is_handed_again_once_by_the_system(rig):
+    """r13：头一轮的子任务把那一份钱用完被截断（没写回、也没说卡住），系统替领头的同名再交一次深做；写回 stuck 的、
+    没花完就结束的不替它交；再交过的不再交。"""
+    g, r = rig
+    lead = lease_solve(g)
+    three = {
+        "tool": SPAWN,
+        "input": {
+            "objects": [
+                {"name": "甲", "brief": "把甲做出来"},
+                {"name": "乙", "brief": "把乙做出来"},
+                {"name": "丙", "brief": "把丙做出来"},
+            ]
+        },
+    }
+
+    def cut():
+        a, b, c = spawns(g.state, "p1")[:3]
+        _cut(g, a["id"], "a", spent=117)  # 花完被截断：再交
+        _cut(g, b["id"], "b", spent=40)  # 没花完就结束（出错、被停）：不替它交
+        _finish(g, c["id"], "c", state="stuck", usd_milli=120)  # 自己说卡住：不替它交
+
+    r.envs.hooks["cut"] = cut
+    r.script([three, {"tool": EXEC, "input": {"cmd": "echo cut"}}, {"tool": EXEC, "input": {"cmd": "echo next"}}])
+    rec = r.run(lead)
+    handed, at_cut, after, *_ = results(rec)
+    assert handed["ok"] and "rehanded" not in at_cut  # 钩子在这次命令里跑：调用开始时还没有被截断的
+    assert [x["name"] for x in after["rehanded"]] == ["甲"] and "你不用再交它" in after["rehand_note"]
+    sps = spawns(g.state, "p1")
+    assert [sp["item"] for sp in sps] == [1, 2, 3, 1]
+    again = sps[3]
+    assert again["brief"].startswith(tl.REHAND_NOTE) and again["brief"].endswith("把甲做出来")
+    assert "usd_milli" not in again and again["state"] == "pending"  # 钱池的深做：派时从钱池里分
+    # 再起一个领头的：已经再交过的不再交
+    r.script([{"tool": EXEC, "input": {"cmd": "echo later"}}, ANSWER])
+    later, _ = results(r.run(lease_solve(g)))
+    assert "rehanded" not in later and len(spawns(g.state, "p1")) == 4
