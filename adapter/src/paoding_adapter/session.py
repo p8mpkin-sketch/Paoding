@@ -54,7 +54,7 @@ from .proxy import EndpointProxy
 from .situation import VENV, Situation, lease_spent, plan_counts, todo_unhanded
 from .telemetry import OFF as NO_TELEMETRY
 from .telemetry import Telemetry
-from .tools import EnvPort, KnowledgePort, Own, Session, ToolHost, solve_reach, tool_order
+from .tools import POOL_WRAP, EnvPort, KnowledgePort, Own, Session, ToolHost, solve_reach, tool_order
 
 LOG = logging.getLogger("adapter")
 
@@ -1618,8 +1618,14 @@ def _tool_rows(
     told = {"told": meta["told"]} if meta.get("told") in cy.TOLD else {}
     # 按题限时随这次返回提醒了（焚决 25）：提醒的名字与这一趟的几个数（秒、第几次），存亡账数 nudge:focus-box
     box = {"nudge": fb.NAME, "box": dict(meta["box"])} if meta.get("nudge") == fb.NAME else {}
+    # 钱池叫子任务先写回（存亡账数 nudge:pool-wrap）；同一次返回两种提醒都有时按题限时那条为准（键只有一个）
+    if not box and meta.get("nudge") == POOL_WRAP:
+        box = {"nudge": POOL_WRAP}
+    # 纯 sleep 改成等（秒数与等的是什么）、系统同名再交了几件被截断的件：读数数用上了几次
+    nap = {"nap": meta["nap"], "nap_on": meta.get("nap_on")} if type(meta.get("nap")) is int else {}
+    re_ = {"rehand": meta["rehand"]} if type(meta.get("rehand")) is int and meta["rehand"] else {}
     err = out.get("code") if failed else None
-    tel.emit(pid, "tool", lease=lease_id, tool=name, ok=not failed, code=err, ms=ms, **lst, **told, **box)
+    tel.emit(pid, "tool", lease=lease_id, tool=name, ok=not failed, code=err, ms=ms, **lst, **told, **box, **nap, **re_)
     code = out.get("exit_code")
     for target in meta.get("net") or ():
         tel.emit(pid, "net", lease=lease_id, target=target, exit=code if type(code) is int else None, ms=ms)

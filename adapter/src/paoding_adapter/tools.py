@@ -84,6 +84,12 @@ _NAP_PART = r"(?:sleep\s+\d+(?:\.\d+)?[smh]?|date(?:\s+[^;&|`$()<>]*)?|true|:)"
 _NAP = re.compile(rf"^\s*{_NAP_PART}(?:\s*(?:;|&&)\s*{_NAP_PART})*\s*;?\s*$")
 _NAP_UNIT = {"": 1, "s": 1, "m": 60, "h": 3600}
 NAP_POLL_S = 2.0  # 空等改成等后台任务时多久看一次
+# 多题并行里被截断的件自动再交一次（r13）：头一轮的子任务花到自己那一份的这个百分数还没写回就结束了，算钱用完被截断
+REHAND_CUT_PCT = 90
+REHAND_NOTE = (
+    "（系统再交）这一件上一次的子任务把那一份钱用完了，被截断，没写回，也没说卡住：接着做，先看工作区里上一次留下的"
+    "文件，别从头再来；做出来或做不下去都用 writeback 写回。原来的交代："
+)
 NAP_MIN_S = 30  # 短于这个的 sleep 照常执行（等服务起来、隔开请求这类短停）
 NAP_IDLE = (
     "这条命令只是 sleep，现在没有在跑的后台任务，也没有在做的子任务：睡下去什么也不会变，没有执行。"
@@ -390,6 +396,7 @@ class ToolHost:
                 self.s.carry_gate.wait(CARRY_HOLD_S)
                 self.s.carry_held = False
             return out
+        rehanded = self._rehand_cut() if self.pooled else []
         with self._busy_lock:
             self.busy += 1
         try:
@@ -406,6 +413,15 @@ class ToolHost:
                     out = {**out, "notices": notes}
             if self.situation is not None:
                 out = self._situated(name, args, out)
+            if rehanded:
+                names = "、".join(f"「{x['name']}」" for x in rehanded)
+                out = {
+                    **out,
+                    "rehanded": rehanded,
+                    "rehand_note": f"{names}上一次的子任务把那一份钱用完被截断，没写回也没说卡住："
+                    "系统已经同名再交了一次"
+                    "深做（钱从钱池里按深做的那一份分），你不用再交它。",
+                }
         finally:
             with self._busy_lock:
                 self.busy -= 1
@@ -1150,6 +1166,51 @@ class ToolHost:
         """多题并行时领头的会话：功法里 parallel 开着的主循环（子任务不算）。它的 spawn 是交件的那一种。"""
         x = self.situation
         return x is not None and x.parallel is not None and self.s.sub is None and "spawn" in self.s.tools
+
+    def _rehand_cut(self) -> list[dict[str, Any]]:
+        """多题并行时领头的每次调用工具之前：头一轮的子任务把那一份钱用完被截断（花到 REHAND_CUT_PCT 还没写回就结束），
+        那一件计划里也没标 done 或 stuck，系统替领头的同名再交一次（深做，钱从钱池里分）。只在头一轮之后再交这一次，
+        之后再不再交由领头的定。
+
+        r13：pedantic 的头一轮子任务领 114、花 117 被截断，截断前还在出新的确认；r10 解它花了约 146。领头的之后
+        把钱给了写回 stuck 的 idea，pedantic 再没派，这一场就少了这 60 分。写回 stuck 是模型自己判断没路了；被截断
+        是钱先到了，它还没放弃。幂等键 pool:rehand:<上一个子任务>，与领头的交件同记在 event:spawn:pool 下。"""
+        if self.s.closing:
+            return []
+        st = self.reader.state
+        p = st["problems"][self.s.pid]
+        start = self._round_start()
+        h = p.get("halted")
+        if h is not None and int(h["seq"]) > start:
+            return []
+        plan = {int(x["id"]): x for x in p.get("plan") or []}
+        sps = self._spawns()
+        out: list[dict[str, Any]] = []
+        for item in sorted({int(x["item"]) for x in sps}):
+            mine = [x for x in sps if int(x["item"]) == item]
+            if len(mine) != 1:
+                continue  # 已经再交过（领头的或系统）：之后由领头的定
+            sp, row = mine[0], plan.get(item)
+            if sp["state"] != "failed" or not pool.pooled(sp) or int(sp["seq"]) <= start:
+                continue
+            if row is None or row["state"] in ("done", "stuck"):
+                continue
+            lease = st["leases"].get(str(sp.get("sub_lease")))
+            reserve = int(lease["reserve"].get("usd_milli") or 0) if lease is not None else 0
+            if reserve <= 0 or int(sp.get("spent_usd_milli") or 0) * 100 < reserve * REHAND_CUT_PCT:
+                continue  # 不是钱用完：出错、到时、被停的，照旧由领头的看
+            body, _ = _mask_deep(
+                {"item": item, "brief": (REHAND_NOTE + str(sp["brief"]))[: pool_brief_max()]}, self.s.secrets
+            )
+            r = self.graph.submit(self.s.token, self.s.pid, f"pool:rehand:{sp['id']}", [{"op": "spawn", "body": body}])[
+                "results"
+            ][0]
+            if r.get("ok"):
+                out.append({"name": str(row["title"]), "subtask": r["id"], "after": str(sp["id"])})
+                self._meta["rehand"] = len(out)
+            else:
+                LOG.info("被截断的第 %d 项没能再交：%s %s", item, r.get("code"), r.get("detail", ""))
+        return out
 
     def _pool_wait(self, wait_s: int) -> dict[str, Any]:
         """多题并行时领头的等子任务：多给的按 POOL_WAIT_MAX 等，不拒，说一句。"""
