@@ -563,7 +563,9 @@ class ToolHost:
         x, fp = self.situation, self.s.focus_p
         if x is None or not x.focus_box or fp is None or name == "checkpoint" or self.s.closing:
             return None  # 收尾这一轮不劝换（该交付了）
-        box = fb.box_s(x.time_to_close_s(), x.focus_box)
+        # 离收尾取墙钟与钱先到的那个：封顶 1 美元时钱先到线，只看墙钟这一遍的时限一直是上限（r10、r15 提醒 0 次）
+        ttc, by_money = x.time_to_close_s(), x.money_to_close_s()
+        box = fb.box_s(ttc if by_money is None else min(ttc, by_money), x.focus_box)
         if box is None:
             return None
         st = self.reader.state
