@@ -38,6 +38,10 @@ TIER_WORDS = {
 }
 
 
+# 钱的速率至少要花到预留的 1/MONEY_RATE_MIN 才拿来估还能撑多久（开局几次请求的速率不算数）
+MONEY_RATE_MIN = 20
+
+
 def money(usd_milli: int) -> str:
     return f"{usd_milli / 1000:.2f} 美元"
 
@@ -335,6 +339,16 @@ class Situation:
         if self.sub_wall_s is not None:
             left = min(left, self.sub_wall_s * self.soft_line - self.sub_used_s)
         return max(0.0, left)
+
+    def money_to_close_s(self) -> float | None:
+        """照这个会话到此刻的花法，钱还能撑多久就到收尾线（秒）：预留的收尾线减已花，除以已花对这一轮墙钟的速率。
+        封顶 1 美元时钱比墙钟先到线（r10、r15 都是钱的收尾线在七十多分钟响，墙钟上限四小时），只看墙钟的时限
+        就永远落在上限上。花得还不到预留的 1/20（速率不可信）或没有预留：None。已花只数这个租约的、墙钟数这一轮的，
+        租约晚于这一轮开起时速率偏低、撑的时间偏长，落回墙钟那一边，不会更早。"""
+        if self.reserve <= 0 or self.wall_used_s <= 0 or self.lease_spent * MONEY_RATE_MIN < self.reserve:
+            return None
+        rate = self.lease_spent / self.wall_used_s
+        return max(0.0, (self.reserve * self.soft_line - self.lease_spent) / rate)
 
     def wall_left_s(self) -> float:
         """时间还剩多久（不含收尾保留）：给了时限的子任务取它自己的与任务的早的那个，别的取任务的。"""

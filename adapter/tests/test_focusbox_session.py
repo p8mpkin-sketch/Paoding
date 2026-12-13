@@ -130,6 +130,24 @@ def test_over_the_box_it_says_so_in_the_return_and_the_run_log_counts_it(box_rig
     assert "alpha" not in json.dumps(boxed)  # 流水里只有名字与计数，不带目标原文
 
 
+def test_the_box_takes_whichever_comes_first_the_wall_or_the_money(box_rig, monkeypatch):
+    """这一遍的时限按离收尾算，离收尾取墙钟与钱先到的那个：封顶 1 美元时钱先到线（r10、r15 墙钟四小时、钱七十多
+    分钟到线，时限一直落在上限 30 分钟上，提醒 0 次）。钱估不出（花得太少）时只看墙钟。"""
+    from paoding_adapter import situation as sit
+
+    g, r = box_rig
+    seen: list[float] = []
+    monkeypatch.setattr(fb, "box_s", lambda ttc_s, p: seen.append(ttc_s) or 120)
+    money = iter([90.0, None, None, None])
+    monkeypatch.setattr(sit.Situation, "money_to_close_s", lambda self: next(money, None))
+    r.view = BoxView(current())
+    r.script([run("curl @alpha-1a2b:8000/a"), run("curl @alpha-1a2b:8000/b"), ANSWER])
+    rec = r.run(lease_solve(g))
+    assert rec.release["outcome"] == "done", rec.release
+    assert seen[0] == 90.0  # 钱先到线：按钱
+    assert all(t > 90.0 for t in seen[1:]) and len(seen) >= 2  # 估不出：按墙钟（离收尾还远）
+
+
 def test_with_the_ledger_off_it_still_counts_by_target_and_does_not_mention_checkpoint(box_rig, tmp_path):
     """不要求 24 开着：工作对象从出处算，不靠进度账。没有笔记时只看是否过了时限。"""
     g, r = box_rig

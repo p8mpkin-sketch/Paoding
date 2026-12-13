@@ -807,6 +807,19 @@ def test_plan_pace_words():
     assert sit.plan_counts({}) == {} and sit.plan_counts({"plan": []}) == {}
 
 
+def test_money_to_close_is_how_long_the_money_lasts_at_the_rate_so_far():
+    """钱还能撑多久到收尾线：预留 2000、收尾线 90% 即 1800；十分钟花了 300，每秒 0.5，还剩 1500 → 3000 秒。
+    花得还不到预留的 1/20（开局几次请求）、没有预留、还没走表：None（只看墙钟）。过了线：0。"""
+    x = dataclasses.replace(_some_situation(), wall_used_s=600, lease_spent=300)
+    assert x.reserve == 2000 and x.soft_line == 0.9
+    assert x.money_to_close_s() == 3000
+    assert dataclasses.replace(x, lease_spent=99).money_to_close_s() is None
+    assert dataclasses.replace(x, lease_spent=100).money_to_close_s() == (1800 - 100) / (100 / 600)
+    assert dataclasses.replace(x, reserve=0).money_to_close_s() is None
+    assert dataclasses.replace(x, wall_used_s=0).money_to_close_s() is None
+    assert dataclasses.replace(x, lease_spent=1900).money_to_close_s() == 0
+
+
 # ---------------------------------------------------------------- 空等（根因报告毛病 1）
 
 
